@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.68"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.69"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -4269,6 +4269,11 @@ const char PAGE[] PROGMEM =
 ".looks .lk0 i{background:#f2f2f7;color:#111;font:800 24px Inter}\n"
 ".looks .lk1 i{background:#071008;color:#62ff8e;font:24px DSEG;text-shadow:0 0 8px rgba(98,255,142,.6)}\n"
 ".looks .lk2 i{background:#f5a524;color:#fff;font:700 26px SG}\n"
+"/* ---- release polish ---- */\n"
+"body.th-clean #meter{box-shadow:none}\n"
+".plghead{display:flex;align-items:center;justify-content:space-between;gap:10px}.plghead h3{margin:0;min-width:0}.plghead .btn{flex:none;white-space:nowrap}.plghead .pill{white-space:nowrap}\n"
+".plg .note{margin-top:6px}\n"
+"#rtaTitle{white-space:nowrap}\n"
 "</style>\n"
 "</head>\n"
 "<body>\n"
@@ -4615,13 +4620,13 @@ const char PAGE[] PROGMEM =
 "    <p class=\"note\"><a href=\"#\" id=\"manual\">Type a network name instead</a></p>\n"
 "  </div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-menu data-lock>\n"
+"  <div class=\"card battonly\" data-tab=\"settings\" data-sub=\"wifi\" data-menu data-lock>\n"
 "    <h2>WiFi power</h2>\n"
 
 "    <div class=\"ctl battonly\"><span>Turn off by itself</span><div class=\"seg\" id=\"segWofm\"><button data-v=\"0\">Never</button><button data-v=\"5\">5 min</button><button data-v=\"10\">10 min</button><button data-v=\"15\">15 min</button><button data-v=\"30\">30 min</button></div></div>\n"
 "    <p class=\"note\">WiFi uses the most battery. It turns itself off when the app hasn't been open for this long (not while the meter is on another network).</p>\n"
 "    <div class=\"row battonly\"><button class=\"btn wide danger\" id=\"wifiOff\">Turn WiFi off (saves battery)</button></div>\n"
-"    <p class=\"note\">To turn WiFi back on, hold the meter's button for 3 seconds.</p>\n"
+"    <p class=\"note battonly\">To turn WiFi back on, hold the meter's button for 3 seconds.</p>\n"
 "  </div>\n"
 "\n"
 "  <div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-page=\"ap\" data-lock>\n"
@@ -4638,7 +4643,7 @@ const char PAGE[] PROGMEM =
 "    </div>\n"
 "    <details class=\"how\"><summary>Good to know</summary>\n"
 "    <p class=\"note\">If your phone is on the meter's own WiFi, it drops off after saving. Join the new name, then open http://192.168.4.1 again.</p>\n"
-"    <p class=\"note\"><b>Forgot the password?</b> Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. It goes back to PocketSPL / pocketspl.</p>\n"
+"    <p class=\"note\"><b>Forgot the password?</b> <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. It goes back to PocketSPL / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
 "    </details>\n"
 "  </div>\n"
 "\n"
@@ -4672,7 +4677,7 @@ const char PAGE[] PROGMEM =
 "        <div class=\"row\"><button class=\"btn wide danger\" id=\"lockRemove\" type=\"button\">Remove the lock</button></div>\n"
 "      </div>\n"
 "    </div>\n"
-"    <p class=\"note\">Forgot the PIN? Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. The lock comes off and the WiFi goes back to PocketSPL / pocketspl.</p>\n"
+"    <p class=\"note\">Forgot the PIN? <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. The lock comes off and the WiFi goes back to PocketSPL / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
 "  </div>\n"
 "\n"
 "  <div class=\"card wiredonly\" data-tab=\"settings\" data-sub=\"general\" data-page=\"sched\" id=\"schCard\">\n"
@@ -4805,9 +4810,11 @@ const char PAGE[] PROGMEM =
 "  {id:\"sched\",n:\"Scheduler\",d:\"For installed (wired) meters. A calendar of events, weekly or on a date, that turns the meter on and off, names each event in the log, and can set its own limit.\",wired:1}];\n"
 "const MIXK=[[\"x32\",\"X32 / M32\"],[\"x32\",\"X-Air / MR\"],[\"sq\",\"SQ\"],[\"qu\",\"Qu\"],[\"dlive\",\"dLive\"],[\"qsys\",\"Q-SYS\"]];\n"
 "function plgListUi(){ const box=$(\"plgList\"); if(box.childElementCount) return;\n"
-"  PLG.forEach(p=>{ const d=document.createElement(\"div\"); d.className=\"plg\"; if(p.wired) d.classList.add(\"wiredonly\"); d.innerHTML=\"<h3>\"+p.n+\" <span class='pill' id='pb_\"+p.id+\"'>Locked</span></h3><p class='note'>\"+p.d+\"</p>\"+\n"
-"      \"<div class='pinrow' id='pu_\"+p.id+\"'><input placeholder='Paste your licence code' autocomplete='off' autocapitalize='off' spellcheck='false' aria-label='Licence code for \"+p.n+\"'><button class='btn' type='button'>Unlock</button></div>\";\n"
-"    const inp=d.querySelector(\"input\"); d.querySelector(\"button\").onclick=async()=>{ const code=inp.value.trim(); if(!code){ toast(\"Paste the licence code first\"); return; }\n"
+"  PLG.forEach(p=>{ const d=document.createElement(\"div\"); d.className=\"plg\"; if(p.wired) d.classList.add(\"wiredonly\"); d.innerHTML=\"<div class='plghead'><h3>\"+p.n+\" <span class='pill' id='pb_\"+p.id+\"'>Locked</span></h3><button class='btn small' type='button' id='pk_\"+p.id+\"'>Enter code</button></div><p class='note'>\"+p.d+\"</p>\"+\n"
+"      \"<div class='pinrow' id='pu_\"+p.id+\"' hidden><input placeholder='Paste your licence code' autocomplete='off' autocapitalize='off' spellcheck='false' aria-label='Licence code for \"+p.n+\"'><button class='btn primary unl' type='button'>Unlock</button></div>\";\n"
+"    const inp=d.querySelector(\"input\"), row=d.querySelector(\".pinrow\"), open=d.querySelector(\"#pk_\"+p.id);\n"
+"    open.onclick=()=>{ row.hidden=false; open.hidden=true; inp.focus(); };\n"
+"    d.querySelector(\".unl\").onclick=async()=>{ const code=inp.value.trim(); if(!code){ toast(\"Paste the licence code first\"); return; }\n"
 "      try{ const r=await fetch(\"/api/set?plg=\"+p.id+\"&lic=\"+encodeURIComponent(code),{cache:\"no-store\"});\n"
 "        if(!r.ok){ toast(await r.text()||\"That code isn't valid for this meter\"); return; }\n"
 "        st=await r.json(); inp.value=\"\"; render(); toast(p.n+\" unlocked\"); }catch(e){ toast(\"Not connected\"); } };\n"
@@ -4819,7 +4826,7 @@ const char PAGE[] PROGMEM =
 "  seg.querySelectorAll(\"button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===cur)); }\n"
 "function renderPlugins(){ if(!st||!st.plg) return; const P=st.plg;\n"
 "  $(\"lidVal\").textContent=st.lid||\"--\";\n"
-"  let n=0; PLG.forEach(p=>{ const on=!!P[p.id]; if(on) n++; const b=$(\"pb_\"+p.id); if(b){ b.textContent=on?\"Active\":\"Locked\"; b.classList.toggle(\"on\",on); } const u=$(\"pu_\"+p.id); if(u) u.hidden=on; });\n"
+"  let n=0; PLG.forEach(p=>{ const on=!!P[p.id]; if(on) n++; const b=$(\"pb_\"+p.id); if(b){ b.textContent=on?\"Active\":\"Locked\"; b.classList.toggle(\"on\",on); } const u=$(\"pu_\"+p.id), k=$(\"pk_\"+p.id); if(u&&on) u.hidden=true; if(k) k.hidden=on||(u&&!u.hidden); });\n"
 "  const sp=$(\"sum_plugins\"); if(sp) sp.textContent=n?n+\" active\":\"\";\n"
 "  const m=st.mtx||{}, mtxOn=!!P.mtx; $(\"mtxHead\").hidden=!mtxOn; $(\"mtxSet\").hidden=!mtxOn;\n"
 "  if(mtxOn){ $(\"mtxMsg\").textContent=m.msg||\"\"; if(document.activeElement!==$(\"mtxOn\")) $(\"mtxOn\").checked=!!m.on;\n"
@@ -4905,7 +4912,7 @@ const char PAGE[] PROGMEM =
 "rtaViewUi();\n"
 "function drawRta(){\n"
 "  const c=$(\"rta\"); if(!c) return;\n"
-"  const t=$(\"rtaTitle\"), tt=\"RTA in \"+(st?W[st.w]:\"dB\"); if(t.textContent!==tt) t.textContent=tt;\n"
+"  const t=$(\"rtaTitle\"), tt=\"RTA \"+(st?W[st.w]:\"dB\"); if(t.textContent!==tt) t.textContent=tt;\n"
 "  const dpr=window.devicePixelRatio||1, w=c.clientWidth||300, h=c.clientHeight||200;\n"
 "  const bw0=Math.round(w*dpr), bh0=Math.round(h*dpr); if(c.width!==bw0||c.height!==bh0){ c.width=bw0; c.height=bh0; }   // drawn at the real screen size\n"
 "  const g=c.getContext(\"2d\"); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h);\n"
@@ -10690,7 +10697,7 @@ void handleSerial() {
   String s = Serial.readStringUntil('\n'); s.trim();
   if (s == "help") {
     Serial.printf("PocketSPL  model %s  software v%s  serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
-    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | info | level | lic <plugin> <code>");
+    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | info | level | lic <plugin> <code> | wifi reset");
     return;
   }
   if (s == "test") { productionCheck(); return; }
@@ -10722,6 +10729,14 @@ void handleSerial() {
     else { Serial.println("Use 1 to 8 characters, e.g. sn 0007"); return; }
     serialNo = makeSerial();
     Serial.println("Serial number: " + serialNo);
+    return;
+  }
+  if (s == "wifi reset") {                  // same as holding the button at switch-on (wired meters have no button)
+    apName = DEFAULT_WIFI_NAME; apPass = DEFAULT_WIFI_PASS; saveApWifi();
+    wifiOn = true; prefs.putBool("wifi", true);
+    lockPin = ""; prefs.putString("pin", "");
+    Serial.println("WiFi reset to PocketSPL / pocketspl, lock removed. Restarting...");
+    saveCurrentLog(true); restartAt = millis() + 1500;
     return;
   }
   if (s.startsWith("lic ")) {                // lic <plugin> <code>: unlock a plugin from the Workshop app
