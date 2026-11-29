@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.70"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.71"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -6060,7 +6060,24 @@ String checkAddress(const String& ip, const String& mask, const String& gw) {
   return "";
 }
 
+volatile uint8_t staReason = 0;            // why the last join attempt dropped (ESP-IDF reason code), 0 = none yet
+bool staEvtOn = false;
+String joinWhy() {                         // the reason in plain words, for the app and the Serial Monitor
+  switch (staReason) {
+    case 0:   return "No answer from the router in time.";
+    case 201: return "The meter couldn't find it. It must be a 2.4 GHz network (5 GHz only won't work) and within range.";
+    case 2: case 15: case 202: case 204: return "The password was rejected. Check it, including capitals.";
+    case 210: case 211: return "Its security isn't supported. Set the router to WPA2, or WPA2/WPA3 mixed (not WPA3 only).";
+    case 203: case 205: return "The router refused the connection (it may block new devices, or be full).";
+    default:  return "The router dropped the connection (code " + String(staReason) + ").";
+  }
+}
 void tryJoin(const String& ss, const String& pw, const String& ip, const String& mask, const String& gw) {
+  if (!staEvtOn) {                         // remember why a join fails, once
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { staReason = info.wifi_sta_disconnected.reason; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    staEvtOn = true;
+  }
+  staReason = 0;
   WiFi.setTxPower(WIFI_POWER_15dBm);       // reach the router from across the room
   if (ip.length()) {                        // fixed address for networks with no DHCP server
     IPAddress a, m, g((uint32_t)0);
@@ -6093,7 +6110,9 @@ bool beginJoinSaved() {                    // scan, then try the saved networks 
   WiFi.scanDelete();
   for (int a = 1; a < joinCount; a++)      // strongest first
     for (int b = a; b > 0 && best[joinOrder[b]] > best[joinOrder[b - 1]]; b--) { int t = joinOrder[b]; joinOrder[b] = joinOrder[b - 1]; joinOrder[b - 1] = t; }
-  if (!joinCount) { netMsg = "No saved network in range"; return false; }
+  if (!joinCount) {                         // none showed in the scan: it may be a hidden network, so try them anyway
+    for (int i = 0; i < MAX_NETS; i++) if (netSsid[i].length()) joinOrder[joinCount++] = i;
+  }
   joinPos = 0; joinFromPhone = false;
   tryJoinSaved(joinOrder[0]);
   netMsg = "Joining " + joinSsid + "...";
@@ -8067,7 +8086,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       Serial.printf("Joined %s, open http://%s\n", joinSsid.c_str(), WiFi.localIP().toString().c_str());
     } else if (now - joinT0 > JOIN_TIMEOUT_MS) {
       if (joinFromPhone) {                 // wrong password or out of range: stay on the meter's own network
-        netMsg = "Couldn't join " + joinSsid + ". Check the password and that it's in range." +
+        netMsg = "Couldn't join " + joinSsid + ". " + joinWhy() +
                  (joinIp.length() ? String(" With a fixed address, also check the address and subnet mask.") : String(""));
         joinFromPhone = false; WiFi.disconnect(); netMode = NET_AP;
         toast("Not joined", "Check password", 2500);
@@ -8076,7 +8095,8 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
         netMsg = "Joining " + joinSsid + "...";
       } else {
         WiFi.disconnect(); startAP(false); netMode = NET_AP;
-        netMsg = "Couldn't join a saved network, using the meter's own WiFi";
+        netMsg = "Couldn't join " + joinSsid + ". " + joinWhy() + " Using the meter's own WiFi.";
+        Serial.println(netMsg);
         toast("WiFi on", apName.substring(0, 21).c_str(), 2500);
       }
     }
@@ -10700,7 +10720,7 @@ void handleSerial() {
   String s = Serial.readStringUntil('\n'); s.trim();
   if (s == "help") {
     Serial.printf("PocketSPL  model %s  software v%s  serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
-    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | info | level | lic <plugin> <code> | wifi reset");
+    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | info | level | lic <plugin> <code> | wifi reset | scan");
     return;
   }
   if (s == "test") { productionCheck(); return; }
@@ -10732,6 +10752,17 @@ void handleSerial() {
     else { Serial.println("Use 1 to 8 characters, e.g. sn 0007"); return; }
     serialNo = makeSerial();
     Serial.println("Serial number: " + serialNo);
+    return;
+  }
+  if (s == "scan") {                        // what the meter can see: name, signal, channel, security
+    if (WiFi.getMode() == WIFI_AP) WiFi.mode(WIFI_AP_STA);
+    else if (WiFi.getMode() == WIFI_OFF) WiFi.mode(WIFI_STA);
+    int n = WiFi.scanNetworks();
+    for (int i = 0; i < n; i++) Serial.printf("%-32s %4d dBm  ch %2d  %s\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i), WiFi.channel(i),
+      WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "open" : WiFi.encryptionType(i) == WIFI_AUTH_WPA3_PSK ? "WPA3 only" : WiFi.encryptionType(i) == WIFI_AUTH_WPA2_WPA3_PSK ? "WPA2/WPA3" : "WPA2");
+    if (n <= 0) Serial.println("No networks found");
+    WiFi.scanDelete();
+    Serial.printf("Last join: %s\n", joinWhy().c_str());
     return;
   }
   if (s == "wifi reset") {                  // same as holding the button at switch-on (wired meters have no button)

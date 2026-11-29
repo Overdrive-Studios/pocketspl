@@ -1,3 +1,4 @@
+v1.1.71 - WiFi: when the meter can't join a network, the app now says why (not found / 5 GHz only, wrong password, WPA3-only security, router refused). Hidden networks are tried too.
 v1.1.70 - Factory reset keeps paid plugin licences.
 v1.1.69 - Cleaner Plugins page (code box opens when you need it), smoother look on the meter page, one-line RTA title. Wired meters: no battery-only WiFi settings, help text for no button, USB WiFi reset from the Workshop.
 v1.1.68 - Workshop app support over USB: info shows board and Licence ID, live level, unlock plugins; production test skips the button on wired meters and fails a clipping mic.
