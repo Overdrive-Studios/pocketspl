@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>PocketSPL Workshop</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<script type="module" src="https://unpkg.com/esp-web-tools@10.1.1/dist/web/install-button.js?module"></script>
+<style>
+/* Layout: a bench tool. Left rail of sections, one working panel; stacks on narrow screens. */
+:root{
+  --bg:#eef0ee; --panel:#ffffff; --ink:#15181a; --mute:#5d666b; --rule:#d7dcd9;
+  --acc:#d9670b; --acc-ink:#ffffff; --ok:#1d7f4a; --bad:#c0392b; --warn:#a86b00;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#111416; --panel:#1a1e21; --ink:#eef1f0; --mute:#9aa4a8; --rule:#2c3236;
+  --acc:#f08a2e; --acc-ink:#1a0f04; --ok:#4cc985; --bad:#ff6b5b; --warn:#e9b44c; color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#111416; --panel:#1a1e21; --ink:#eef1f0; --mute:#9aa4a8; --rule:#2c3236;
+  --acc:#f08a2e; --acc-ink:#1a0f04; --ok:#4cc985; --bad:#ff6b5b; --warn:#e9b44c; color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:20px 40px}
+.shell{max-width:1080px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:20px;align-items:start}
+@media (max-width:760px){.shell{grid-template-columns:minmax(0,1fr)}}
+header.top{max-width:1080px;margin:0 auto 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:baseline;gap:10px}
+.brand b{font-size:20px;font-weight:600;letter-spacing:-.01em}
+.brand span{font:500 12px var(--mono);color:var(--mute);letter-spacing:.06em;text-transform:uppercase}
+.conn{display:flex;align-items:center;gap:10px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--rule);flex:none}
+.dot.on{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}
+nav.rail{display:flex;flex-direction:column;gap:4px;position:sticky;top:16px}
+@media (max-width:760px){nav.rail{flex-direction:row;overflow-x:auto;position:static}}
+nav.rail button{all:unset;cursor:pointer;padding:10px 14px;border-radius:10px;color:var(--mute);font-weight:500;white-space:nowrap}
+nav.rail button:hover{color:var(--ink)}
+nav.rail button[aria-current="true"]{background:var(--panel);color:var(--ink);box-shadow:inset 3px 0 0 var(--acc)}
+nav.rail button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+main section{display:flex;flex-direction:column;gap:16px}
+.card{background:var(--panel);border:1px solid var(--rule);border-radius:14px;padding:20px;min-width:0}
+.card h2{margin:0 0 4px;font-size:17px;font-weight:600}
+.card h3{margin:0 0 8px;font-size:14px;font-weight:600}
+.sub{margin:0 0 14px;color:var(--mute);font-size:14px;max-width:65ch}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+button.b{font:600 14px var(--sans);padding:10px 16px;border-radius:10px;border:1px solid var(--rule);background:var(--panel);color:var(--ink);cursor:pointer}
+button.b:hover{border-color:var(--mute)}
+button.b.pri{background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
+button.b:disabled{opacity:.45;cursor:not-allowed}
+button.b:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+input,select,textarea{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--rule);border-radius:10px;padding:9px 12px;min-width:0}
+input.mono,textarea{font-family:var(--mono);font-size:14px}
+label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mute);font-weight:500}
+dl.spec{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 18px;margin:0}
+dl.spec dt{color:var(--mute);font-size:13px}
+dl.spec dd{margin:0;font:500 14px var(--mono);overflow-wrap:anywhere}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:10px;overflow:hidden}
+.seg button{all:unset;cursor:pointer;padding:8px 14px;font-weight:500;font-size:14px}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--panel)}
+.meter{display:flex;align-items:baseline;gap:8px}
+.meter .big{font:500 44px/1 var(--mono);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.meter .u{color:var(--mute);font:500 13px var(--mono)}
+.bar{height:8px;border-radius:4px;background:var(--rule);overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .15s linear}
+.pill{display:inline-block;font:500 12px var(--mono);padding:2px 8px;border-radius:999px;border:1px solid var(--rule);color:var(--mute)}
+.pill.ok{color:var(--ok);border-color:currentColor}.pill.bad{color:var(--bad);border-color:currentColor}.pill.warn{color:var(--warn);border-color:currentColor}
+ol.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;counter-reset:s}
+ol.steps li{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--rule);counter-increment:s}
+ol.steps li:last-child{border-bottom:0}
+ol.steps li::before{content:counter(s);width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font:500 12px var(--mono);border:1px solid var(--rule);color:var(--mute)}
+ol.steps li.done::before{content:"✓";background:var(--ok);border-color:var(--ok);color:var(--panel)}
+ol.steps small{color:var(--mute)}
+pre.log{margin:0;max-height:260px;overflow:auto;background:var(--bg);border:1px solid var(--rule);border-radius:10px;padding:12px;font:13px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.results{display:flex;flex-direction:column;gap:6px;margin-top:12px}
+.results div{display:grid;grid-template-columns:120px 60px minmax(0,1fr);gap:10px;font-size:14px;align-items:center}
+.notice{border-left:3px solid var(--warn);padding:10px 14px;background:color-mix(in srgb,var(--warn) 10%,transparent);border-radius:0 10px 10px 0;font-size:14px}
+.notice.bad{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 10%,transparent)}
+table.t{width:100%;border-collapse:collapse;font-size:14px}
+table.t th{text-align:left;color:var(--mute);font-weight:500;font-size:13px;padding:6px 8px;border-bottom:1px solid var(--rule)}
+table.t td{padding:8px;border-bottom:1px solid var(--rule);font-family:var(--mono);font-size:13px}
+.scroll{overflow-x:auto}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:10px;font-weight:500;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+.toast.show{opacity:1}
+esp-web-install-button button{font:600 14px var(--sans)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>PocketSPL Workshop</b><span>Build · Set up · Licence</span></div>
+  <div class="conn"><span class="dot" id="dot"></span><span id="connTxt">No meter connected</span>
+    <button class="b pri" id="btnConnect" type="button">Connect meter</button></div>
+</header>
+
+<div class="shell">
+  <nav class="rail" aria-label="Sections">
+    <button type="button" data-tab="setup" aria-current="true">New meter</button>
+    <button type="button" data-tab="firmware">Firmware</button>
+    <button type="button" data-tab="licences">Licences</button>
+    <button type="button" data-tab="register">Register</button>
+    <button type="button" data-tab="console">Console</button>
+  </nav>
+
+  <main>
+    <div class="notice bad" id="noSerial" hidden>This browser can't talk to the meter over USB. Use Chrome or Edge on a Mac or Windows computer.</div>
+
+    <!-- NEW METER -->
+    <section data-page="setup">
+      <div class="card">
+        <h2>Set up a meter</h2>
+        <p class="sub">Work down the list. Each step ticks itself off when the meter confirms it.</p>
+        <ol class="steps" id="steps">
+          <li id="st-flash"><span>Load the firmware <small>(Firmware tab, new boards only)</small></span><button class="b" type="button" data-go="firmware">Open</button></li>
+          <li id="st-conn"><span>Connect the meter over USB</span><button class="b" type="button" data-act="connect">Connect</button></li>
+          <li id="st-model"><span>Set the model</span></li>
+          <li id="st-sn"><span>Check the serial number</span></li>
+          <li id="st-cal"><span>Calibrate with a 94 dB calibrator</span></li>
+          <li id="st-test"><span>Run the production test</span></li>
+          <li id="st-reg"><span>Add it to the register</span><button class="b" type="button" data-go="register">Open</button></li>
+        </ol>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <h3>This meter</h3>
+          <dl class="spec">
+            <dt>Serial</dt><dd id="iSerial">--</dd>
+            <dt>Model</dt><dd id="iModel">--</dd>
+            <dt>Board</dt><dd id="iBoard">--</dd>
+            <dt>Firmware</dt><dd id="iFw">--</dd>
+            <dt>Licence ID</dt><dd id="iLid">--</dd>
+            <dt>Factory cal</dt><dd id="iFcal">--</dd>
+          </dl>
+          <div class="row" style="margin-top:14px"><button class="b" type="button" id="btnInfo" disabled>Read again</button></div>
+        </div>
+        <div class="card">
+          <h3>Live level</h3>
+          <div class="meter"><span class="big" id="lvl">--.-</span><span class="u">dB(A)</span></div>
+          <div class="bar"><i id="lvlBar"></i></div>
+          <div class="row" style="margin-top:12px"><span class="pill" id="micState">Mic: --</span><button class="b" type="button" id="btnLive" disabled>Start</button></div>
+          <p class="sub" style="margin-top:10px">A quiet room reads about 30 to 45 dB(A). If it sits high with "Clipping", check the mic wiring: SEL touching nothing, BCLK to A1, LRCL to A2, DOUT to MI.</p>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <h3>Model</h3>
+          <p class="sub">Battery meters have the battery, button and switch. Wired meters are for permanent installs.</p>
+          <div class="seg" role="group" aria-label="Model"><button type="button" id="mBat" aria-pressed="false">PS-1 battery</button><button type="button" id="mWired" aria-pressed="false">PS-1W wired</button></div>
+        </div>
+        <div class="card">
+          <h3>Serial number</h3>
+          <p class="sub">Every meter already has one from its chip. Set your own only if you number them in order.</p>
+          <div class="row"><input class="mono" id="snIn" placeholder="0007" maxlength="8" aria-label="Serial number" style="width:120px"><button class="b" type="button" id="btnSn" disabled>Set PSPL-…</button><button class="b" type="button" id="btnSnAuto" disabled>Use chip number</button></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Calibration</h3>
+        <p class="sub">Fit the 94 dB calibrator over the mic, turn it on, then press Calibrate. It takes about 8 seconds. Then save it as the factory calibration, which the customer can always go back to.</p>
+        <div class="row"><button class="b pri" type="button" id="btnCal" disabled>Calibrate</button><button class="b" type="button" id="btnFcal" disabled>Save as factory cal</button><span id="calMsg" class="pill">--</span></div>
+      </div>
+
+      <div class="card">
+        <h3>Production test</h3>
+        <p class="sub">Checks the screen (watch it), button, mic (clap when asked), battery, WiFi and storage. Wired meters skip the button.</p>
+        <div class="row"><button class="b pri" type="button" id="btnTest" disabled>Run test</button><span id="testMsg" class="pill">--</span></div>
+        <div class="results" id="testRes"></div>
+      </div>
+    </section>
+
+    <!-- FIRMWARE -->
+    <section data-page="firmware" hidden>
+      <div class="card">
+        <h2>Load firmware over USB</h2>
+        <p class="sub">Disconnect the meter in this app first (only one thing can use the USB port at a time). Pick the button for the board, then the meter's port.</p>
+        <div class="notice">New board: choose <b>Erase</b> when asked. A meter that's already set up: don't erase, or you lose its calibration, model, serial, WiFi and licences.</div>
+        <div class="grid2" style="margin-top:16px">
+          <div><h3>8MB board (ADA5323)</h3><esp-web-install-button manifest="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware, 8MB</button><span slot="unsupported">Use Chrome or Edge on a computer.</span></esp-web-install-button></div>
+          <div><h3>4MB board (ADA5477)</h3><esp-web-install-button manifest="manifest-4mb.json"><button slot="activate" class="b pri" type="button">Load firmware, 4MB</button><span slot="unsupported">Use Chrome or Edge on a computer.</span></esp-web-install-button></div>
+        </div>
+        <p class="sub" style="margin-top:14px">Latest version: <b id="latestVer">checking…</b>. Meters in use update themselves from the app (Settings › Software).</p>
+        <div class="row"><button class="b" type="button" id="btnFlashDone">Done, tick it off</button></div>
+      </div>
+    </section>
+
+    <!-- LICENCES -->
+    <section data-page="licences" hidden>
+      <div class="card">
+        <h2>Licence codes</h2>
+        <p class="sub">Load your private key file. It stays on this computer: this page never sends it anywhere.</p>
+        <div class="row"><input type="file" id="keyFile" accept=".txt,.key" aria-label="Key file"><label class="row" style="gap:6px;font-size:14px"><input type="checkbox" id="keyRemember"> Remember on this computer</label><button class="b" type="button" id="btnForget" hidden>Forget key</button></div>
+        <p style="margin:10px 0 0"><span class="pill" id="keyState">No key loaded</span></p>
+      </div>
+      <div class="card">
+        <h3>Make a code</h3>
+        <div class="grid2">
+          <label class="f">Customer's Licence ID (Plugins page in their app)<input class="mono" id="lid" maxlength="20" placeholder="3C84279A1B2C" autocomplete="off" spellcheck="false"></label>
+          <label class="f">Plugin<select id="plg">
+            <option value="mtx">Yamaha MTX control</option>
+            <option value="x32">Behringer / Midas control</option>
+            <option value="sq">Allen &amp; Heath SQ control</option>
+            <option value="qu">Allen &amp; Heath Qu control</option>
+            <option value="dlive">Allen &amp; Heath dLive control</option>
+            <option value="qsys">Q-SYS control</option>
+            <option value="sched">Scheduler (wired meters)</option></select></label>
+        </div>
+        <div class="row" style="margin-top:14px"><button class="b pri" type="button" id="btnMake">Make code</button><button class="b" type="button" id="btnUseMeter" disabled>Use connected meter's ID</button></div>
+        <label class="f" style="margin-top:14px">Licence code (send this to the customer)<textarea id="code" rows="3" readonly></textarea></label>
+        <div class="row" style="margin-top:10px"><button class="b" type="button" id="btnCopyCode">Copy code</button><button class="b" type="button" id="btnUnlock" disabled>Unlock on connected meter</button></div>
+        <p class="sub" id="codeMsg" style="margin-top:10px"></p>
+      </div>
+      <div class="card">
+        <h3>Codes made on this computer</h3>
+        <div class="scroll"><table class="t"><thead><tr><th>Date</th><th>Licence ID</th><th>Plugin</th><th>Code</th></tr></thead><tbody id="codeLog"></tbody></table></div>
+      </div>
+    </section>
+
+    <!-- REGISTER -->
+    <section data-page="register" hidden>
+      <div class="card">
+        <h2>Register</h2>
+        <p class="sub">Copy this meter's row, then paste it into column A of the next empty row in your PocketSPL Meter Register. It fills Serial to Status; add the customer and sale date when it sells.</p>
+        <div class="scroll"><table class="t"><thead><tr><th>Serial</th><th>Licence ID</th><th>Model</th><th>Board</th><th>Firmware</th><th>Built</th><th>Factory cal</th><th>Status</th></tr></thead><tbody><tr id="regRow"><td colspan="8">Connect a meter first</td></tr></tbody></table></div>
+        <div class="row" style="margin-top:14px"><button class="b pri" type="button" id="btnCopyRow" disabled>Copy row</button><a class="b" id="regLink" target="_blank" rel="noopener" hidden style="text-decoration:none">Open register</a></div>
+        <label class="f" style="margin-top:14px">Register link (saved on this computer)<input id="regUrl" placeholder="https://claude.ai/artifact/…" autocomplete="off"></label>
+      </div>
+      <div class="card">
+        <h3>Meters set up on this computer</h3>
+        <p class="sub">A backup list, kept in this browser. Download it now and then.</p>
+        <div class="scroll"><table class="t"><thead><tr><th>Date</th><th>Serial</th><th>Licence ID</th><th>Model</th><th>Board</th><th>Firmware</th><th>Cal</th></tr></thead><tbody id="localReg"></tbody></table></div>
+        <div class="row" style="margin-top:12px"><button class="b" type="button" id="btnCsv">Download CSV</button></div>
+      </div>
+    </section>
+
+    <!-- CONSOLE -->
+    <section data-page="console" hidden>
+      <div class="card">
+        <h2>Console</h2>
+        <p class="sub">Everything the meter prints. Type a command (help lists them).</p>
+        <pre class="log" id="log" aria-live="polite"></pre>
+        <div class="row" style="margin-top:10px"><input class="mono" id="cmd" placeholder="help" style="flex:1" aria-label="Command" disabled><button class="b" type="button" id="btnSend" disabled>Send</button><button class="b" type="button" id="btnClear">Clear</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{const v=localStorage.getItem("pspl_"+k);return v===null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem("pspl_"+k,JSON.stringify(v))}catch(e){}},del(k){try{localStorage.removeItem("pspl_"+k)}catch(e){}}};
+let tt=0;function toast(t){const e=$("toast");e.textContent=t;e.classList.add("show");clearTimeout(tt);tt=setTimeout(()=>e.classList.remove("show"),2400);}
+async function copy(text,el){try{await navigator.clipboard.writeText(text);toast("Copied");}catch(e){if(el&&el.select){el.select();}toast("Press Ctrl+C / Cmd+C to copy");}}
+
+/* ---------- tabs ---------- */
+function show(tab){document.querySelectorAll("[data-page]").forEach(p=>p.hidden=p.dataset.page!==tab);
+  document.querySelectorAll("nav.rail button").forEach(b=>b.setAttribute("aria-current",b.dataset.tab===tab?"true":"false"));
+  if(location.hash!=="#"+tab) history.replaceState(null,"","#"+tab);}
+document.querySelectorAll("nav.rail button").forEach(b=>b.onclick=()=>show(b.dataset.tab));
+document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>show(b.dataset.go));
+const startTab=(location.hash||"").slice(1); if(["setup","firmware","licences","register","console"].includes(startTab)) show(startTab);
+
+/* ---------- steps ---------- */
+const done=new Set();
+function tick(id,on=true){if(on)done.add(id);else done.delete(id);$("st-"+id).classList.toggle("done",on);}
+$("btnFlashDone").onclick=()=>{tick("flash");show("setup");};
+
+/* ---------- serial ---------- */
+let port=null,writer=null,reader=null,alive=false,lineSubs=[],meter={};
+if(!("serial" in navigator)){$("noSerial").hidden=false;$("btnConnect").disabled=true;}
+function logLine(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>60000)l.textContent=l.textContent.slice(-40000);l.scrollTop=l.scrollHeight;}
+function onLine(f){lineSubs.push(f);return()=>{lineSubs=lineSubs.filter(x=>x!==f);};}
+async function send(cmd){if(!writer)throw new Error("Not connected");logLine("> "+cmd);await writer.write(new TextEncoder().encode(cmd+"\n"));}
+function waitFor(test,ms){return new Promise((res,rej)=>{const off=onLine(l=>{const m=test(l);if(m){off();clearTimeout(t);res(m);}});const t=setTimeout(()=>{off();rej(new Error("No answer from the meter"));},ms);});}
+function setConnected(on){
+  $("dot").classList.toggle("on",on);$("connTxt").textContent=on?(meter.serial?meter.serial+" connected":"Meter connected"):"No meter connected";
+  $("btnConnect").textContent=on?"Disconnect":"Connect meter";
+  ["btnInfo","btnLive","btnSn","btnSnAuto","btnCal","btnFcal","btnTest","cmd","btnSend","btnUseMeter"].forEach(id=>$(id).disabled=!on);
+  $("btnUnlock").disabled=!on;
+  tick("conn",on);}
+async function connect(){
+  try{port=await navigator.serial.requestPort();await port.open({baudRate:115200});}
+  catch(e){if(e.name!=="NotFoundError")toast("Couldn't open the port: "+e.message);port=null;return;}
+  writer=port.writable.getWriter();alive=true;setConnected(true);readLoop();
+  setTimeout(readInfo,600);}
+async function disconnect(){
+  alive=false;stopLive();
+  try{if(reader){await reader.cancel();}}catch(e){}
+  try{writer&&writer.releaseLock();}catch(e){}
+  try{await port.close();}catch(e){}
+  port=null;writer=null;reader=null;setConnected(false);}
+async function readLoop(){
+  const dec=new TextDecoder();let buf="";
+  while(port&&port.readable&&alive){
+    reader=port.readable.getReader();
+    try{for(;;){const {value,done:d}=await reader.read();if(d)break;buf+=dec.decode(value,{stream:true});
+      let i;while((i=buf.indexOf("\n"))>=0){const line=buf.slice(0,i).replace(/\r$/,"");buf=buf.slice(i+1);
+        if(!/^Level /.test(line))logLine(line);lineSubs.slice().forEach(f=>f(line));}}}
+    catch(e){if(alive){toast("Meter unplugged");}break;}
+    finally{try{reader.releaseLock();}catch(e){}}
+  }
+  if(alive){alive=false;port=null;writer=null;setConnected(false);}}
+$("btnConnect").onclick=()=>port?disconnect():connect();
+document.querySelector('[data-act="connect"]').onclick=()=>port?toast("Already connected"):connect();
+if("serial" in navigator) navigator.serial.addEventListener("disconnect",()=>{if(port){alive=false;port=null;writer=null;setConnected(false);stopLive();toast("Meter unplugged");}});
+
+/* ---------- info ---------- */
+async function readInfo(){
+  const got={};
+  const off=onLine(l=>{const m=/^(Model|Software|Serial|Factory cal|Board|Licence ID|Offset) (.+)$/.exec(l);if(m)got[m[1]]=m[2].trim().replace(/^v/,"");});
+  try{await send("info");await waitFor(l=>/^Offset /.test(l),2500);}catch(e){}
+  off();
+  if(!got.Model){toast("The meter didn't answer. Older firmware? Load the latest first.");return;}
+  meter={model:got.Model,fw:got.Software,serial:got.Serial,fcal:got["Factory cal"],board:got.Board||"?",lid:got["Licence ID"]||"",offset:got.Offset};
+  $("iSerial").textContent=meter.serial;$("iModel").textContent=meter.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)";
+  $("iBoard").textContent=meter.board;$("iFw").textContent="v"+meter.fw;$("iLid").textContent=meter.lid||"needs firmware 1.1.68+";
+  $("iFcal").textContent=meter.fcal==="not saved"?"not saved":(+meter.fcal>=0?"+":"")+(+meter.fcal).toFixed(2)+" dB";
+  $("mBat").setAttribute("aria-pressed",meter.model==="PS-1");$("mWired").setAttribute("aria-pressed",meter.model==="PS-1W");
+  $("connTxt").textContent=meter.serial+" connected";
+  tick("sn",true);tick("model",true);tick("cal",meter.fcal!=="not saved");
+  renderRegRow();}
+$("btnInfo").onclick=readInfo;
+
+/* ---------- model / serial ---------- */
+async function setModel(w){if(!port)return toast("Connect the meter first");await send(w?"model wired":"model battery");
+  try{await waitFor(l=>/^Model set to/.test(l),2000);toast(w?"Set to PS-1W wired":"Set to PS-1 battery");}catch(e){toast(e.message);}readInfo();}
+$("mBat").onclick=()=>setModel(false);$("mWired").onclick=()=>setModel(true);
+$("btnSn").onclick=async()=>{const v=$("snIn").value.trim();if(!/^[A-Za-z0-9-]{1,8}$/.test(v))return toast("Use 1 to 8 letters or numbers, e.g. 0007");
+  await send("sn "+v);try{await waitFor(l=>/^Serial number:/.test(l),2000);}catch(e){}readInfo();};
+$("btnSnAuto").onclick=async()=>{await send("sn auto");try{await waitFor(l=>/^Serial number:/.test(l),2000);}catch(e){}readInfo();};
+
+/* ---------- live level ---------- */
+let liveT=0;
+function stopLive(){clearInterval(liveT);liveT=0;$("btnLive").textContent="Start";}
+$("btnLive").onclick=()=>{if(liveT)return stopLive();$("btnLive").textContent="Stop";
+  liveT=setInterval(()=>{send("level").catch(()=>stopLive());},400);};
+onLine(l=>{const m=/^Level (-?[\d.]+) A (-?[\d.]+) Z clip (yes|no) mic (ok|fault)/.exec(l);if(!m)return;
+  const a=+m[1];$("lvl").textContent=isFinite(a)?a.toFixed(1):"--.-";$("lvlBar").style.width=Math.max(0,Math.min(100,(a-20)/110*100))+"%";
+  const ms=$("micState");if(m[4]==="fault"){ms.textContent="Mic: no signal";ms.className="pill bad";}
+  else if(m[3]==="yes"){ms.textContent="Mic: clipping";ms.className="pill bad";}else{ms.textContent="Mic: OK";ms.className="pill ok";}});
+
+/* ---------- calibration ---------- */
+$("btnCal").onclick=async()=>{stopLive();const cm=$("calMsg");cm.textContent="Calibrating… keep the calibrator on";cm.className="pill warn";$("btnCal").disabled=true;
+  try{await send("cal94");const l=await waitFor(l=>/^Calibration (offset|failed)/.test(l)&&l,15000);
+    if(/failed/.test(l)){cm.textContent="No 94 dB tone found";cm.className="pill bad";}
+    else{const v=/([+-]?[\d.]+) dB/.exec(l);cm.textContent="Offset "+(v?v[1]:"?")+" dB. Save it as factory cal.";cm.className="pill ok";}}
+  catch(e){cm.textContent=e.message;cm.className="pill bad";}
+  $("btnCal").disabled=!port;};
+$("btnFcal").onclick=async()=>{await send("factory cal");try{await waitFor(l=>/^Factory calibration saved/.test(l),2000);toast("Factory calibration saved");}catch(e){toast(e.message);}readInfo();};
+
+/* ---------- production test ---------- */
+$("btnTest").onclick=async()=>{stopLive();const box=$("testRes"),tm=$("testMsg");box.innerHTML="";tm.textContent="Running… watch the meter";tm.className="pill warn";$("btnTest").disabled=true;
+  const off=onLine(l=>{const m=/^\s{2}(.{13}) (PASS|FAIL)\s*(.*)$/.exec(l);if(m){const d=document.createElement("div");
+      const n=document.createElement("span");n.textContent=m[1].trim();const p=document.createElement("span");p.className="pill "+(m[2]==="PASS"?"ok":"bad");p.textContent=m[2]==="PASS"?"Pass":"Fail";
+      const note=document.createElement("span");note.style.color="var(--mute)";note.textContent=m[3];d.append(n,p,note);box.appendChild(d);}
+    if(/^Button: press/.test(l)){tm.textContent="Press the meter's button";}
+    if(/^Mic: clap/.test(l)){tm.textContent="Clap near the mic";}});
+  try{await send("test");const l=await waitFor(l=>/^=== (ALL PASS|SOMETHING FAILED)/.test(l)&&l,45000);
+    const ok=/ALL PASS/.test(l);tm.textContent=ok?"All pass":"Something failed, see below";tm.className="pill "+(ok?"ok":"bad");tick("test",ok);}
+  catch(e){tm.textContent=e.message;tm.className="pill bad";}
+  off();$("btnTest").disabled=!port;};
+
+/* ---------- console ---------- */
+$("btnSend").onclick=()=>{const c=$("cmd").value.trim();if(c){send(c);$("cmd").value="";}};
+$("cmd").addEventListener("keydown",e=>{if(e.key==="Enter")$("btnSend").click();});
+$("btnClear").onclick=()=>$("log").textContent="";
+
+/* ---------- firmware version ---------- */
+fetch("latest.json",{cache:"no-store"}).then(r=>r.json()).then(j=>$("latestVer").textContent="v"+j.version).catch(()=>$("latestVer").textContent="unknown (offline?)");
+
+/* ---------- licences ---------- */
+const PUB_HEX="040185625e916f7e80edbbc33c95349946cc50cf6d45e190fc3c7caff6afbf5610274995621c5d98fa0ceed02e7adef156a25c6532cc1ff8926f30425348d8b9f5";
+let signKey=null;
+const b64u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const fromB64u=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
+async function loadKeyText(txt,remember){
+  const b=(txt.split(/\s+/).filter(w=>/^[A-Za-z0-9+/=]{100,}$/.test(w))[0])||"";
+  if(!b){keyState("That file has no key in it","bad");return false;}
+  try{const raw=Uint8Array.from(atob(b),c=>c.charCodeAt(0));
+    const k=await crypto.subtle.importKey("pkcs8",raw,{name:"ECDSA",namedCurve:"P-256"},true,["sign"]);
+    const j=await crypto.subtle.exportKey("jwk",k);const pub=[4,...fromB64u(j.x),...fromB64u(j.y)].map(x=>x.toString(16).padStart(2,"0")).join("");
+    if(pub!==PUB_HEX){keyState("This key doesn't match the meters. Wrong file?","bad");return false;}
+    signKey=await crypto.subtle.importKey("pkcs8",raw,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
+    if(remember)store.set("key",b);
+    keyState(remember?"Key loaded and remembered on this computer":"Key loaded (until you close this page)","ok");$("btnForget").hidden=!remember;return true;}
+  catch(e){keyState("Couldn't read the key: "+e.message,"bad");return false;}}
+function keyState(t,c){const e=$("keyState");e.textContent=t;e.className="pill "+(c||"");}
+$("keyFile").onchange=async e=>{const f=e.target.files[0];if(!f)return;loadKeyText(await f.text(),$("keyRemember").checked);e.target.value="";};
+$("btnForget").onclick=()=>{store.del("key");signKey=null;$("btnForget").hidden=true;keyState("No key loaded","");toast("Key removed from this computer");};
+(()=>{const k=store.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}})();
+$("btnUseMeter").onclick=()=>{if(meter.lid){$("lid").value=meter.lid;}else toast("Read the meter first (needs firmware 1.1.68+)");};
+$("btnMake").onclick=async()=>{const msg=$("codeMsg");
+  if(!signKey){msg.textContent="Load your key file first.";return;}
+  const lid=$("lid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();
+  if(lid.length!==12){msg.textContent="The Licence ID is 12 characters, 0 to 9 and A to F.";$("code").value="";return;}
+  $("lid").value=lid;const p=$("plg").value;
+  const sig=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},signKey,new TextEncoder().encode("PocketSPL|"+lid+"|"+p));
+  const code=b64u(sig);$("code").value=code;msg.textContent="Done. Send it to the customer, or unlock the connected meter.";
+  const log=store.get("codes",[]);log.unshift({d:new Date().toISOString().slice(0,10),lid,p,code});store.set("codes",log.slice(0,500));renderCodes();};
+$("btnCopyCode").onclick=()=>{const v=$("code").value;if(v)copy(v,$("code"));};
+$("btnUnlock").onclick=async()=>{const code=$("code").value.trim(),p=$("plg").value;if(!code)return toast("Make a code first");
+  if(meter.lid&&$("lid").value!==meter.lid)return toast("That code is for "+$("lid").value+", not the connected meter ("+meter.lid+")");
+  await send("lic "+p+" "+code);try{const l=await waitFor(l=>/^(Plugin unlocked|Licence not valid|Unknown command)/.test(l)&&l,2500);
+    toast(/unlocked/.test(l)?"Unlocked on the meter":/Unknown/.test(l)?"Update the meter's firmware first (1.1.68+)":"The meter says that code isn't valid for it");}catch(e){toast(e.message);}};
+function renderCodes(){const tb=$("codeLog");tb.innerHTML="";const names={};document.querySelectorAll("#plg option").forEach(o=>names[o.value]=o.textContent);
+  store.get("codes",[]).slice(0,50).forEach(c=>{const tr=document.createElement("tr");[c.d,c.lid,names[c.p]||c.p,c.code.slice(0,16)+"…"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+    tr.title="Click to copy the full code";tr.style.cursor="pointer";tr.onclick=()=>copy(c.code);tb.appendChild(tr);});
+  if(!tb.children.length){tb.innerHTML='<tr><td colspan="4" style="font-family:var(--sans);color:var(--mute)">No codes made yet</td></tr>';}}
+renderCodes();
+
+/* ---------- register ---------- */
+function regValues(){const d=new Date();const built=d.getDate()+"/"+(d.getMonth()+1)+"/"+d.getFullYear();
+  return [meter.serial,meter.lid,meter.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)",meter.board,meter.fw,built,meter.fcal==="not saved"?"":(+meter.fcal).toFixed(2),"In stock"];}
+function renderRegRow(){const tr=$("regRow");tr.innerHTML="";if(!meter.serial){tr.innerHTML='<td colspan="8">Connect a meter first</td>';$("btnCopyRow").disabled=true;return;}
+  regValues().forEach(v=>{const td=document.createElement("td");td.textContent=v||"--";tr.appendChild(td);});$("btnCopyRow").disabled=false;}
+$("btnCopyRow").onclick=()=>{const v=regValues();copy(v.join("\t"));
+  const L=store.get("meters",[]).filter(m=>m.serial!==meter.serial);L.unshift({d:new Date().toISOString().slice(0,10),serial:meter.serial,lid:meter.lid,model:meter.model,board:meter.board,fw:meter.fw,cal:v[6]});store.set("meters",L);renderLocal();tick("reg");};
+function renderLocal(){const tb=$("localReg");tb.innerHTML="";const L=store.get("meters",[]);
+  L.forEach(m=>{const tr=document.createElement("tr");[m.d,m.serial,m.lid,m.model,m.board,m.fw,m.cal].forEach(v=>{const td=document.createElement("td");td.textContent=v||"--";tr.appendChild(td);});tb.appendChild(tr);});
+  if(!L.length)tb.innerHTML='<tr><td colspan="7" style="font-family:var(--sans);color:var(--mute)">None yet. Copy a meter\'s row to add it here too.</td></tr>';}
+renderLocal();
+$("btnCsv").onclick=()=>{const L=store.get("meters",[]);const rows=[["Date","Serial","Licence ID","Model","Board","Firmware","Factory cal"],...L.map(m=>[m.d,m.serial,m.lid,m.model,m.board,m.fw,m.cal])];
+  const csv=rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n");
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download="pocketspl-meters.csv";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);};
+const ru=store.get("regUrl","");$("regUrl").value=ru;function regLink(){const v=$("regUrl").value.trim();$("regLink").hidden=!/^https:\/\//.test(v);$("regLink").href=v;}regLink();
+$("regUrl").addEventListener("change",()=>{store.set("regUrl",$("regUrl").value.trim());regLink();toast("Saved");});
+</script>
+</body>
+</html>

@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.67"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.68"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -10622,9 +10622,11 @@ void productionCheck() {
   Serial.println("Screen: watch for red, green, blue, white, with no lines or dead spots.");
   for (int i = 0; i < 4; i++) { canvas.fillScreen(cols[i]); pushCanvas(); delay(800); }
   res[n++] = {"Screen", true, "check by eye"};
-  // 2. Button
-  Serial.println("Button: press it within 10 s.");
+  // 2. Button (the wired model has none)
   bool pressed = false;
+  if (wiredModel) res[n++] = {"Button", true, "none, wired model"};
+  else {
+  Serial.println("Button: press it within 10 s.");
   for (uint32_t t0 = millis(); millis() - t0 < 10000 && !pressed; ) {
     char b[24]; snprintf(b, sizeof(b), "within %lu s", (unsigned long)(10 - (millis() - t0) / 1000));
     checkScreen("Press button", b, C_TEXT);
@@ -10633,7 +10635,9 @@ void productionCheck() {
   }
   while (digitalRead(PIN_BTN) == HIGH) delay(20);
   res[n++] = {"Button", pressed, pressed ? "" : "not pressed in 10 s"};
-  // 3. Mic: a clap should read 75 dB or more
+  }
+  // 3. Mic: first it must not be clipping in a quiet room (garbage data), then a clap should read 75 dB or more
+  bool quietClip = micClipping();
   Serial.println("Mic: clap near the mic within 6 s.");
   float best = -99;
   for (uint32_t t0 = millis(); millis() - t0 < 6000 && best < 75; ) {
@@ -10642,8 +10646,8 @@ void productionCheck() {
     checkScreen("Clap", b, C_TEXT);
     delay(30);
   }
-  bool micOk = !micFaulty() && best >= 75;
-  char mb[40]; snprintf(mb, sizeof(mb), micFaulty() ? "no signal (check wires)" : "loudest %.1f dB", best);
+  bool micOk = !micFaulty() && !quietClip && best >= 75;
+  char mb[48]; snprintf(mb, sizeof(mb), micFaulty() ? "no signal (check wires)" : quietClip ? "clipping when quiet (check SEL, BCLK/LRCL)" : "loudest %.1f dB", best);
   res[n++] = {"Mic", micOk, mb};
   // 4. Battery gauge
   readBattery();
@@ -10686,11 +10690,16 @@ void handleSerial() {
   String s = Serial.readStringUntil('\n'); s.trim();
   if (s == "help") {
     Serial.printf("PocketSPL  model %s  software v%s  serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
-    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | info");
+    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | info | level | lic <plugin> <code>");
     return;
   }
   if (s == "test") { productionCheck(); return; }
-  if (s == "info") { Serial.printf("Model %s\nSoftware v%s\nSerial %s\nFactory cal %s\n", modelName(), FW_VERSION, serialNo.c_str(), factoryCalSet ? String(factoryCal, 2).c_str() : "not saved"); return; }
+  if (s == "info") { Serial.printf("Model %s\nSoftware v%s\nSerial %s\nFactory cal %s\nBoard %s\nLicence ID %s\nOffset %+.2f\n", modelName(), FW_VERSION, serialNo.c_str(), factoryCalSet ? String(factoryCal, 2).c_str() : "not saved", BOARD_FLASH, licenceId().c_str(), calOffset); return; }
+  if (s == "level") {                       // one reading for the Workshop app: level, mic state
+    takeSnapshot();
+    Serial.printf("Level %.1f A %.1f Z clip %s mic %s\n", toDb(snap.msqF[W_A]), toDb(snap.msqF[W_Z]), micClipping() ? "yes" : "no", micFaulty() ? "fault" : "ok");
+    return;
+  }
   if (s.startsWith("cal?")) { Serial.printf("Offset: %+.2f dB  (factory: %s)\n", calOffset, factoryCalSet ? String(factoryCal, 2).c_str() : "not saved"); return; }
   if (s.startsWith("cal94")) { startCal94(); return; }
   if (s == "factory cal") {
@@ -10713,6 +10722,14 @@ void handleSerial() {
     else { Serial.println("Use 1 to 8 characters, e.g. sn 0007"); return; }
     serialNo = makeSerial();
     Serial.println("Serial number: " + serialNo);
+    return;
+  }
+  if (s.startsWith("lic ")) {                // lic <plugin> <code>: unlock a plugin from the Workshop app
+    String rest = s.substring(4); rest.trim(); int sp = rest.indexOf(' ');
+    String id = sp > 0 ? rest.substring(0, sp) : rest, code = sp > 0 ? rest.substring(sp + 1) : String(""); code.trim();
+    if (pluginIndex(id) < 0 || !licenceValid(id.c_str(), code)) { Serial.println("Licence not valid for this meter: " + id); return; }
+    prefs.putString((String("lic_") + id).c_str(), code); pluginsLoad();
+    Serial.println("Plugin unlocked: " + id);
     return;
   }
   if (s.startsWith("cal ")) {
@@ -11311,7 +11328,8 @@ void loop() {
     } else {
       toast("Error", "No 94 dB tone found", 2500);
     }
-    Serial.printf("Calibration offset: %+.2f dB\n", off);
+    if (fabsf(off) <= 20.0f) Serial.printf("Calibration offset: %+.2f dB\n", off);
+    else Serial.printf("Calibration failed: no 94 dB tone found (it would need %+.2f dB)\n", off);
   }
 
   // ---- Screen saver ----
