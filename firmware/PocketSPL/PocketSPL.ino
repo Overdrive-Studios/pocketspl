@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.66"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.67"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -4620,7 +4620,7 @@ const char PAGE[] PROGMEM =
 
 "    <div class=\"ctl battonly\"><span>Turn off by itself</span><div class=\"seg\" id=\"segWofm\"><button data-v=\"0\">Never</button><button data-v=\"5\">5 min</button><button data-v=\"10\">10 min</button><button data-v=\"15\">15 min</button><button data-v=\"30\">30 min</button></div></div>\n"
 "    <p class=\"note\">WiFi uses the most battery. It turns itself off when the app hasn't been open for this long (not while the meter is on another network).</p>\n"
-"    <div class=\"row\"><button class=\"btn wide danger\" id=\"wifiOff\">Turn WiFi off (saves battery)</button></div>\n"
+"    <div class=\"row battonly\"><button class=\"btn wide danger\" id=\"wifiOff\">Turn WiFi off (saves battery)</button></div>\n"
 "    <p class=\"note\">To turn WiFi back on, hold the meter's button for 3 seconds.</p>\n"
 "  </div>\n"
 "\n"
@@ -6335,7 +6335,7 @@ void handleSet() {
   if (server.hasArg("cal"))   { calOffset = constrain(server.arg("cal").toFloat(), -20.0f, 20.0f); savePrefs(); }
   if (server.hasArg("fcalback") && factoryCalSet) { calOffset = factoryCal; savePrefs(); toast("Calibration", "Factory setting", 1500); }
   if (server.hasArg("cal94")) startCal94();
-  if (server.hasArg("wifi") && server.arg("wifi").toInt() == 0) wifiOffAt = millis() + 600;   // after the reply goes out
+  if (server.hasArg("wifi") && server.arg("wifi").toInt() == 0 && !wiredModel) wifiOffAt = millis() + 600;   // after the reply goes out
   if (server.hasArg("sch")) {
     if (parseSchedule(server.arg("sch"))) { prefs.putString("sch", scheduleString()); toast("Schedule", "Saved", 1500); }
     else toast("Schedule", "Not saved", 1500);
@@ -11111,6 +11111,7 @@ void setup() {
   factoryCal = prefs.getFloat("fcal", 0.0f);
   serialNo = makeSerial();
   wiredModel = prefs.getBool("wired", false);
+  if (wiredModel) wifiOn = true;           // installed meters have no button: WiFi is always on so they can always be reached
   tzPosix = prefs.getString("tzp", "AEST-10"); if (!validTz(tzPosix)) tzPosix = "AEST-10";
   applyTz();
   if (!parseSchedule(prefs.getString("sch", ""))) schN = 0;

@@ -1,3 +1,4 @@
+v1.1.67 - Wired (installed) meters: WiFi always on, no WiFi off option (they have no button).
 v1.1.66 - Fix: WiFi could switch itself off straight after the phone app talked to the meter.
 v1.1.65 - WiFi auto-off never applies to wired meters (setting hidden on them).
 v1.1.64 - Fix: the Plugins page now opens from Settings.
