@@ -169,6 +169,12 @@ esp-web-install-button button{font:600 14px var(--sans)}
       </div>
 
       <div class="card">
+        <h3>Reset WiFi and lock</h3>
+        <p class="sub">Puts the meter's own WiFi back to PocketSPL / pocketspl and removes the PIN lock, then restarts it. Use it when a customer forgets the password or PIN (wired meters have no button to do this). Calibration, licences and logs are kept.</p>
+        <div class="row"><button class="b" type="button" id="btnWifiReset" disabled>Reset WiFi and lock</button><span class="pill" id="wrMsg" hidden></span></div>
+      </div>
+
+      <div class="card">
         <h3>Production test</h3>
         <p class="sub">Checks the screen (watch it), button, mic (clap when asked), battery, WiFi and storage. Wired meters skip the button.</p>
         <div class="row"><button class="b pri" type="button" id="btnTest" disabled>Run test</button><span id="testMsg" class="pill">--</span></div>
@@ -283,7 +289,7 @@ function waitFor(test,ms){return new Promise((res,rej)=>{const off=onLine(l=>{co
 function setConnected(on){
   $("dot").classList.toggle("on",on);$("connTxt").textContent=on?(meter.serial?meter.serial+" connected":"Meter connected"):"No meter connected";
   $("btnConnect").textContent=on?"Disconnect":"Connect meter";
-  ["btnInfo","btnLive","btnSn","btnSnAuto","btnCal","btnFcal","btnTest","cmd","btnSend","btnUseMeter"].forEach(id=>$(id).disabled=!on);
+  ["btnInfo","btnLive","btnSn","btnSnAuto","btnCal","btnFcal","btnTest","cmd","btnSend","btnUseMeter","btnWifiReset"].forEach(id=>$(id).disabled=!on);
   $("btnUnlock").disabled=!on;
   tick("conn",on);}
 async function connect(){
@@ -367,6 +373,14 @@ $("btnTest").onclick=async()=>{stopLive();const box=$("testRes"),tm=$("testMsg")
     const ok=/ALL PASS/.test(l);tm.textContent=ok?"All pass":"Something failed, see below";tm.className="pill "+(ok?"ok":"bad");tick("test",ok);}
   catch(e){tm.textContent=e.message;tm.className="pill bad";}
   off();$("btnTest").disabled=!port;};
+
+/* ---------- WiFi reset ---------- */
+let wrArm=0;
+$("btnWifiReset").onclick=async()=>{const b=$("btnWifiReset"),m=$("wrMsg");
+  if(Date.now()-wrArm>4000){wrArm=Date.now();b.textContent="Press again to reset";setTimeout(()=>{b.textContent="Reset WiFi and lock";},4000);return;}
+  wrArm=0;b.textContent="Reset WiFi and lock";
+  await send("wifi reset");try{await waitFor(l=>/^WiFi reset to/.test(l),2500);m.hidden=false;m.className="pill ok";m.textContent="Done. The meter is restarting";}
+  catch(e){m.hidden=false;m.className="pill bad";m.textContent="Update the meter's firmware first (1.1.69+)";}};
 
 /* ---------- console ---------- */
 $("btnSend").onclick=()=>{const c=$("cmd").value.trim();if(c){send(c);$("cmd").value="";}};
