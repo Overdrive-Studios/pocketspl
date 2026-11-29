@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.69"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.70"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -4715,7 +4715,7 @@ const char PAGE[] PROGMEM =
 "    <button class=\"btn wide danger\" id=\"factoryBtn\" type=\"button\" data-lock>Factory reset</button>\n"
 "    <div class=\"confirm\" id=\"factoryConfirm\" hidden>\n"
 "      <b>Reset everything?</b>\n"
-"      <p>Clears all settings, saved networks, the WiFi name and password, the lock and saved gigs. Keeps the factory calibration and serial number. The meter restarts.</p>\n"
+"      <p>Clears all settings, saved networks, the WiFi name and password, the lock and saved gigs. Keeps the factory calibration, serial number and plugin licences. The meter restarts.</p>\n"
 "      <div class=\"confirmbtns\"><button class=\"btn\" id=\"factoryNo\" type=\"button\">Cancel</button><button class=\"btn danger solid\" id=\"factoryYes\" type=\"button\">Yes, reset</button></div>\n"
 "    </div>\n"
 "  </div>\n"
@@ -7980,12 +7980,15 @@ void handleTouchIcon() {
 
 // ---------------- Factory reset ----------------
 // Clears every setting, saved network, the WiFi name, the lock and saved logs.
-// Keeps this unit's factory calibration and serial number, then restarts.
+// Keeps this unit's factory calibration, serial number, model and plugin licences, then restarts.
 void factoryReset() {
   String sn = prefs.getString("sn", "");
   bool wired = prefs.getBool("wired", false);
   uint32_t lseq = prefs.getUInt("lseq", 0);
+  String lic[NUM_PLUGINS];                  // paid plugin licences are kept: they belong to this meter
+  for (int i = 0; i < NUM_PLUGINS; i++) lic[i] = prefs.getString((String("lic_") + PLUGINS[i].id).c_str(), "");
   prefs.clear();
+  for (int i = 0; i < NUM_PLUGINS; i++) if (lic[i].length()) prefs.putString((String("lic_") + PLUGINS[i].id).c_str(), lic[i]);
   if (factoryCalSet) { prefs.putFloat("fcal", factoryCal); prefs.putBool("fcalok", true); prefs.putFloat("cal", factoryCal); }
   if (sn.length()) prefs.putString("sn", sn);
   if (wired) prefs.putBool("wired", true);
