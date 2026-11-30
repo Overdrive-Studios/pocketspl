@@ -13,5 +13,6 @@ contextBridge.exposeInMainWorld("workshopApp", {
   openExternal: (url) => ipcRenderer.invoke("app:open", url),
   checkUpdate: () => ipcRenderer.invoke("app:checkUpdate"),
   installUpdate: () => ipcRenderer.invoke("app:installUpdate"),
+  onMenuCheckUpdate: (fn) => ipcRenderer.on("menu:checkUpdate", () => fn()),
   onUpdateProgress: (fn) => ipcRenderer.on("upd:progress", (e, t) => fn(String(t))),
 });

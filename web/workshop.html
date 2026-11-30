@@ -127,7 +127,7 @@ esp-web-install-button button{font:600 14px var(--sans)}
 <header class="top">
   <div class="brand"><b>PocketSPL Workshop</b><span>Build · Set up · Licence</span></div>
   <div class="conn"><span class="dot" id="dot"></span><span id="connTxt">No meter connected</span>
-    <button class="b pri" id="btnConnect" type="button">Connect meter</button><span class="pill" id="syncPill" hidden>Locked</span><button class="b" id="btnLock" type="button" title="Lock the Workshop">Lock</button></div>
+    <button class="b pri" id="btnConnect" type="button">Connect meter</button><span class="pill" id="syncPill" hidden>Locked</span><button class="b" id="btnUpd" type="button" hidden title="Check for a new version of the Workshop app">Check for updates</button><button class="b" id="btnLock" type="button" title="Lock the Workshop">Lock</button></div>
 </header>
 
 <div class="shell">
@@ -595,7 +595,16 @@ async function checkForUpdate(){if(!APP||!APP.checkUpdate)return;const u=await A
       document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>b.disabled=true);
       const r=await APP.installUpdate();if(!r.ok){document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>b.disabled=false);$("updMsg").textContent=$("lkUpdMsg").textContent=r.error;}};}}
 if(APP&&APP.onUpdateProgress)APP.onUpdateProgress(t=>{$("updMsg").textContent=$("lkUpdMsg").textContent=t;});
-if(APP){setTimeout(checkForUpdate,1500);setInterval(checkForUpdate,6*3600*1000);}
+async function manualUpdateCheck(){const b=$("btnUpd");b.disabled=true;b.textContent="Checking…";
+  try{await checkForUpdate();const u=updInfo||{};
+    if(!u.latest)toast("Couldn't reach GitHub. Check the internet and try again");
+    else if(u.newer)toast("Version "+u.latest+" is ready: press Update now");
+    else toast("You're up to date (v"+u.current+")");}
+  finally{b.disabled=false;b.textContent="Check for updates";}}
+if(APP){setTimeout(checkForUpdate,1500);setInterval(checkForUpdate,6*3600*1000);
+  $("btnUpd").hidden=false;$("btnUpd").onclick=manualUpdateCheck;
+  APP.version().then(v=>{$("btnUpd").title="PocketSPL Workshop v"+v+". Check for a new version";});
+  if(APP.onMenuCheckUpdate)APP.onMenuCheckUpdate(manualUpdateCheck);}
 if(APP){addEventListener("focus",()=>{if(vault)pullMerge(true);});
   $("ghCidSave").onclick=async()=>{const r=await APP.ghSetClientId($("ghCid").value);if(!r.ok){$("lkErr").textContent=r.error;return;}showLock();};
   $("ghSignIn").onclick=async()=>{$("lkErr").textContent="";const r=await APP.ghStartSignIn();if(!r.ok){$("lkErr").textContent=r.error;return;}

@@ -4,7 +4,7 @@
 // The register is encrypted by the page with the Workshop password before it gets here:
 // this file only ever moves scrambled data.
 
-const { app, BrowserWindow, ipcMain, shell, protocol, net, safeStorage, session, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, protocol, net, safeStorage, session, dialog, Menu } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const { pathToFileURL } = require("url");
@@ -235,6 +235,13 @@ app.whenReady().then(() => {
     callback(r.response < list.length ? list[r.response].portId : "");
   });
 
+  // Mac menu with "Check for Updates…" under the app name
+  const send = () => { const w = BrowserWindow.getAllWindows()[0]; if (w) w.webContents.send("menu:checkUpdate"); };
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: app.name, submenu: [{ role: "about" }, { label: "Check for Updates…", click: send }, { type: "separator" },
+      { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" }] },
+    { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
+  ]));
   createWindow();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
