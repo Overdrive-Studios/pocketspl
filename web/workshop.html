@@ -7,388 +7,363 @@
 <title>PocketSPL Workshop</title>
 <script type="module" src="https://unpkg.com/esp-web-tools@10.1.1/dist/web/install-button.js?module"></script>
 <style>
-/* PocketSPL Workshop: pro-audio console look. One deliberate dark theme, native Mac type, hairline panels,
-   small-caps panel heads, LED status, orange only for the one thing that matters on each panel. */
+/* PocketSPL Workshop. Layout: icon rail | page (toolbar + canvas) | device inspector. Nothing important scrolls away.
+   One committed dark theme. Words kept to labels; explanations live in tooltips. */
 :root{
-  --bg:#0f1113; --rail:#131619; --panel:#181b1f; --panel2:#1d2126; --well:#0c0e10;
-  --line:#2a2f35; --line2:#353b42; --ink:#e7e9eb; --mute:#8d959d; --faint:#5d656d;
-  --acc:#f07a22; --acc-ink:#140a02; --acc-soft:rgba(240,122,34,.14);
-  --ok:#3ccf7a; --warn:#f2b13c; --bad:#ff5a4e;
-  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-  --mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
-  --r:6px; color-scheme:dark;
+  --bg:#0a0c0f; --s1:#101318; --s2:#151920; --s3:#1b2028; --well:#07090b;
+  --line:#20262e; --line2:#2b323c; --ink:#dde2e8; --ink2:#a9b2bd; --mute:#6f7a87; --faint:#4b5561;
+  --acc:#ff7a1a; --acc2:#ff9446; --acc-ink:#1a0b00; --accw:rgba(255,122,26,.12);
+  --ok:#2bd47d; --warn:#ffb020; --bad:#ff4d42;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Roboto,Arial,sans-serif;
+  --mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:dark;
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
-body{background:var(--bg);color:var(--ink);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased;letter-spacing:.005em;
-  display:grid;grid-template-rows:48px minmax(0,1fr);overflow:hidden}
-::selection{background:var(--acc-soft)}
-/* title bar */
-header.top{display:flex;align-items:center;gap:16px;padding:0 max(16px,env(safe-area-inset-right,0px)) 0 max(16px,env(safe-area-inset-left,0px));
-  background:linear-gradient(#171a1e,#121417);border-bottom:1px solid var(--line);-webkit-app-region:drag;user-select:none}
-header.top button,header.top input{-webkit-app-region:no-drag}
-.brand{display:flex;align-items:center;gap:10px;min-width:0}
-.brand .mark{width:22px;height:22px;border-radius:5px;background:var(--acc);display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;flex:none}
-.brand .mark i{display:block;width:3px;background:var(--acc-ink);border-radius:1px;margin:0 1px}
-.brand b{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;white-space:nowrap}
-.brand span{font:500 11px var(--mono);color:var(--faint);white-space:nowrap}
-.conn{display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:nowrap}
-.stat{display:flex;align-items:center;gap:7px;height:28px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--well);
-  font:500 11px var(--mono);color:var(--mute);white-space:nowrap}
-.stat em{font-style:normal;color:var(--faint);letter-spacing:.12em;font-family:var(--sans);font-weight:600;font-size:10px}
-.dot{width:8px;height:8px;border-radius:50%;background:#3a4047;flex:none;box-shadow:inset 0 1px 1px rgba(0,0,0,.5)}
-.dot.on{background:var(--ok);box-shadow:0 0 6px rgba(60,207,122,.7)}
-#connTxt{color:var(--ink)}
-/* shell */
-.shell{display:grid;grid-template-columns:208px minmax(0,1fr);min-height:0}
-nav.rail{background:var(--rail);border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:2px;overflow:auto}
-nav.rail .cap{font:600 10px var(--sans);letter-spacing:.16em;text-transform:uppercase;color:var(--faint);padding:6px 10px 8px}
-nav.rail button{all:unset;cursor:pointer;display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:var(--r);color:var(--mute);font-weight:500;position:relative}
-nav.rail button svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-nav.rail button:hover{color:var(--ink);background:rgba(255,255,255,.03)}
-nav.rail button[aria-current="true"]{color:var(--ink);background:var(--panel2)}
-nav.rail button[aria-current="true"]::before{content:"";position:absolute;left:-10px;top:7px;bottom:7px;width:3px;border-radius:0 2px 2px 0;background:var(--acc)}
-nav.rail button:focus-visible{outline:1px solid var(--acc);outline-offset:1px}
-nav.rail .foot{margin-top:auto;padding:10px;font:500 11px var(--mono);color:var(--faint);line-height:1.6}
-main{overflow:auto;padding:20px max(20px,env(safe-area-inset-right,0px)) 40px 20px;scroll-behavior:smooth}
-main section{display:flex;flex-direction:column;gap:14px;max-width:1100px}
-main section[data-page]{animation:pageIn .18s ease-out}
-@keyframes pageIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-@media (max-width:760px){body{overflow:auto;display:block}.shell{display:block}nav.rail{flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line)}
-  nav.rail .cap,nav.rail .foot{display:none}nav.rail button[aria-current="true"]::before{display:none}main{overflow:visible}.conn .stat{display:none}}
-/* panels */
-.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;min-width:0;box-shadow:0 1px 0 rgba(255,255,255,.02) inset,0 6px 16px -10px rgba(0,0,0,.6)}
-.card>h2:first-child,.card>h3:first-child,.card>.row:first-child>h2,.card>.row:first-child>h3{font:600 11px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--mute);margin:0}
-.card>h2:first-child,.card>h3:first-child{margin:-16px -16px 14px;padding:11px 16px;border-bottom:1px solid var(--line);background:linear-gradient(rgba(255,255,255,.025),transparent)}
-.card>.row:first-child{margin:-16px -16px 14px;padding:8px 16px;border-bottom:1px solid var(--line);min-height:40px;background:linear-gradient(rgba(255,255,255,.025),transparent)}
-.card h3{font:600 11px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--mute);margin:16px 0 8px}
-.sub{margin:0 0 12px;color:var(--mute);font-size:12.5px;max-width:72ch}
-.sub b{color:var(--ink);font-weight:600}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
-.grid2>div:not(.card)>h3:first-child{margin-top:0}
+body{background:var(--bg);color:var(--ink);font:12.5px/1.4 var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden;
+  display:grid;grid-template-columns:68px minmax(0,1fr) 300px;grid-template-rows:40px minmax(0,1fr);grid-template-areas:"top top top" "rail main insp"}
+::selection{background:var(--accw)}
+button,input,select,textarea{font:inherit;color:inherit}
+/* top bar */
+.top{grid-area:top;display:flex;align-items:center;gap:12px;padding:0 12px 0 14px;background:var(--s1);border-bottom:1px solid var(--line);-webkit-app-region:drag;user-select:none}
+.top *{-webkit-app-region:no-drag}
+.brand{display:flex;align-items:center;gap:9px;-webkit-app-region:drag}
+.mark{width:18px;height:18px;border-radius:4px;background:var(--acc);display:flex;align-items:flex-end;justify-content:center;gap:2px;padding-bottom:4px;flex:none}
+.mark i{display:block;width:2.5px;background:var(--acc-ink);border-radius:1px}
+.brand b{font-weight:650;font-size:12.5px;letter-spacing:.01em}
+.brand b span{color:var(--mute);font-weight:500}
+#verTag{font:11px var(--mono);color:var(--faint)}
+.tsp{flex:1}
+.sync{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--mute)}
+/* rail */
+nav.rail{grid-area:rail;background:var(--s1);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:4px}
+nav.rail button{all:unset;cursor:pointer;width:56px;padding:8px 0 6px;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:4px;color:var(--mute);font-size:10px;font-weight:550;letter-spacing:.02em;position:relative}
+nav.rail button svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+nav.rail button:hover{color:var(--ink2);background:rgba(255,255,255,.03)}
+nav.rail button[aria-current="true"]{color:var(--ink);background:var(--s3)}
+nav.rail button[aria-current="true"] svg{stroke:var(--acc)}
+nav.rail button:focus-visible{outline:1px solid var(--acc)}
+nav.rail .foot{margin-top:auto;font:10px var(--mono);color:var(--faint);text-align:center;line-height:1.3}
+/* page */
+main{grid-area:main;display:flex;flex-direction:column;min-width:0;min-height:0}
+section[data-page]{display:flex;flex-direction:column;min-height:0;flex:1;animation:pin .16s ease-out}
+@keyframes pin{from{opacity:0}to{opacity:1}}
+.tb{display:flex;align-items:center;gap:8px;height:48px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--s1);flex:none}
+.tb h1{font-size:14px;font-weight:650;margin:0 12px 0 0;letter-spacing:-.005em;white-space:nowrap}
+.tb .sp{flex:1}
+.canvas{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px;min-height:0}
+/* blocks */
+.blk{background:var(--s2);border:1px solid var(--line);border-radius:8px;min-width:0}
+.bh{display:flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-bottom:1px solid var(--line);font-size:10.5px;font-weight:650;letter-spacing:.09em;text-transform:uppercase;color:var(--mute)}
+.bh .sp{flex:1}
+.bb{padding:12px}
+.cols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:12px}
 /* controls */
-button.b{font:500 12.5px var(--sans);height:30px;padding:0 12px;border-radius:5px;border:1px solid var(--line2);color:var(--ink);cursor:pointer;
-  background:linear-gradient(#262a30,#1f2328);box-shadow:inset 0 1px 0 rgba(255,255,255,.05);white-space:nowrap;transition:border-color .12s,background .12s}
-button.b:hover{border-color:#4a515a;background:linear-gradient(#2b3036,#23272c)}
-button.b:active{background:#1b1e22}
-button.b.pri{background:linear-gradient(#f5862f,#e66f17);border-color:#d8650f;color:var(--acc-ink);font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.25)}
-button.b.pri:hover{background:linear-gradient(#ff9038,#ee7619)}
-button.b:disabled{opacity:.38;cursor:not-allowed}
-button.b:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:1px solid var(--acc);outline-offset:1px}
-input,select,textarea{font:inherit;color:var(--ink);background:var(--well);border:1px solid var(--line2);border-radius:5px;height:30px;padding:0 10px;min-width:0;
-  box-shadow:inset 0 1px 2px rgba(0,0,0,.4)}
-textarea{height:auto;padding:8px 10px;resize:vertical}
-input.mono,textarea{font-family:var(--mono);font-size:12.5px}
+.b{height:26px;padding:0 10px;border-radius:5px;border:1px solid var(--line2);background:var(--s3);color:var(--ink);font-size:12px;font-weight:550;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:background .1s,border-color .1s}
+.b:hover{background:#222833;border-color:#38404b}
+.b:active{background:#181c22}
+.b.pri{background:var(--acc);border-color:var(--acc);color:var(--acc-ink);font-weight:650}
+.b.pri:hover{background:var(--acc2);border-color:var(--acc2)}
+.b.ghost{background:transparent;border-color:transparent;color:var(--ink2)}
+.b.ghost:hover{background:var(--s3);border-color:var(--line2)}
+.b.ic{width:26px;padding:0;justify-content:center}
+.b svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.b:disabled{opacity:.35;cursor:not-allowed}
+.b:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:1px solid var(--acc);outline-offset:1px}
+input,select,textarea{height:26px;padding:0 9px;border-radius:5px;border:1px solid var(--line2);background:var(--well);color:var(--ink);font-size:12.5px;min-width:0}
+textarea{height:auto;padding:7px 9px;resize:vertical}
+.mono,input.mono,textarea{font-family:var(--mono);font-size:12px}
 input::placeholder,textarea::placeholder{color:var(--faint)}
-input[type=file]{height:auto;padding:5px;background:transparent;box-shadow:none;border-style:dashed}
-input[type=file]::file-selector-button{font:500 12px var(--sans);height:24px;padding:0 10px;margin-right:10px;border-radius:4px;border:1px solid var(--line2);color:var(--ink);background:linear-gradient(#262a30,#1f2328);cursor:pointer}
-input[type=checkbox]{height:14px;width:14px;accent-color:var(--acc);box-shadow:none}
-select{appearance:none;padding-right:28px;background-image:linear-gradient(45deg,transparent 50%,var(--mute) 50%),linear-gradient(135deg,var(--mute) 50%,transparent 50%);
-  background-position:calc(100% - 14px) 13px,calc(100% - 10px) 13px;background-size:4px 4px;background-repeat:no-repeat}
-label.f{display:flex;flex-direction:column;gap:5px;font:600 10.5px var(--sans);letter-spacing:.1em;text-transform:uppercase;color:var(--faint)}
-label.f>input,label.f>select,label.f>textarea{font-size:13px;letter-spacing:normal;text-transform:none;font-weight:400}
-dl.spec{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0;margin:0;border:1px solid var(--line);border-radius:5px;overflow:hidden}
-dl.spec dt,dl.spec dd{padding:7px 10px;border-bottom:1px solid var(--line);margin:0}
-dl.spec dt{color:var(--faint);font:600 10.5px var(--sans);letter-spacing:.1em;text-transform:uppercase;background:var(--panel2);display:flex;align-items:center}
-dl.spec dd{font:500 13px var(--mono);overflow-wrap:anywhere;background:var(--well)}
-dl.spec dt:nth-last-of-type(1),dl.spec dd:last-of-type{border-bottom:0}
-.seg{display:inline-flex;border:1px solid var(--line2);border-radius:5px;overflow:hidden;background:var(--well)}
-.seg button{all:unset;cursor:pointer;height:28px;padding:0 14px;font-weight:500;font-size:12.5px;color:var(--mute);display:flex;align-items:center}
+select{appearance:none;padding-right:24px;background:var(--well) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%236f7a87'/%3E%3C/svg%3E") no-repeat right 9px center}
+input[type=checkbox]{width:13px;height:13px;accent-color:var(--acc)}
+input[type=file]{display:none}
+input[type=date]{color-scheme:dark}
+.seg{display:inline-flex;height:26px;border:1px solid var(--line2);border-radius:5px;overflow:hidden;background:var(--well)}
+.seg button{all:unset;cursor:pointer;padding:0 11px;font-size:12px;font-weight:550;color:var(--mute);display:flex;align-items:center}
 .seg button+button{border-left:1px solid var(--line2)}
-.seg button[aria-pressed="true"]{background:var(--acc-soft);color:var(--acc);box-shadow:inset 0 -2px 0 var(--acc)}
-/* level meter: LED segments */
-.meter{display:flex;align-items:baseline;gap:8px}
-.meter .big{font:300 52px/1 var(--mono);letter-spacing:-.03em;font-variant-numeric:tabular-nums}
-.meter .u{color:var(--faint);font:600 11px var(--sans);letter-spacing:.12em}
-.bar{position:relative;height:14px;margin-top:12px;border-radius:2px;background:var(--well);border:1px solid var(--line);container-type:inline-size;overflow:hidden}
-.bar::before,.bar i::before{content:"";position:absolute;top:1px;bottom:1px;left:1px;width:calc(100cqw - 2px);
-  background:linear-gradient(90deg,var(--ok) 0 64%,var(--warn) 64% 82%,var(--bad) 82%);
-  -webkit-mask:repeating-linear-gradient(90deg,#000 0 5px,transparent 5px 7px);mask:repeating-linear-gradient(90deg,#000 0 5px,transparent 5px 7px)}
-.bar::before{opacity:.13}
-.bar i{position:absolute;inset:0 auto 0 0;width:0;overflow:hidden;transition:width .12s linear}
-.scale{display:flex;justify-content:space-between;font:500 10px var(--mono);color:var(--faint);margin-top:4px}
-/* status chips with LEDs */
-.pill{display:inline-flex;align-items:center;gap:6px;height:22px;font:500 11px var(--mono);padding:0 8px;border-radius:4px;border:1px solid var(--line2);color:var(--mute);background:var(--well);white-space:nowrap}
-.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:#3a4047}
-.pill.ok{color:var(--ok)}.pill.ok::before{background:var(--ok);box-shadow:0 0 5px var(--ok)}
-.pill.bad{color:var(--bad)}.pill.bad::before{background:var(--bad);box-shadow:0 0 5px var(--bad)}
-.pill.warn{color:var(--warn)}.pill.warn::before{background:var(--warn);box-shadow:0 0 5px var(--warn)}
-/* setup checklist */
-ol.steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;counter-reset:s;border:1px solid var(--line);border-radius:5px;overflow:hidden}
-ol.steps li{display:grid;grid-template-columns:30px minmax(0,1fr) auto;gap:12px;align-items:center;min-height:42px;padding:6px 12px;border-bottom:1px solid var(--line);counter-increment:s;background:var(--well)}
-ol.steps li:last-child{border-bottom:0}
-ol.steps li::before{content:counter(s,decimal-leading-zero);font:500 11px var(--mono);color:var(--faint);display:flex;align-items:center;gap:6px}
-ol.steps li.done{background:linear-gradient(90deg,rgba(60,207,122,.07),transparent 40%)}
-ol.steps li.done::before{content:"\25CF";color:var(--ok);text-shadow:0 0 6px var(--ok);font-size:12px}
-ol.steps li>span{font-weight:500}
-ol.steps small{color:var(--faint);font-weight:400}
-pre.log{margin:0;height:min(52vh,460px);overflow:auto;background:#08090a;border:1px solid var(--line);border-radius:5px;padding:12px 14px;font:12px/1.55 var(--mono);color:#b9c2c9;white-space:pre-wrap;overflow-wrap:anywhere}
-.results{display:flex;flex-direction:column;margin-top:12px;border:1px solid var(--line);border-radius:5px;overflow:hidden}
+.seg button[aria-pressed="true"]{background:var(--s3);color:var(--ink);box-shadow:inset 0 -2px 0 var(--acc)}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.lbl{font-size:10px;font-weight:650;letter-spacing:.09em;text-transform:uppercase;color:var(--faint)}
+label.f{display:flex;flex-direction:column;gap:4px}
+label.f>input,label.f>select,label.f>textarea{width:100%}
+label.f>span{font-size:10px;font-weight:650;letter-spacing:.09em;text-transform:uppercase;color:var(--faint)}
+/* LED chips */
+.pill{display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 7px;border-radius:4px;background:var(--well);border:1px solid var(--line);font:500 11px var(--mono);color:var(--ink2);white-space:nowrap}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:#333b45}
+.pill.ok{color:var(--ok)}.pill.ok::before{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+.pill.warn{color:var(--warn)}.pill.warn::before{background:var(--warn);box-shadow:0 0 6px var(--warn)}
+.pill.bad{color:var(--bad)}.pill.bad::before{background:var(--bad);box-shadow:0 0 6px var(--bad)}
+.pill.plain::before{display:none}
+.pill:empty{display:none}
+/* workflow */
+.flow{list-style:none;margin:0;padding:0;counter-reset:s}
+.flow>li{display:grid;grid-template-columns:28px 150px minmax(0,1fr);align-items:center;gap:12px;min-height:46px;padding:7px 12px;border-bottom:1px solid var(--line);counter-increment:s}
+.flow>li:last-child{border-bottom:0}
+.flow>li::before{content:counter(s,decimal-leading-zero);width:22px;height:22px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font:600 10px var(--mono);color:var(--mute)}
+.flow>li.done::before{content:"";border-color:var(--ok);background:var(--ok) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='8'%3E%3Cpath d='M1 4l3 3 5-6' stroke='%2307140c' stroke-width='1.8' fill='none'/%3E%3C/svg%3E") no-repeat center;box-shadow:0 0 8px rgba(43,212,125,.35)}
+.flow>li>b{font-weight:600;font-size:12.5px}
+.flow>li>b small{display:block;font-weight:400;color:var(--mute);font-size:11px;margin-top:1px}
+.flow .ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0}
+.results{grid-column:2/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
 .results:empty{display:none}
-.results div{display:grid;grid-template-columns:140px 70px minmax(0,1fr);gap:10px;align-items:center;padding:7px 12px;border-bottom:1px solid var(--line);background:var(--well);font-size:12.5px}
-.results div:last-child{border-bottom:0}
-.notice{border:1px solid rgba(242,177,60,.35);border-left:3px solid var(--warn);padding:9px 12px;background:rgba(242,177,60,.06);border-radius:5px;font-size:12.5px}
-.notice.bad{border-color:rgba(255,90,78,.35);border-left-color:var(--bad);background:rgba(255,90,78,.06)}
-table.t{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px;border:1px solid var(--line);border-radius:5px;overflow:hidden}
-table.t th{text-align:left;color:var(--faint);font:600 10.5px var(--sans);letter-spacing:.1em;text-transform:uppercase;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel2);position:sticky;top:0;white-space:nowrap}
-table.t td{padding:8px 10px;border-bottom:1px solid var(--line);font-family:var(--mono);font-size:12px;background:var(--well);white-space:nowrap}
+.results div{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--well);font-size:11.5px}
+.results div span:last-child{display:none}
+/* inspector */
+aside.insp{grid-area:insp;background:var(--s1);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;overflow:auto}
+.ih{padding:14px 14px 10px;border-bottom:1px solid var(--line)}
+.dev{display:flex;align-items:center;gap:8px}
+.dot{width:8px;height:8px;border-radius:50%;background:#2c333c;flex:none}
+.dot.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+#connTxt{font:600 13px var(--mono);letter-spacing:.01em}
+.lvlwrap{padding:14px;border-bottom:1px solid var(--line)}
+.readout{display:flex;align-items:baseline;gap:6px}
+.readout .big{font:300 46px/1 var(--mono);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.readout .u{font:600 10px var(--sans);letter-spacing:.09em;color:var(--mute)}
+.bar{position:relative;height:12px;margin-top:12px;border-radius:2px;background:var(--well);border:1px solid var(--line);container-type:inline-size;overflow:hidden}
+.bar::before,.bar i::before{content:"";position:absolute;top:1px;bottom:1px;left:1px;width:calc(100cqw - 2px);background:linear-gradient(90deg,var(--ok) 0 64%,var(--warn) 64% 82%,var(--bad) 82%);
+  -webkit-mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 6px);mask:repeating-linear-gradient(90deg,#000 0 4px,transparent 4px 6px)}
+.bar::before{opacity:.12}
+.bar i{position:absolute;inset:0 auto 0 0;width:0;overflow:hidden;transition:width .1s linear}
+.scale{display:flex;justify-content:space-between;font:10px var(--mono);color:var(--faint);margin-top:4px}
+dl.kv{margin:0;padding:6px 14px 10px;display:grid;grid-template-columns:92px minmax(0,1fr);row-gap:0}
+dl.kv dt,dl.kv dd{margin:0;padding:6px 0;border-bottom:1px solid var(--line)}
+dl.kv dt{font-size:10px;font-weight:650;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);display:flex;align-items:center}
+dl.kv dd{font:500 12px var(--mono);color:var(--ink);overflow-wrap:anywhere;display:flex;align-items:center;justify-content:space-between;gap:6px}
+dl.kv dt:nth-last-child(2),dl.kv dd:last-child{border-bottom:0}
+.ia{padding:0 14px 14px;display:flex;flex-direction:column;gap:6px}
+.ia .b{width:100%;justify-content:center;height:28px}
+/* tables */
+.tw{overflow:auto;flex:1;min-height:0;border:1px solid var(--line);border-radius:8px;background:var(--s2)}
+table.t{width:100%;border-collapse:separate;border-spacing:0}
+table.t th{position:sticky;top:0;z-index:1;text-align:left;height:30px;padding:0 12px;background:var(--s3);border-bottom:1px solid var(--line2);font-size:10px;font-weight:650;letter-spacing:.09em;text-transform:uppercase;color:var(--mute);white-space:nowrap}
+table.t td{height:34px;padding:0 12px;border-bottom:1px solid var(--line);font:12px var(--mono);color:var(--ink2);white-space:nowrap}
+table.t td:first-child{color:var(--ink);font-weight:600}
 table.t tr:last-child td{border-bottom:0}
-table.t tbody tr:nth-child(even) td{background:#0e1012}
-.scroll{overflow-x:auto}
-.toast{position:fixed;left:50%;transform:translate(-50%,8px);bottom:calc(22px + env(safe-area-inset-bottom,0px));background:#23272c;border:1px solid var(--line2);color:var(--ink);
-  padding:9px 14px;border-radius:6px;font-weight:500;font-size:12.5px;opacity:0;transition:opacity .18s,transform .18s;pointer-events:none;max-width:90vw;z-index:100;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+#regBody tr{cursor:pointer}#regBody tr:hover td{background:rgba(255,255,255,.025)}
+#regBody tr.sel td{background:var(--accw)}
+td.empty{font-family:var(--sans)!important;color:var(--mute)!important;height:120px!important;text-align:center}
+.stats{display:flex;gap:16px;margin-left:4px}
+.stats div{display:flex;flex-direction:column;line-height:1.1}
+.stats b{font:600 14px var(--mono)}
+.stats span{font-size:9.5px;font-weight:650;letter-spacing:.09em;text-transform:uppercase;color:var(--faint)}
+/* drawer */
+#regEdit{position:fixed;top:40px;right:0;bottom:0;width:380px;background:var(--s1);border-left:1px solid var(--line2);z-index:20;display:flex;flex-direction:column;box-shadow:-20px 0 40px rgba(0,0,0,.45);animation:slide .18s ease-out}
+@keyframes slide{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
+#regEdit .tb{height:48px}
+#regEdit .canvas{gap:10px}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.g2 .full{grid-column:1/-1}
+#edPlugins{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.chk{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink2)}
+#edCodes>div{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:6px 8px;border:1px solid var(--line);border-radius:5px;background:var(--well);font-size:11.5px}
+.dfoot{display:flex;gap:6px;padding:10px 16px;border-top:1px solid var(--line)}
+/* console */
+pre.log{margin:0;flex:1;overflow:auto;background:#050607;border:1px solid var(--line);border-radius:8px;padding:12px 14px;font:11.5px/1.6 var(--mono);color:#aeb8c3;white-space:pre-wrap;overflow-wrap:anywhere;min-height:0}
+.notice{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px solid rgba(255,176,32,.28);border-radius:6px;background:rgba(255,176,32,.06);font-size:12px;color:var(--ink2)}
+.notice.bad{border-color:rgba(255,77,66,.3);background:rgba(255,77,66,.06)}
+.hint{color:var(--mute);font-size:11.5px}
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,6px);background:var(--s3);border:1px solid var(--line2);color:var(--ink);padding:8px 14px;border-radius:6px;font-size:12px;font-weight:550;opacity:0;transition:opacity .16s,transform .16s;pointer-events:none;z-index:100;box-shadow:0 12px 30px rgba(0,0,0,.5)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
-esp-web-install-button button{font:600 12.5px var(--sans)}
-/* lock screen */
-.lockscr{position:fixed;inset:0;z-index:50;background:radial-gradient(ellipse at 50% 30%,#1a1e22,#0b0c0e 70%);display:grid;place-items:center;padding:24px max(16px,env(safe-area-inset-left,0px))}
-.lockbox{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:26px;width:min(400px,100%);display:flex;flex-direction:column;gap:12px;box-shadow:0 30px 80px rgba(0,0,0,.6)}
-.lockbox h2{margin:0 0 2px;font:700 12px var(--sans);letter-spacing:.16em;text-transform:uppercase;display:flex;align-items:center;gap:10px}
-.lockbox input{width:100%;height:36px;font-size:14px}
-.lockbox button.b{height:36px}
-.err{color:var(--bad);font-size:12.5px;min-height:1.2em;margin:0}
-#regBody tr{cursor:pointer}#regBody tr:hover td{background:#16191d}
-.chk{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink);font-weight:400;letter-spacing:normal;text-transform:none}
-::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#2b3036;border-radius:6px;border:2px solid var(--bg)}::-webkit-scrollbar-track{background:transparent}
+esp-web-install-button button{font:inherit}
+/* lock */
+.lockscr{position:fixed;inset:0;z-index:50;background:radial-gradient(1200px 600px at 50% 20%,#141922,#07080a 70%);display:grid;place-items:center;padding:24px}
+.lockbox{width:min(360px,100%);display:flex;flex-direction:column;gap:10px;background:var(--s1);border:1px solid var(--line2);border-radius:12px;padding:24px;box-shadow:0 40px 100px rgba(0,0,0,.6)}
+.lockbox h2{margin:0 0 6px;display:flex;align-items:center;gap:9px;font-size:14px;font-weight:650}
+.lockbox .hint{margin:0 0 4px}
+.lockbox input,.lockbox .b{height:34px;width:100%;justify-content:center;font-size:13px}
+.lockbox #lkCid,.lockbox #lkGh,.lockbox #lockPwBox,.lockbox #ghCode{display:flex;flex-direction:column;gap:8px}
+#ghCodeTxt{font:600 26px var(--mono);letter-spacing:.14em;text-align:center;padding:10px;border:1px dashed var(--line2);border-radius:8px;background:var(--well)}
+.err{color:var(--bad);font-size:12px;min-height:1.1em;margin:0}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#262c35;border-radius:6px;border:3px solid transparent;background-clip:padding-box}::-webkit-scrollbar-track{background:transparent}
 [hidden]{display:none!important}
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+@media (max-width:1000px){body{grid-template-columns:60px minmax(0,1fr);grid-template-areas:"top top" "rail main"}aside.insp{display:none}.cols{grid-template-columns:1fr}}
+@media (max-width:640px){body{display:block;overflow:auto}nav.rail{flex-direction:row;justify-content:center}.flow>li{grid-template-columns:28px 1fr}.flow .ctl{grid-column:1/-1}#regEdit{width:100%}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 <div class="lockscr" id="lockScr">
   <form class="lockbox" id="lockForm" autocomplete="off">
     <h2 id="lkTitle"><span class="mark" style="width:22px;height:22px;border-radius:5px;background:var(--acc);display:inline-grid;grid-auto-flow:column;align-items:end;justify-content:center;padding-bottom:5px;gap:2px" aria-hidden="true"><i style="display:block;width:3px;height:6px;background:var(--acc-ink)"></i><i style="display:block;width:3px;height:11px;background:var(--acc-ink)"></i><i style="display:block;width:3px;height:8px;background:var(--acc-ink)"></i></span>PocketSPL Workshop</h2>
-    <p class="sub" id="lkSub" style="margin:0">Enter your Workshop password.</p>
-    <div id="lkCid" hidden style="display:flex;flex-direction:column;gap:10px"><input class="mono" id="ghCid" placeholder="Client ID, e.g. Ov23li…" aria-label="GitHub Client ID" autocomplete="off"><button class="b pri" type="button" id="ghCidSave">Save</button></div>
-    <div id="lkGh" hidden style="display:flex;flex-direction:column;gap:10px">
+    <p class="hint" id="lkSub">Enter your password.</p>
+    <div id="lkCid" hidden ><input class="mono" id="ghCid" placeholder="Client ID, e.g. Ov23li…" aria-label="GitHub Client ID" autocomplete="off"><button class="b pri" type="button" id="ghCidSave">Save</button></div>
+    <div id="lkGh" hidden >
       <button class="b pri" type="button" id="ghSignIn">Sign in with GitHub</button>
-      <div id="ghCode" hidden style="display:flex;flex-direction:column;gap:10px">
-        <p class="sub" style="margin:0">GitHub has opened in your browser. Enter this code there, then press Authorize:</p>
-        <div class="row"><span style="font:600 28px var(--mono);letter-spacing:.12em" id="ghCodeTxt"></span><button class="b" type="button" id="ghCopy">Copy</button></div>
-        <p class="sub" style="margin:0">Waiting for GitHub… <button class="b" type="button" id="ghCancel">Cancel</button></p>
+      <div id="ghCode" hidden >
+        <p class="hint" style="margin:0">Enter this code on the GitHub page that just opened, then press Authorize.</p>
+        <div id="ghCodeTxt"></div><button class="b" type="button" id="ghCopy">Copy code</button>
+        <div class="row" style="justify-content:space-between"><span class="hint">Waiting for GitHub…</span><button class="b ghost" type="button" id="ghCancel" style="width:auto;height:26px">Cancel</button></div>
       </div>
     </div>
-    <div id="lockPwBox" style="display:flex;flex-direction:column;gap:12px">
-    <p class="sub" id="ghWho" style="margin:0"></p>
+    <div id="lockPwBox" >
+    <p class="hint" id="ghWho" style="margin:0"></p>
     <input type="password" id="lkPw" placeholder="Password" aria-label="Password" autocomplete="current-password">
     <input type="password" id="lkPw2" placeholder="Type it again" aria-label="Password again" autocomplete="new-password" hidden>
     </div>
     <p class="err" id="lkErr"></p>
     <button class="b pri" type="submit" id="lkGo">Unlock</button>
     <div class="notice" id="lkUpd" hidden>Update ready: v<span id="lkUpdVer"></span>. <button class="b pri" type="button" id="lkUpdBtn">Update now</button> <span id="lkUpdMsg"></span></div>
-    <button class="b" type="button" id="lkReset" hidden>Forgot it? Start again (deletes the register on this computer)</button>
+    <button class="b ghost" type="button" id="lkReset" hidden style="font-size:12px;color:var(--mute)">Forgot it? Start again on this computer</button>
   </form>
 </div>
+
 <header class="top">
-  <div class="brand"><span class="mark" aria-hidden="true"><i style="height:6px"></i><i style="height:11px"></i><i style="height:8px"></i></span><b>PocketSPL Workshop</b><span id="verTag"></span></div>
-  <div class="conn">
-    <div class="stat" title="Meter connection"><em>METER</em><span class="dot" id="dot"></span><span id="connTxt">Not connected</span></div>
-    <span class="pill" id="syncPill" hidden>Locked</span>
-    <button class="b" id="btnUpd" type="button" hidden title="Check for a new version of the Workshop app">Check for updates</button>
-    <button class="b" id="btnLock" type="button" title="Lock the Workshop">Lock</button>
-    <button class="b pri" id="btnConnect" type="button">Connect meter</button>
-  </div>
+  <div class="brand"><span class="mark" aria-hidden="true"><i style="height:5px"></i><i style="height:9px"></i><i style="height:7px"></i></span><b>PocketSPL <span>Workshop</span></b><span id="verTag"></span></div>
+  <div class="tsp"></div>
+  <span class="pill" id="syncPill" hidden title="Register sync through your GitHub account">Locked</span>
+  <button class="b ghost" id="btnUpd" type="button" hidden>Check for updates</button>
+  <button class="b ghost ic" id="btnLock" type="button" title="Lock the Workshop"><svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/></svg></button>
 </header>
 
-<div class="shell">
-  <nav class="rail" aria-label="Sections">
-    <div class="cap">Workspace</div>
-    <button type="button" data-tab="setup" aria-current="true"><svg viewBox="0 0 16 16"><path d="M3 2v12M8 2v12M13 2v12"/><path d="M1.5 10h3M6.5 5h3M11.5 8h3"/></svg>New meter</button>
-    <button type="button" data-tab="firmware"><svg viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 1.5v2.5M10 1.5v2.5M6 12v2.5M10 12v2.5M1.5 6h2.5M1.5 10h2.5M12 6h2.5M12 10h2.5"/></svg>Firmware</button>
-    <button type="button" data-tab="licences"><svg viewBox="0 0 16 16"><circle cx="5" cy="8" r="3"/><path d="M8 8h6.5M12 8v2.5M14 8v1.8"/></svg>Licences</button>
-    <button type="button" data-tab="register"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11M2.5 8h11M2.5 12.5h11"/><circle cx="2.5" cy="3.5" r=".3"/></svg>Register</button>
-    <button type="button" data-tab="console"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6.5l2 1.5-2 1.5M8 10h3.5"/></svg>Console</button>
-    <div class="foot">Overdrive Music Studio<br><span id="footVer"></span></div>
-  </nav>
+<nav class="rail" aria-label="Sections">
+  <button type="button" data-tab="setup" aria-current="true" title="Set up a new meter"><svg viewBox="0 0 18 18"><path d="M4 2.5v13M9 2.5v13M14 2.5v13"/><rect x="2.5" y="10" width="3" height="2.5" rx=".6"/><rect x="7.5" y="5" width="3" height="2.5" rx=".6"/><rect x="12.5" y="8" width="3" height="2.5" rx=".6"/></svg>Setup</button>
+  <button type="button" data-tab="firmware" title="Load firmware over USB"><svg viewBox="0 0 18 18"><rect x="4.5" y="4.5" width="9" height="9" rx="1.2"/><path d="M7 2v2.5M11 2v2.5M7 13.5V16M11 13.5V16M2 7h2.5M2 11h2.5M13.5 7H16M13.5 11H16"/></svg>Firmware</button>
+  <button type="button" data-tab="licences" title="Make plugin licence codes"><svg viewBox="0 0 18 18"><circle cx="6" cy="9" r="3.3"/><path d="M9.3 9H16M13.5 9v2.6M15.8 9v2"/></svg>Licences</button>
+  <button type="button" data-tab="register" title="Every meter you've built"><svg viewBox="0 0 18 18"><rect x="2.5" y="3" width="13" height="12" rx="1.5"/><path d="M2.5 7h13M2.5 11h13M7 3v12"/></svg>Register</button>
+  <button type="button" data-tab="console" title="Talk to the meter directly"><svg viewBox="0 0 18 18"><rect x="2" y="3" width="14" height="12" rx="1.5"/><path d="M5 7.5l2.3 1.7L5 11M9 11h4"/></svg>Console</button>
+  <div class="foot" id="footVer"></div>
+</nav>
 
-  <main>
-    <div class="notice" id="updBar" hidden style="margin-bottom:16px">A new version of the Workshop app is ready (v<span id="updVer"></span>). <button class="b pri" type="button" id="updBtn">Update now</button> <span id="updMsg"></span></div>
-    <div class="notice bad" id="noSerial" hidden>This browser can't talk to the meter over USB. Use Chrome or Edge on a Mac or Windows computer.</div>
+<main>
+  <div class="notice" id="updBar" hidden style="margin:10px 16px 0">Workshop v<span id="updVer"></span> is ready. <button class="b pri" type="button" id="updBtn">Update now</button><span id="updMsg" class="hint"></span></div>
+  <div class="notice bad" id="noSerial" hidden style="margin:10px 16px 0">This browser can't use USB. Open the Workshop in Chrome or Edge, or use the Mac app.</div>
 
-    <!-- NEW METER -->
-    <section data-page="setup">
-      <div class="card">
-        <h2>Set up a meter</h2>
-        <p class="sub">Work down the list. Each step ticks itself off when the meter confirms it.</p>
-        <ol class="steps" id="steps">
-          <li id="st-flash"><span>Load the firmware <small>(Firmware tab, new boards only)</small></span><button class="b" type="button" data-go="firmware">Open</button></li>
-          <li id="st-conn"><span>Connect the meter over USB</span><button class="b" type="button" data-act="connect">Connect</button></li>
-          <li id="st-model"><span>Set the model</span></li>
-          <li id="st-sn"><span>Check the serial number</span></li>
-          <li id="st-cal"><span>Calibrate with a 94 dB calibrator</span></li>
-          <li id="st-test"><span>Run the production test</span></li>
-          <li id="st-reg"><span>Add it to the register</span><button class="b" type="button" data-go="register">Open</button></li>
+  <!-- SETUP -->
+  <section data-page="setup">
+    <div class="tb"><h1>Set up a meter</h1><span class="pill plain" id="testMsg"></span><div class="sp"></div></div>
+    <div class="canvas">
+      <div class="blk">
+        <ol class="flow">
+          <li id="st-flash"><b>Firmware<small>New boards only</small></b><div class="ctl"><button class="b" type="button" data-go="firmware">Open Firmware</button></div></li>
+          <li id="st-conn"><b>Connect<small>USB</small></b><div class="ctl"><button class="b" type="button" data-act="connect">Connect</button><button class="b ghost" type="button" id="btnInfo" disabled title="Read the meter's details again">Read details</button></div></li>
+          <li id="st-model"><b>Model</b><div class="ctl"><div class="seg" role="group" aria-label="Model"><button type="button" id="mBat" aria-pressed="false" title="Battery, button and switch">PS-1 Battery</button><button type="button" id="mWired" aria-pressed="false" title="Permanent install, no battery or button">PS-1W Wired</button></div></div></li>
+          <li id="st-sn"><b>Serial<small>Chip number by default</small></b><div class="ctl"><span class="lbl">PSPL-</span><input class="mono" id="snIn" placeholder="0007" maxlength="8" aria-label="Serial number" style="width:84px"><button class="b" type="button" id="btnSn" disabled>Set</button><button class="b ghost" type="button" id="btnSnAuto" disabled title="Go back to the number from the chip">Use chip number</button></div></li>
+          <li id="st-cal"><b>Calibrate<small>94 dB calibrator on the mic</small></b><div class="ctl"><button class="b pri" type="button" id="btnCal" disabled>Calibrate</button><button class="b" type="button" id="btnFcal" disabled title="Save as the factory calibration the customer can always go back to">Save as factory</button><span id="calMsg" class="pill"></span></div></li>
+          <li id="st-test"><b>Production test<small>Screen, button, mic, power, WiFi</small></b><div class="ctl"><button class="b pri" type="button" id="btnTest" disabled title="Watch the screen, press the button and clap when asked. Wired meters skip the button.">Run test</button></div>
+            <div class="results" id="testRes"></div></li>
+          <li id="st-reg"><b>Register</b><div class="ctl"><button class="b" type="button" id="btnAddConn" disabled>Add to register</button></div></li>
         </ol>
       </div>
+      <div class="blk"><div class="bh">Service</div>
+        <div class="bb row"><button class="b" type="button" id="btnWifiReset" disabled title="Puts the meter's WiFi back to PocketSPL / pocketspl and removes the PIN lock, then restarts. Keeps calibration, licences and logs.">Reset WiFi and lock</button><span class="pill" id="wrMsg" hidden></span>
+          <span class="hint">For a customer who forgot the password or PIN.</span></div></div>
+    </div>
+  </section>
 
-      <div class="grid2">
-        <div class="card">
-          <h3>This meter</h3>
-          <dl class="spec">
-            <dt>Serial</dt><dd id="iSerial">--</dd>
-            <dt>Model</dt><dd id="iModel">--</dd>
-            <dt>Board</dt><dd id="iBoard">--</dd>
-            <dt>Firmware</dt><dd id="iFw">--</dd>
-            <dt>Licence ID</dt><dd id="iLid">--</dd>
-            <dt>Factory cal</dt><dd id="iFcal">--</dd>
-          </dl>
-          <div class="row" style="margin-top:14px"><button class="b" type="button" id="btnInfo" disabled>Read again</button></div>
-        </div>
-        <div class="card">
-          <h3>Live level</h3>
-          <div class="meter"><span class="big" id="lvl">--.-</span><span class="u">dB(A)</span></div>
-          <div class="bar"><i id="lvlBar"></i></div><div class="scale"><span>20</span><span>50</span><span>80</span><span>110</span><span>130</span></div>
-          <div class="row" style="margin-top:12px"><span class="pill" id="micState">Mic: --</span><button class="b" type="button" id="btnLive" disabled>Start</button></div>
-          <p class="sub" style="margin-top:10px">A quiet room reads about 30 to 45 dB(A). If it sits high with "Clipping", check the mic wiring: SEL touching nothing, BCLK to A1, LRCL to A2, DOUT to MI.</p>
-        </div>
+  <!-- FIRMWARE -->
+  <section data-page="firmware" hidden>
+    <div class="tb"><h1>Firmware</h1><span class="pill plain">Latest <b id="latestVer" style="margin-left:4px">…</b></span><div class="sp"></div>
+      <button class="b" type="button" id="btnFlashDone" title="Mark the firmware step done">Done</button></div>
+    <div class="canvas">
+      <div class="notice">Disconnect the meter here first. New board: choose <b>Erase</b>. A meter that's already set up: don't erase.</div>
+      <div class="cols">
+        <div class="blk"><div class="bh">8MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5323</span></div><div class="bb"><esp-web-install-button manifest="manifest-8mb.json" data-m="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
+        <div class="blk"><div class="bh">4MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5477</span></div><div class="bb"><esp-web-install-button manifest="manifest-4mb.json" data-m="manifest-4mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
       </div>
+    </div>
+  </section>
 
-      <div class="grid2">
-        <div class="card">
-          <h3>Model</h3>
-          <p class="sub">Battery meters have the battery, button and switch. Wired meters are for permanent installs.</p>
-          <div class="seg" role="group" aria-label="Model"><button type="button" id="mBat" aria-pressed="false">PS-1 battery</button><button type="button" id="mWired" aria-pressed="false">PS-1W wired</button></div>
-        </div>
-        <div class="card">
-          <h3>Serial number</h3>
-          <p class="sub">Every meter already has one from its chip. Set your own only if you number them in order.</p>
-          <div class="row"><input class="mono" id="snIn" placeholder="0007" maxlength="8" aria-label="Serial number" style="width:120px"><button class="b" type="button" id="btnSn" disabled>Set PSPL-…</button><button class="b" type="button" id="btnSnAuto" disabled>Use chip number</button></div>
-        </div>
+  <!-- LICENCES -->
+  <section data-page="licences" hidden>
+    <div class="tb"><h1>Licences</h1><span class="pill" id="keyState">No key loaded</span><div class="sp"></div>
+      <label class="chk" title="Keep the key in the encrypted register"><input type="checkbox" id="keyRemember"> Remember</label>
+      <button class="b" type="button" onclick="document.getElementById('keyFile').click()">Load key…</button><input type="file" id="keyFile" accept=".txt,.key">
+      <button class="b ghost" type="button" id="btnForget" hidden>Forget key</button></div>
+    <div class="canvas">
+      <div class="cols" style="flex:1;min-height:0">
+        <div class="blk" style="align-self:start"><div class="bh">New code</div>
+          <div class="bb" >
+            <label class="f"><span>Licence ID</span><div class="row" style="flex-wrap:nowrap"><input class="mono" id="lid" maxlength="20" placeholder="3C84279A1B2C" autocomplete="off" spellcheck="false" style="flex:1"><button class="b" type="button" id="btnUseMeter" disabled title="Use the connected meter's ID">From meter</button></div></label>
+            <label class="f"><span>Plugin</span><select id="plg">
+              <option value="mtx">Yamaha MTX control</option><option value="x32">Behringer / Midas control</option><option value="sq">Allen &amp; Heath SQ control</option>
+              <option value="qu">Allen &amp; Heath Qu control</option><option value="dlive">Allen &amp; Heath dLive control</option><option value="qsys">Q-SYS control</option>
+              <option value="sched">Scheduler (wired meters)</option></select></label>
+            <div class="row"><button class="b pri" type="button" id="btnMake">Make code</button></div>
+            <label class="f"><span>Code</span><textarea id="code" rows="3" readonly></textarea></label>
+            <div class="row"><button class="b" type="button" id="btnCopyCode">Copy</button><button class="b" type="button" id="btnUnlock" disabled>Unlock connected meter</button></div>
+            <span class="hint" id="codeMsg"></span>
+          </div></div>
+        <div style="display:flex;flex-direction:column;min-height:0"><div class="lbl" style="padding:0 2px 8px">History</div>
+          <div class="tw"><table class="t"><thead><tr><th>Date</th><th>Licence ID</th><th>Plugin</th><th>Code</th></tr></thead><tbody id="codeLog"></tbody></table></div></div>
       </div>
+    </div>
+  </section>
 
-      <div class="card">
-        <h3>Calibration</h3>
-        <p class="sub">Fit the 94 dB calibrator over the mic, turn it on, then press Calibrate. It takes about 8 seconds. Then save it as the factory calibration, which the customer can always go back to.</p>
-        <div class="row"><button class="b pri" type="button" id="btnCal" disabled>Calibrate</button><button class="b" type="button" id="btnFcal" disabled>Save as factory cal</button><span id="calMsg" class="pill">--</span></div>
-      </div>
+  <!-- REGISTER -->
+  <section data-page="register" hidden>
+    <div class="tb"><h1>Register</h1>
+      <div class="stats"><div><b id="cTotal">0</b><span>Meters</span></div><div><b id="cStock">0</b><span>In stock</span></div><div><b id="cSold">0</b><span>Sold</span></div><div><b id="cWarr">0</b><span>Warranty</span></div></div>
+      <div class="sp"></div>
+      <input id="regSearch" placeholder="Search" aria-label="Search the register" style="width:200px">
+      <select id="regFilter" aria-label="Filter by status"><option value="">All</option></select>
+      <button class="b pri" type="button" id="btnAddNew"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>Add</button>
+      <button class="b ic" type="button" id="btnBackup" title="Back up now (encrypted)"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 12.5h10"/></svg></button>
+      <button class="b ic" type="button" id="btnRestore" title="Restore a backup"><svg viewBox="0 0 16 16"><path d="M8 13V5M5 8l3-3 3 3M3 2.5h10"/></svg></button><input type="file" id="restoreFile" accept=".pocketspl,.json">
+      <button class="b ic" type="button" id="btnImportCsv" title="Import a CSV (matches by serial)"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M8 7v4M6 9.5l2 1.5 2-1.5"/></svg></button><input type="file" id="importFile" accept=".csv">
+      <button class="b ic" type="button" id="btnCsv" title="Export as CSV for Excel (not encrypted)"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M8 11V7M6 8.5l2-1.5 2 1.5"/></svg></button>
+    </div>
+    <div class="canvas">
+      <div class="row" style="justify-content:space-between"><span class="hint" id="bkState"></span>
+        <span class="hint" id="ghLine" hidden>Synced as <b id="ghLogin" style="color:var(--ink2)"></b> <button class="b ghost" type="button" id="ghSignOut">Sign out</button></span>
+        <input type="password" id="rsPw" placeholder="Backup's password" aria-label="The backup's password" hidden autocomplete="off" style="width:180px"></div>
+      <div class="tw"><table class="t" id="regTable"><thead><tr><th>Serial</th><th>Model</th><th>Status</th><th>Customer</th><th>Sold</th><th>Warranty</th><th>Firmware</th><th>Plugins</th></tr></thead><tbody id="regBody"></tbody></table></div>
+    </div>
+  </section>
 
-      <div class="card">
-        <h3>Reset WiFi and lock</h3>
-        <p class="sub">Puts the meter's own WiFi back to PocketSPL / pocketspl and removes the PIN lock, then restarts it. Use it when a customer forgets the password or PIN (wired meters have no button to do this). Calibration, licences and logs are kept.</p>
-        <div class="row"><button class="b" type="button" id="btnWifiReset" disabled>Reset WiFi and lock</button><span class="pill" id="wrMsg" hidden></span></div>
-      </div>
+  <!-- CONSOLE -->
+  <section data-page="console" hidden>
+    <div class="tb"><h1>Console</h1><span class="hint">Type <span class="mono">help</span> for commands</span><div class="sp"></div><button class="b" type="button" id="btnClear">Clear</button></div>
+    <div class="canvas">
+      <pre class="log" id="log" aria-live="polite"></pre>
+      <div class="row" style="flex-wrap:nowrap"><input class="mono" id="cmd" placeholder="command" style="flex:1" aria-label="Command" disabled><button class="b" type="button" id="btnSend" disabled>Send</button></div>
+    </div>
+  </section>
+</main>
 
-      <div class="card">
-        <h3>Production test</h3>
-        <p class="sub">Checks the screen (watch it), button, mic (clap when asked), battery, WiFi and storage. Wired meters skip the button.</p>
-        <div class="row"><button class="b pri" type="button" id="btnTest" disabled>Run test</button><span id="testMsg" class="pill">--</span></div>
-        <div class="results" id="testRes"></div>
-      </div>
-    </section>
+<aside class="insp" aria-label="Connected meter">
+  <div class="ih">
+    <div class="row" style="justify-content:space-between;flex-wrap:nowrap"><div class="dev"><span class="dot" id="dot"></span><span id="connTxt">No meter</span></div>
+      <button class="b pri" id="btnConnect" type="button">Connect</button></div>
+  </div>
+  <div class="lvlwrap">
+    <div class="row" style="justify-content:space-between"><span class="lbl">Level</span><span class="pill" id="micState">Mic</span></div>
+    <div class="readout" style="margin-top:8px"><span class="big" id="lvl">--.-</span><span class="u">dB(A)</span></div>
+    <div class="bar"><i id="lvlBar"></i></div><div class="scale"><span>20</span><span>50</span><span>80</span><span>110</span><span>130</span></div>
+    <div class="row" style="margin-top:10px"><button class="b" type="button" id="btnLive" disabled>Start</button><span class="hint">Quiet room: 30 to 45</span></div>
+  </div>
+  <dl class="kv">
+    <dt>Serial</dt><dd id="iSerial">--</dd>
+    <dt>Model</dt><dd id="iModel">--</dd>
+    <dt>Board</dt><dd id="iBoard">--</dd>
+    <dt>Firmware</dt><dd id="iFw">--</dd>
+    <dt>Licence ID</dt><dd id="iLid">--</dd>
+    <dt>Factory cal</dt><dd id="iFcal">--</dd>
+  </dl>
+</aside>
 
-    <!-- FIRMWARE -->
-    <section data-page="firmware" hidden>
-      <div class="card">
-        <h2>Load firmware over USB</h2>
-        <p class="sub">Disconnect the meter in this app first (only one thing can use the USB port at a time). Pick the button for the board, then the meter's port.</p>
-        <div class="notice">New board: choose <b>Erase</b> when asked. A meter that's already set up: don't erase, or you lose its calibration, model, serial, WiFi and licences.</div>
-        <div class="grid2" style="margin-top:16px">
-          <div><h3>8MB board (ADA5323)</h3><esp-web-install-button manifest="manifest-8mb.json" data-m="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware, 8MB</button><span slot="unsupported">Use Chrome or Edge on a computer.</span></esp-web-install-button></div>
-          <div><h3>4MB board (ADA5477)</h3><esp-web-install-button manifest="manifest-4mb.json" data-m="manifest-4mb.json"><button slot="activate" class="b pri" type="button">Load firmware, 4MB</button><span slot="unsupported">Use Chrome or Edge on a computer.</span></esp-web-install-button></div>
-        </div>
-        <p class="sub" style="margin-top:14px">Latest version: <b id="latestVer">checking…</b>. Meters in use update themselves from the app (Settings › Software).</p>
-        <div class="row"><button class="b" type="button" id="btnFlashDone">Done, tick it off</button></div>
-      </div>
-    </section>
-
-    <!-- LICENCES -->
-    <section data-page="licences" hidden>
-      <div class="card">
-        <h2>Licence codes</h2>
-        <p class="sub">Load your private key file. It stays on this computer: this page never sends it anywhere.</p>
-        <div class="row"><input type="file" id="keyFile" accept=".txt,.key" aria-label="Key file"><label class="row" style="gap:6px;font-size:14px"><input type="checkbox" id="keyRemember"> Remember on this computer</label><button class="b" type="button" id="btnForget" hidden>Forget key</button></div>
-        <p style="margin:10px 0 0"><span class="pill" id="keyState">No key loaded</span></p>
-      </div>
-      <div class="card">
-        <h3>Make a code</h3>
-        <div class="grid2">
-          <label class="f">Customer's Licence ID (Plugins page in their app)<input class="mono" id="lid" maxlength="20" placeholder="3C84279A1B2C" autocomplete="off" spellcheck="false"></label>
-          <label class="f">Plugin<select id="plg">
-            <option value="mtx">Yamaha MTX control</option>
-            <option value="x32">Behringer / Midas control</option>
-            <option value="sq">Allen &amp; Heath SQ control</option>
-            <option value="qu">Allen &amp; Heath Qu control</option>
-            <option value="dlive">Allen &amp; Heath dLive control</option>
-            <option value="qsys">Q-SYS control</option>
-            <option value="sched">Scheduler (wired meters)</option></select></label>
-        </div>
-        <div class="row" style="margin-top:14px"><button class="b pri" type="button" id="btnMake">Make code</button><button class="b" type="button" id="btnUseMeter" disabled>Use connected meter's ID</button></div>
-        <label class="f" style="margin-top:14px">Licence code (send this to the customer)<textarea id="code" rows="3" readonly></textarea></label>
-        <div class="row" style="margin-top:10px"><button class="b" type="button" id="btnCopyCode">Copy code</button><button class="b" type="button" id="btnUnlock" disabled>Unlock on connected meter</button></div>
-        <p class="sub" id="codeMsg" style="margin-top:10px"></p>
-      </div>
-      <div class="card">
-        <h3>Codes made on this computer</h3>
-        <div class="scroll"><table class="t"><thead><tr><th>Date</th><th>Licence ID</th><th>Plugin</th><th>Code</th></tr></thead><tbody id="codeLog"></tbody></table></div>
-      </div>
-    </section>
-
-    <!-- REGISTER -->
-    <section data-page="register" hidden>
-      <div class="card">
-        <div class="row" style="justify-content:space-between"><h2 style="margin:0">Register</h2>
-          <div class="row" style="gap:6px"><span class="pill" id="cTotal">0 meters</span><span class="pill" id="cStock">0 in stock</span><span class="pill" id="cSold">0 sold</span><span class="pill ok" id="cWarr">0 in warranty</span></div></div>
-        <p class="sub" style="margin-top:6px">Every meter you've built. It's stored encrypted on this computer only, behind your Workshop password. <span id="bkState"></span></p>
-        <div class="row">
-          <input id="regSearch" placeholder="Search serial, customer, Licence ID, notes" style="flex:1;min-width:200px" aria-label="Search the register">
-          <select id="regFilter" aria-label="Filter by status"><option value="">All</option></select>
-        </div>
-        <div class="row" style="margin-top:12px">
-          <button class="b pri" type="button" id="btnAddConn" disabled>Add connected meter</button>
-          <button class="b" type="button" id="btnAddNew">Add a meter by hand</button>
-        </div>
-        <div class="scroll" style="margin-top:14px"><table class="t" id="regTable"><thead><tr><th>Serial</th><th>Model</th><th>Status</th><th>Customer</th><th>Sold</th><th>Warranty ends</th><th>Firmware</th><th>Plugins</th></tr></thead><tbody id="regBody"></tbody></table></div>
-      </div>
-
-      <div class="card" id="regEdit" hidden>
-        <div class="row" style="justify-content:space-between"><h3 style="margin:0" id="edTitle">Meter</h3><button class="b" type="button" id="edClose">Close</button></div>
-        <div class="grid2" style="margin-top:14px">
-          <label class="f">Serial<input class="mono" id="edSerial" autocomplete="off"></label>
-          <label class="f">Licence ID<input class="mono" id="edLid" autocomplete="off" maxlength="12"></label>
-          <label class="f">Model<select id="edModel"><option value="PS-1">PS-1 (battery)</option><option value="PS-1W">PS-1W (wired)</option></select></label>
-          <label class="f">Board<select id="edBoard"><option>8MB</option><option>4MB</option></select></label>
-          <label class="f">Firmware<input class="mono" id="edFw" autocomplete="off"></label>
-          <label class="f">Built<input type="date" id="edBuilt"></label>
-          <label class="f">Factory cal (dB)<input class="mono" id="edCal" inputmode="decimal" autocomplete="off"></label>
-          <label class="f">Status<select id="edStatus"></select></label>
-          <label class="f">Customer<input id="edCust" autocomplete="off"></label>
-          <label class="f">Customer phone or email<input id="edContact" autocomplete="off"></label>
-          <label class="f">Sold<input type="date" id="edSold"></label>
-          <label class="f">Warranty ends<input id="edWarr" readonly tabindex="-1" style="border-style:dashed"></label>
-        </div>
-        <div class="f" style="margin-top:14px">Plugins<div class="row" id="edPlugins" style="gap:14px;color:var(--ink)"></div></div>
-        <label class="f" style="margin-top:14px">Notes<textarea id="edNotes" rows="3" style="font-family:var(--sans)"></textarea></label>
-        <div id="edCodes" style="margin-top:12px"></div>
-        <div class="row" style="margin-top:16px;justify-content:space-between">
-          <div class="row"><button class="b pri" type="button" id="edSave">Save</button><button class="b" type="button" id="edMakeCode">Make a licence code for it</button></div>
-          <button class="b" type="button" id="edDelete" style="color:var(--bad)">Delete</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3>Backup</h3>
-        <p class="sub" id="ghLine" hidden>Synced through GitHub as <b id="ghLogin"></b> (private repo pocketspl-workshop-data, encrypted). <button class="b" type="button" id="ghSignOut">Sign out of GitHub on this computer</button></p>
-        <p class="sub">Your register lives in this browser on this computer. Back it up regularly to a USB stick or cloud drive: if the browser data is cleared, a backup is the only way to get it back. Backups are encrypted with your Workshop password.</p>
-        <div class="row">
-          <button class="b pri" type="button" id="btnBackup">Back up now</button>
-          <button class="b" type="button" id="btnRestore">Restore a backup</button><input type="file" id="restoreFile" accept=".pocketspl,.json" hidden><input type="password" id="rsPw" placeholder="The backup's password" aria-label="The backup's password" hidden autocomplete="off">
-          <button class="b" type="button" id="btnCsv">Export CSV</button>
-          <button class="b" type="button" id="btnImportCsv">Import CSV</button><input type="file" id="importFile" accept=".csv" hidden>
-        </div>
-        <p class="sub" style="margin-top:10px">Export CSV is not encrypted: it's for opening in Excel. Import CSV adds meters from a spreadsheet with the same columns (for example your old Meter Register), matching by serial.</p>
-      </div>
-    </section>
-
-    <!-- CONSOLE -->
-    <section data-page="console" hidden>
-      <div class="card">
-        <h2>Console</h2>
-        <p class="sub">Everything the meter prints. Type a command (help lists them).</p>
-        <pre class="log" id="log" aria-live="polite"></pre>
-        <div class="row" style="margin-top:10px"><input class="mono" id="cmd" placeholder="help" style="flex:1" aria-label="Command" disabled><button class="b" type="button" id="btnSend" disabled>Send</button><button class="b" type="button" id="btnClear">Clear</button></div>
-      </div>
-    </section>
-  </main>
+<!-- register editor drawer -->
+<div id="regEdit" hidden role="dialog" aria-label="Edit meter">
+  <div class="tb"><h1 id="edTitle">Meter</h1><div class="sp"></div><button class="b ghost ic" type="button" id="edClose" title="Close (Esc)"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+  <div class="canvas">
+    <div class="g2">
+      <label class="f"><span>Serial</span><input class="mono" id="edSerial" autocomplete="off"></label>
+      <label class="f"><span>Licence ID</span><input class="mono" id="edLid" autocomplete="off" maxlength="12"></label>
+      <label class="f"><span>Model</span><select id="edModel"><option value="PS-1">PS-1 Battery</option><option value="PS-1W">PS-1W Wired</option></select></label>
+      <label class="f"><span>Board</span><select id="edBoard"><option>8MB</option><option>4MB</option></select></label>
+      <label class="f"><span>Firmware</span><input class="mono" id="edFw" autocomplete="off"></label>
+      <label class="f"><span>Factory cal (dB)</span><input class="mono" id="edCal" inputmode="decimal" autocomplete="off"></label>
+      <label class="f"><span>Built</span><input type="date" id="edBuilt"></label>
+      <label class="f"><span>Status</span><select id="edStatus"></select></label>
+      <label class="f full"><span>Customer</span><input id="edCust" autocomplete="off"></label>
+      <label class="f full"><span>Phone or email</span><input id="edContact" autocomplete="off"></label>
+      <label class="f"><span>Sold</span><input type="date" id="edSold"></label>
+      <label class="f"><span>Warranty ends</span><input id="edWarr" readonly tabindex="-1" style="border-style:dashed"></label>
+    </div>
+    <div class="lbl">Plugins</div><div id="edPlugins"></div>
+    <label class="f"><span>Notes</span><textarea id="edNotes" rows="3" style="font-family:var(--sans)"></textarea></label>
+    <div id="edCodes" style="display:flex;flex-direction:column;gap:6px"></div>
+  </div>
+  <div class="dfoot"><button class="b pri" type="button" id="edSave">Save</button><button class="b" type="button" id="edMakeCode">Make licence code</button><div style="flex:1"></div><button class="b ghost" type="button" id="edDelete" style="color:var(--bad)">Delete</button></div>
 </div>
 <div class="toast" id="toast" role="status"></div>
 
@@ -563,7 +538,7 @@ $("btnUnlock").onclick=async()=>{const code=$("code").value.trim(),p=$("plg").va
 function renderCodes(){const tb=$("codeLog");tb.innerHTML="";const names={};document.querySelectorAll("#plg option").forEach(o=>names[o.value]=o.textContent);
   V.get("codes",[]).slice(0,50).forEach(c=>{const tr=document.createElement("tr");[c.d,c.lid,names[c.p]||c.p,c.code.slice(0,16)+"…"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
     tr.title="Click to copy the full code";tr.style.cursor="pointer";tr.onclick=()=>copy(c.code);tb.appendChild(tr);});
-  if(!tb.children.length){tb.innerHTML='<tr><td colspan="4" style="font-family:var(--sans);color:var(--mute)">No codes made yet</td></tr>';}}
+  if(!tb.children.length){tb.innerHTML='<tr><td colspan="4" class="empty">No codes made yet</td></tr>';}}
 
 /* ---------- vault: private data, encrypted with the Workshop password ---------- */
 let vault=null, vkey=null, vsalt=null, saveT=0;
@@ -611,8 +586,8 @@ function lock(){vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;cle
 function lockStep(which){["lkCid","lkGh","lockPwBox"].forEach(id=>$(id).hidden=id!==which);}
 async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";$("lkErr").textContent="";
   if(APP){const st=await APP.ghStatus();
-    if(!st.clientIdSet){lockStep("lkCid");$("lkSub").textContent="One-time setup: paste the Client ID of your PocketSPL Workshop GitHub app.";$("lkGo").hidden=true;return;}
-    if(!st.signedIn){lockStep("lkGh");$("lkSub").textContent="Sign in with your GitHub account. Your register is kept, encrypted, in a private repo on it.";$("lkGo").hidden=true;$("ghCode").hidden=true;$("ghSignIn").hidden=false;return;}
+    if(!st.clientIdSet){lockStep("lkCid");$("lkSub").textContent="Paste the Client ID of your GitHub OAuth app. You only do this once.";$("lkGo").hidden=true;return;}
+    if(!st.signedIn){lockStep("lkGh");$("lkSub").textContent="Sign in to sync your encrypted register through GitHub.";$("lkGo").hidden=true;$("ghCode").hidden=true;$("ghSignIn").hidden=false;return;}
     lockStep("lockPwBox");$("lkGo").hidden=false;$("lkSub").textContent="Checking GitHub…";$("lkGo").disabled=true;
     remote=await APP.vaultPull();$("lkGo").disabled=false;$("ghWho").textContent="Signed in to GitHub as "+st.login+".";
     if(!remote.ok&&remote.error==="signedOut"){await APP.ghSignOut();return showLock();}
@@ -620,7 +595,7 @@ async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2"
   else{lockStep("lockPwBox");$("lkGo").hidden=false;}
   const has=!!localStorage.getItem("pspl_vault")||!!(remote&&remote.exists);
   $("lkPw2").hidden=has;$("lkReset").hidden=!has||!!(remote&&remote.exists);$("lkGo").textContent=has?"Unlock":"Set password";
-  $("lkSub").textContent=has?"Enter your Workshop password.":"Set a Workshop password. It locks your register, licence codes and key"+(APP?", here and on GitHub":" on this computer")+". There's no way to recover it, so keep it somewhere safe. Use the same password on every computer.";
+  $("lkSub").textContent=has?"Enter your password.":"Create a password. Use the same one on every Mac. It can't be recovered.";
   setTimeout(()=>$("lkPw").focus(),50);}
 $("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)return;const pw=$("lkPw").value,err=$("lkErr");err.textContent="";
   const raw=localStorage.getItem("pspl_vault");$("lkGo").disabled=true;
@@ -699,11 +674,11 @@ function renderReg(){if(!vault)return;const L=V.get("meters",[]),q=$("regSearch"
       if(i===2){const s=document.createElement("span");s.className="pill"+(m.status==="Sold"||m.status==="Installed"?" ok":m.status==="In repair"?" warn":m.status==="Returned"?" bad":"");s.textContent=m.status;td.appendChild(s);}
       else if(i===5){if(we){const s=document.createElement("span");const left=(new Date(we)-new Date(today))/864e5;s.className="pill"+(left<0?" bad":left<31?" warn":" ok");s.textContent=fmtD(we)+(left<0?" (ended)":"");td.appendChild(s);}}
       else td.textContent=v;tr.appendChild(td);});
-    tr.onclick=()=>openEdit(m.id);tb.appendChild(tr);});
-  if(!tb.children.length){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=8;td.style.cssText="font-family:var(--sans);color:var(--mute)";td.textContent=L.length?"No meters match.":"No meters yet. Connect one and press Add connected meter.";tr.appendChild(td);tb.appendChild(tr);}
+    tr.onclick=()=>openEdit(m.id);if(m.id===editId)tr.className="sel";tb.appendChild(tr);});
+  if(!tb.children.length){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=8;td.className="empty";td.textContent=L.length?"No meters match.":"No meters yet. Connect one and press Add connected meter.";tr.appendChild(td);tb.appendChild(tr);}
   const inW=L.filter(m=>m.sold&&warrantyEnd(m.sold)>=today).length;
-  $("cTotal").textContent=L.length+(L.length===1?" meter":" meters");$("cStock").textContent=L.filter(m=>m.status==="In stock").length+" in stock";
-  $("cSold").textContent=L.filter(m=>m.status==="Sold"||m.status==="Installed").length+" sold or installed";$("cWarr").textContent=inW+" in warranty";
+  $("cTotal").textContent=L.length;$("cStock").textContent=L.filter(m=>m.status==="In stock").length;
+  $("cSold").textContent=L.filter(m=>m.status==="Sold"||m.status==="Installed").length;$("cWarr").textContent=inW;
   const lb=V.get("lastBackup",0),dirty=V.get("changedSince",0)>lb;$("bkState").textContent=!L.length?"":!lb?"Not backed up yet.":"Last backup "+fmtD(localISO(new Date(lb)))+(dirty?", with changes since.":".");
   $("bkState").style.color=L.length&&(!lb||(dirty&&Date.now()-lb>7*864e5))?"var(--bad)":"";}
 $("regSearch").oninput=renderReg;$("regFilter").onchange=renderReg;
@@ -715,9 +690,10 @@ function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return
   const cb=$("edCodes");cb.innerHTML="";(m.codes||[]).forEach(c=>{const d=document.createElement("div");d.className="row";d.style.cssText="gap:8px;font-size:13px";
     const t=document.createElement("span");t.textContent=c.d+"  "+(PLG_NAMES[c.p]||c.p)+":";const k=document.createElement("code");k.textContent=c.code.slice(0,20)+"…";k.style.fontFamily="var(--mono)";
     const b=document.createElement("button");b.className="b";b.type="button";b.textContent="Copy code";b.onclick=()=>copy(c.code);d.append(t,k,b);cb.appendChild(d);});
-  $("edDelete").textContent="Delete";$("regEdit").scrollIntoView({behavior:"smooth",block:"start"});}
+  $("edDelete").textContent="Delete";renderReg();}
+addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("regEdit").hidden){$("regEdit").hidden=true;editId=null;renderReg();}});
 $("edSold").onchange=()=>{$("edWarr").value=fmtD(warrantyEnd($("edSold").value));if($("edSold").value&&$("edStatus").value==="In stock")$("edStatus").value="Sold";};
-$("edClose").onclick=()=>{$("regEdit").hidden=true;editId=null;};
+$("edClose").onclick=()=>{$("regEdit").hidden=true;editId=null;renderReg();};
 $("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);if(!m)return;
   const serial=$("edSerial").value.trim();if(!serial)return toast("Give it a serial number");
   if(L.some(x=>x.id!==m.id&&x.serial.toUpperCase()===serial.toUpperCase()))return toast("Another meter already has that serial");
