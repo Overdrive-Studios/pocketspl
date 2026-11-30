@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.72"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.73"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3327,8 +3327,8 @@ float frBuf[FR_N]; uint32_t frSeq = 0; int frCount = 0;
 const int H1_N = 3600;                     // the meter's own graph history: the last hour, highest and lowest level each second
 int16_t h1Hi[H1_N], h1Lo[H1_N];            // dB x10, 0 = no reading (warming up, mic fault)
 uint32_t h1Count = 0, h1Head = 0, h1At = 0;   // head = next slot, at = millis() of the newest second
-#if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
-#define HAS_H10 1                           // 8MB meters: the graph also goes back 10 hours
+#if 1
+#define HAS_H10 1                           // every meter: the graph also goes back 10 hours
 const int H10_N = 3600;                     // 10 hours, highest and lowest level every 10 seconds
 int16_t h10Hi[H10_N], h10Lo[H10_N];
 uint32_t h10Count = 0, h10Head = 0, h10At = 0;
@@ -5056,7 +5056,7 @@ const char PAGE[] PROGMEM =
 "/* level graph: 20 readings a second from the meter, follows the level automatically.\n"
 "   Pinch to zoom (where your fingers are), drag sideways to look back, double-tap to go back to live. */\n"
 "var gz={span:60, end:null, lo:null, hi:null, autoLo:40, autoHi:110, pinch:null, drag:null, tapAt:0, cols:false};\n"
-"var histLong=[];   // 8MB meters: 10 hours, a high and a low every 10 seconds, from the meter\n"
+"var histLong=[];   // 10 hours, a high and a low every 10 seconds, from the meter\n"
 "const maxSpan=()=>st&&st.h10?36000:3600;\n"
 "function graphTitle(){ const s=Math.round(gz.span), hrs=Math.round(s/3600), hr=s>=3570, t = s<120 ? s+\" seconds\" : hr ? (hrs<=1?\"hour\":hrs+\" hours\") : Math.round(s/60)+\" minutes\";\n"
 "  $(\"graphTitle\").textContent = gz.end ? (hr&&hrs<=1?\"1 hour\":t)+\" · looking back\" : \"Last \"+t; if(window.spanSeg) spanSeg(); }\n"
