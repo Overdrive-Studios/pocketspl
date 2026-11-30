@@ -1,0 +1,33 @@
+{
+  "name": "pocketspl-workshop",
+  "productName": "PocketSPL Workshop",
+  "version": "1.0.0",
+  "description": "Build, set up and licence PocketSPL meters. Register synced (encrypted) through your GitHub account.",
+  "main": "main.js",
+  "author": "Overdrive Music Studio",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --mac --universal"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.overdrivemusic.pocketspl.workshop",
+    "productName": "PocketSPL Workshop",
+    "files": ["main.js", "preload.js", "app/**"],
+    "directories": { "buildResources": "build", "output": "dist" },
+    "mac": {
+      "category": "public.app-category.utilities",
+      "target": [{ "target": "dmg", "arch": ["universal"] }],
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": { "title": "PocketSPL Workshop", "artifactName": "PocketSPL-Workshop-${version}.dmg" }
+  }
+}

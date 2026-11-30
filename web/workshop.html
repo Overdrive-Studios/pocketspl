@@ -104,8 +104,20 @@ esp-web-install-button button{font:600 14px var(--sans)}
   <form class="lockbox" id="lockForm" autocomplete="off">
     <h2 id="lkTitle">PocketSPL Workshop</h2>
     <p class="sub" id="lkSub" style="margin:0">Enter your Workshop password.</p>
+    <div id="lkCid" hidden style="display:flex;flex-direction:column;gap:10px"><input class="mono" id="ghCid" placeholder="Client ID, e.g. Ov23li…" aria-label="GitHub Client ID" autocomplete="off"><button class="b pri" type="button" id="ghCidSave">Save</button></div>
+    <div id="lkGh" hidden style="display:flex;flex-direction:column;gap:10px">
+      <button class="b pri" type="button" id="ghSignIn">Sign in with GitHub</button>
+      <div id="ghCode" hidden style="display:flex;flex-direction:column;gap:10px">
+        <p class="sub" style="margin:0">GitHub has opened in your browser. Enter this code there, then press Authorize:</p>
+        <div class="row"><span style="font:600 28px var(--mono);letter-spacing:.12em" id="ghCodeTxt"></span><button class="b" type="button" id="ghCopy">Copy</button></div>
+        <p class="sub" style="margin:0">Waiting for GitHub… <button class="b" type="button" id="ghCancel">Cancel</button></p>
+      </div>
+    </div>
+    <div id="lockPwBox" style="display:flex;flex-direction:column;gap:12px">
+    <p class="sub" id="ghWho" style="margin:0"></p>
     <input type="password" id="lkPw" placeholder="Password" aria-label="Password" autocomplete="current-password">
     <input type="password" id="lkPw2" placeholder="Type it again" aria-label="Password again" autocomplete="new-password" hidden>
+    </div>
     <p class="err" id="lkErr"></p>
     <button class="b pri" type="submit" id="lkGo">Unlock</button>
     <button class="b" type="button" id="lkReset" hidden>Forgot it? Start again (deletes the register on this computer)</button>
@@ -114,7 +126,7 @@ esp-web-install-button button{font:600 14px var(--sans)}
 <header class="top">
   <div class="brand"><b>PocketSPL Workshop</b><span>Build · Set up · Licence</span></div>
   <div class="conn"><span class="dot" id="dot"></span><span id="connTxt">No meter connected</span>
-    <button class="b pri" id="btnConnect" type="button">Connect meter</button><button class="b" id="btnLock" type="button" title="Lock the Workshop">Lock</button></div>
+    <button class="b pri" id="btnConnect" type="button">Connect meter</button><span class="pill" id="syncPill" hidden>Locked</span><button class="b" id="btnLock" type="button" title="Lock the Workshop">Lock</button></div>
 </header>
 
 <div class="shell">
@@ -127,6 +139,7 @@ esp-web-install-button button{font:600 14px var(--sans)}
   </nav>
 
   <main>
+    <div class="notice" id="updBar" hidden style="margin-bottom:16px">A new version of the Workshop app is out (v<span id="updVer"></span>). <button class="b" type="button" id="updBtn">Download it</button></div>
     <div class="notice bad" id="noSerial" hidden>This browser can't talk to the meter over USB. Use Chrome or Edge on a Mac or Windows computer.</div>
 
     <!-- NEW METER -->
@@ -207,8 +220,8 @@ esp-web-install-button button{font:600 14px var(--sans)}
         <p class="sub">Disconnect the meter in this app first (only one thing can use the USB port at a time). Pick the button for the board, then the meter's port.</p>
         <div class="notice">New board: choose <b>Erase</b> when asked. A meter that's already set up: don't erase, or you lose its calibration, model, serial, WiFi and licences.</div>
         <div class="grid2" style="margin-top:16px">
-          <div><h3>8MB board (ADA5323)</h3><esp-web-install-button manifest="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware, 8MB</button><span slot="unsupported">Use Chrome or Edge on a computer.</span></esp-web-install-button></div>
-          <div><h3>4MB board (ADA5477)</h3><esp-web-install-button manifest="manifest-4mb.json"><button slot="activate" class="b pri" type="button">Load firmware, 4MB</button><span slot="unsupported">Use Chrome or Edge on a computer.</span></esp-web-install-button></div>
+          <div><h3>8MB board (ADA5323)</h3><esp-web-install-button manifest="manifest-8mb.json" data-m="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware, 8MB</button><span slot="unsupported">Use Chrome or Edge on a computer.</span></esp-web-install-button></div>
+          <div><h3>4MB board (ADA5477)</h3><esp-web-install-button manifest="manifest-4mb.json" data-m="manifest-4mb.json"><button slot="activate" class="b pri" type="button">Load firmware, 4MB</button><span slot="unsupported">Use Chrome or Edge on a computer.</span></esp-web-install-button></div>
         </div>
         <p class="sub" style="margin-top:14px">Latest version: <b id="latestVer">checking…</b>. Meters in use update themselves from the app (Settings › Software).</p>
         <div class="row"><button class="b" type="button" id="btnFlashDone">Done, tick it off</button></div>
@@ -290,6 +303,7 @@ esp-web-install-button button{font:600 14px var(--sans)}
       </div>
 
       <div class="card">
+        <p class="sub" id="ghLine" hidden style="margin-top:0">Synced through GitHub as <b id="ghLogin"></b> (private repo pocketspl-workshop-data, encrypted). <button class="b" type="button" id="ghSignOut">Sign out of GitHub on this computer</button></p>
         <h3>Backup</h3>
         <p class="sub">Your register lives in this browser on this computer. Back it up regularly to a USB stick or cloud drive: if the browser data is cleared, a backup is the only way to get it back. Backups are encrypted with your Workshop password.</p>
         <div class="row">
@@ -445,7 +459,8 @@ $("cmd").addEventListener("keydown",e=>{if(e.key==="Enter")$("btnSend").click();
 $("btnClear").onclick=()=>$("log").textContent="";
 
 /* ---------- firmware version ---------- */
-fetch("latest.json",{cache:"no-store"}).then(r=>r.json()).then(j=>$("latestVer").textContent="v"+j.version).catch(()=>$("latestVer").textContent="unknown (offline?)");
+if(window.workshopApp)document.querySelectorAll("esp-web-install-button[data-m]").forEach(b=>b.setAttribute("manifest","https://overdrive-studios.github.io/pocketspl/"+b.dataset.m));
+fetch((window.workshopApp?"https://overdrive-studios.github.io/pocketspl/":"")+"latest.json",{cache:"no-store"}).then(r=>r.json()).then(j=>$("latestVer").textContent="v"+j.version).catch(()=>$("latestVer").textContent="unknown (offline?)");
 
 /* ---------- licences ---------- */
 const PUB_HEX="040185625e916f7e80edbbc33c95349946cc50cf6d45e190fc3c7caff6afbf5610274995621c5d98fa0ceed02e7adef156a25c6532cc1ff8926f30425348d8b9f5";
@@ -497,26 +512,87 @@ async function deriveKey(pw,salt){const base=await crypto.subtle.importKey("raw"
 async function sealWith(key,salt,obj){const iv=crypto.getRandomValues(new Uint8Array(12));
   const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,enc.encode(JSON.stringify(obj)));return {v:1,app:"PocketSPL Workshop",salt:b64(salt),iv:b64(iv),data:b64(ct)};}
 async function openWith(key,box){return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:ub64(box.iv)},key,ub64(box.data))));}
-function saveVault(){clearTimeout(saveT);saveT=setTimeout(async()=>{if(!vault||!vkey)return;try{localStorage.setItem("pspl_vault",JSON.stringify(await sealWith(vkey,vsalt,vault)));}catch(e){toast("Couldn't save: "+e.message);}},150);}
-function lock(){vault=null;vkey=null;signKey=null;keyState("No key loaded","");$("code").value="";$("regBody").innerHTML="";$("regEdit").hidden=true;showLock();}
-function showLock(){const has=!!localStorage.getItem("pspl_vault");$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";$("lkErr").textContent="";
-  $("lkPw2").hidden=has;$("lkReset").hidden=!has;$("lkGo").textContent=has?"Unlock":"Set password";
-  $("lkSub").textContent=has?"Enter your Workshop password.":"Set a Workshop password. It locks your register, licence codes and key on this computer. There's no way to recover it, so keep it somewhere safe.";
+/* In the Mac app (window.workshopApp) the vault is also kept in a private GitHub repo, still encrypted. */
+const APP=window.workshopApp||null;
+let remote=null, remoteSha=null, pushT=0, pullTimer=0, pushing=false;
+function setSync(t,c){const e=$("syncPill");if(!e)return;e.hidden=!APP;e.textContent=t;e.className="pill"+(c?" "+c:"");}
+function saveVault(noPush){clearTimeout(saveT);saveT=setTimeout(async()=>{if(!vault||!vkey)return;
+  try{localStorage.setItem("pspl_vault",JSON.stringify(await sealWith(vkey,vsalt,vault)));}catch(e){toast("Couldn't save: "+e.message);}
+  if(APP&&!noPush)schedulePush();},150);}
+function schedulePush(){clearTimeout(pushT);setSync("Saving…","warn");pushT=setTimeout(pushNow,1200);}
+async function pushNow(retry){if(!APP||!vault||pushing)return;pushing=true;
+  try{const r=await APP.vaultPush(localStorage.getItem("pspl_vault"),remoteSha);
+    if(r.ok){remoteSha=r.sha;setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
+    else if(r.conflict&&!retry){pushing=false;await pullMerge(true);return pushNow(true);}
+    else if(r.error==="signedOut"){setSync("Signed out of GitHub","bad");}
+    else{setSync("Offline, will sync","warn");clearTimeout(pushT);pushT=setTimeout(pushNow,60000);}}
+  finally{pushing=false;}}
+function mergeVault(a,b){const out=Object.assign({},b,a);
+  const del={};[...(a.deleted||[]),...(b.deleted||[])].forEach(d=>{if(!del[d.id]||del[d.id]<d.at)del[d.id]=d.at;});
+  const M={};[...(b.meters||[]),...(a.meters||[])].forEach(m=>{const o=M[m.id];if(!o||(m.updated||0)>=(o.updated||0))M[m.id]=m;});
+  out.meters=Object.values(M).filter(m=>!(del[m.id]&&del[m.id]>=(m.updated||0)));
+  out.deleted=Object.entries(del).map(([id,at])=>({id,at})).filter(d=>Date.now()-d.at<365*864e5);
+  const C={};[...(a.codes||[]),...(b.codes||[])].forEach(c=>{C[c.code]=C[c.code]||c;});out.codes=Object.values(C).sort((x,y)=>(y.d||"").localeCompare(x.d||""));
+  out.key=a.key||b.key;["lastBackup","changedSince"].forEach(k=>out[k]=Math.max(a[k]||0,b[k]||0));return out;}
+async function pullMerge(quiet){if(!APP||!vault)return;const r=await APP.vaultPull();
+  if(!r.ok){setSync(r.error==="signedOut"?"Signed out of GitHub":"Offline, will sync",r.error==="signedOut"?"bad":"warn");return;}
+  if(!r.exists){if(!remoteSha)schedulePush();return;}
+  if(r.sha===remoteSha)return;
+  try{const box=JSON.parse(r.content);if(box.salt!==b64(vsalt)){setSync("The register on GitHub has a different password","bad");return;}
+    const before=JSON.stringify(vault);vault=mergeVault(vault,await openWith(vkey,box));remoteSha=r.sha;
+    saveVault(true);if(JSON.stringify(vault)!==before){renderReg();renderCodes();if(editId&&!$("regEdit").hidden)openEdit(editId);}
+    if(!quiet)setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
+  catch(e){setSync("Couldn't read the register on GitHub","bad");}}
+function lock(){vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
+  keyState("No key loaded","");$("code").value="";$("regBody").innerHTML="";$("regEdit").hidden=true;setSync("Locked","");showLock();}
+function lockStep(which){["lkCid","lkGh","lockPwBox"].forEach(id=>$(id).hidden=id!==which);}
+async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";$("lkErr").textContent="";
+  if(APP){const st=await APP.ghStatus();
+    if(!st.clientIdSet){lockStep("lkCid");$("lkSub").textContent="One-time setup: paste the Client ID of your PocketSPL Workshop GitHub app.";$("lkGo").hidden=true;return;}
+    if(!st.signedIn){lockStep("lkGh");$("lkSub").textContent="Sign in with your GitHub account. Your register is kept, encrypted, in a private repo on it.";$("lkGo").hidden=true;$("ghCode").hidden=true;$("ghSignIn").hidden=false;return;}
+    lockStep("lockPwBox");$("lkGo").hidden=false;$("lkSub").textContent="Checking GitHub…";$("lkGo").disabled=true;
+    remote=await APP.vaultPull();$("lkGo").disabled=false;$("ghWho").textContent="Signed in to GitHub as "+st.login+".";
+    if(!remote.ok&&remote.error==="signedOut"){await APP.ghSignOut();return showLock();}
+    if(!remote.ok){$("lkErr").textContent="Can't reach GitHub ("+remote.error+"). You can still unlock what's on this computer.";remote=null;}}
+  else{lockStep("lockPwBox");$("lkGo").hidden=false;}
+  const has=!!localStorage.getItem("pspl_vault")||!!(remote&&remote.exists);
+  $("lkPw2").hidden=has;$("lkReset").hidden=!has||!!(remote&&remote.exists);$("lkGo").textContent=has?"Unlock":"Set password";
+  $("lkSub").textContent=has?"Enter your Workshop password.":"Set a Workshop password. It locks your register, licence codes and key"+(APP?", here and on GitHub":" on this computer")+". There's no way to recover it, so keep it somewhere safe. Use the same password on every computer.";
   setTimeout(()=>$("lkPw").focus(),50);}
-$("lockForm").onsubmit=async e=>{e.preventDefault();const pw=$("lkPw").value,err=$("lkErr");err.textContent="";
-  const raw=localStorage.getItem("pspl_vault");
-  if(!raw){ if(pw.length<8){err.textContent="Use at least 8 characters.";return;} if(pw!==$("lkPw2").value){err.textContent="The two passwords don't match.";return;}
-    vsalt=crypto.getRandomValues(new Uint8Array(16));vkey=await deriveKey(pw,vsalt);
-    vault={meters:[],codes:store.get("codes",[]),regUrl:""};const oldKey=store.get("key",null);if(oldKey)vault.key=oldKey;
-    store.get("meters",[]).forEach(o=>vault.meters.push(newMeter({serial:o.serial,lid:o.lid,model:o.model,board:o.board,fw:o.fw,cal:o.cal,built:o.d})));
-    ["codes","key","meters","regUrl"].forEach(k=>store.del(k));
-    saveVault();afterUnlock();return;}
-  try{const box=JSON.parse(raw);vsalt=ub64(box.salt);const k=await deriveKey(pw,vsalt);vault=await openWith(k,box);vkey=k;afterUnlock();}
-  catch(x){err.textContent="That password isn't right.";}};
+$("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)return;const pw=$("lkPw").value,err=$("lkErr");err.textContent="";
+  const raw=localStorage.getItem("pspl_vault");$("lkGo").disabled=true;
+  try{
+    if(remote&&remote.exists){                        // the register on GitHub is the main copy
+      let box;try{box=JSON.parse(remote.content);}catch(x){err.textContent="The register on GitHub is damaged. Restore a backup.";return;}
+      const k=await deriveKey(pw,ub64(box.salt));let data;try{data=await openWith(k,box);}catch(x){err.textContent="That password isn't right.";return;}
+      vsalt=ub64(box.salt);vkey=k;vault=data;remoteSha=remote.sha;
+      if(raw){try{const lb=JSON.parse(raw);if(lb.salt===box.salt)vault=mergeVault(await openWith(k,lb),vault);
+        else{const lk=await deriveKey(pw,ub64(lb.salt));vault=mergeVault(await openWith(lk,lb),vault);}}catch(x){}}
+      saveVault();afterUnlock();return;}
+    if(!raw){ if(pw.length<8){err.textContent="Use at least 8 characters.";return;} if(pw!==$("lkPw2").value){err.textContent="The two passwords don't match.";return;}
+      vsalt=crypto.getRandomValues(new Uint8Array(16));vkey=await deriveKey(pw,vsalt);
+      vault={meters:[],codes:store.get("codes",[]),deleted:[]};const oldKey=store.get("key",null);if(oldKey)vault.key=oldKey;
+      store.get("meters",[]).forEach(o=>vault.meters.push(newMeter({serial:o.serial,lid:o.lid,model:o.model,board:o.board,fw:o.fw,cal:o.cal,built:o.d})));
+      ["codes","key","meters","regUrl"].forEach(k=>store.del(k));
+      saveVault();afterUnlock();return;}
+    try{const box=JSON.parse(raw);vsalt=ub64(box.salt);const k=await deriveKey(pw,vsalt);vault=await openWith(k,box);vkey=k;saveVault(!(APP&&remote));afterUnlock();}
+    catch(x){err.textContent="That password isn't right.";}
+  }finally{$("lkGo").disabled=false;}};
 let resetArm=0;$("lkReset").onclick=()=>{if(Date.now()-resetArm>4000){resetArm=Date.now();$("lkErr").textContent="Press again to delete the register, codes and key on this computer. A backup can be restored afterwards.";return;}
   localStorage.removeItem("pspl_vault");showLock();};
 function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}
-  renderCodes();renderReg();bump();}
+  renderCodes();renderReg();bump();
+  if(APP){setSync(remoteSha?"Synced":"Saving…",remoteSha?"ok":"warn");clearInterval(pullTimer);pullTimer=setInterval(()=>pullMerge(),60000);
+    APP.ghStatus().then(st=>{$("ghLine").hidden=false;$("ghLogin").textContent=st.login;});
+    APP.checkUpdate().then(u=>{if(u.latest&&u.latest.localeCompare(u.current,undefined,{numeric:true})>0){$("updBar").hidden=false;$("updVer").textContent=u.latest;$("updBtn").onclick=()=>APP.openExternal(u.url);}});}}
+if(APP){addEventListener("focus",()=>{if(vault)pullMerge(true);});
+  $("ghCidSave").onclick=async()=>{const r=await APP.ghSetClientId($("ghCid").value);if(!r.ok){$("lkErr").textContent=r.error;return;}showLock();};
+  $("ghSignIn").onclick=async()=>{$("lkErr").textContent="";const r=await APP.ghStartSignIn();if(!r.ok){$("lkErr").textContent=r.error;return;}
+    $("ghSignIn").hidden=true;$("ghCode").hidden=false;$("ghCodeTxt").textContent=r.code;
+    const w=await APP.ghWaitSignIn();if(!w.ok){$("lkErr").textContent=w.error;$("ghSignIn").hidden=false;$("ghCode").hidden=true;return;}showLock();};
+  $("ghCancel").onclick=()=>{APP.ghCancelSignIn();};
+  $("ghCopy").onclick=()=>copy($("ghCodeTxt").textContent);
+  $("ghSignOut").onclick=async()=>{await APP.ghSignOut();localStorage.removeItem("pspl_vault");lock();};}
 $("btnLock").onclick=lock;
 let idleT=0;function bump(){clearTimeout(idleT);idleT=setTimeout(()=>{if(vault)lock();},20*60000);}
 ["pointerdown","keydown"].forEach(ev=>addEventListener(ev,()=>{if(vault)bump();},{passive:true}));
@@ -569,7 +645,7 @@ $("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);i
     plugins:[...$("edPlugins").querySelectorAll("input:checked")].map(c=>c.value),updated:Date.now()});
   V.set("changedSince",Date.now());saveMeters();$("edTitle").textContent=m.serial;toast("Saved");};
 let delArm=0;$("edDelete").onclick=()=>{if(Date.now()-delArm>4000){delArm=Date.now();$("edDelete").textContent="Press again to delete";return;}
-  V.set("meters",V.get("meters",[]).filter(x=>x.id!==editId));V.set("changedSince",Date.now());$("regEdit").hidden=true;editId=null;renderReg();toast("Deleted");};
+  V.set("meters",V.get("meters",[]).filter(x=>x.id!==editId));const D=V.get("deleted",[]);D.push({id:editId,at:Date.now()});V.set("deleted",D);V.set("changedSince",Date.now());$("regEdit").hidden=true;editId=null;renderReg();toast("Deleted");};
 $("edMakeCode").onclick=()=>{const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid.length!==12)return toast("Add its Licence ID first");$("lid").value=lid;show("licences");};
 $("btnAddNew").onclick=()=>{const m=newMeter();V.get("meters",[]).push(m);V.set("changedSince",Date.now());saveMeters();openEdit(m.id);$("edSerial").focus();};
 $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter first");const L=V.get("meters",[]);
