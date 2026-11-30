@@ -8,6 +8,8 @@ const { app, BrowserWindow, ipcMain, shell, protocol, net, safeStorage, session,
 const path = require("path");
 const fs = require("fs");
 const { pathToFileURL } = require("url");
+const os = require("os");
+const { spawn, execFileSync } = require("child_process");
 
 const DATA_REPO = "pocketspl-workshop-data";      // private repo made on the user's own account
 const VAULT_FILE = "vault.pocketspl";
@@ -131,14 +133,67 @@ ipcMain.handle("vault:push", async (e, content, sha) => {
     return { ok: false, error: r.status === 401 ? "signedOut" : "GitHub: " + (r.json && r.json.message || r.status) };
   } catch (e) { return { ok: false, error: e.message || "offline" }; }
 });
-ipcMain.handle("app:checkUpdate", async () => {
+// ---------- updates: download the new app, swap it in, restart ----------
+// (Apple's own updater needs a paid developer certificate, so the app does it itself.)
+let latestRel = null;
+async function checkUpdate() {
   try {
     const r = await fetch(`https://api.github.com/repos/${APP_REPO}/releases/tags/workshop-latest`, { headers: { "User-Agent": UA, "Accept": "application/vnd.github+json" } });
     const j = await r.json();
-    const v = (/v?(\d+\.\d+\.\d+)/.exec(j.name || "") || [])[1];
+    const v = (/v?(\d+\.\d+\.\d+)/.exec(j.name || "") || [])[1] || "";
+    const zip = (j.assets || []).find((a) => /-mac\.zip$/.test(a.name));
     const dmg = (j.assets || []).find((a) => /\.dmg$/.test(a.name));
-    return { latest: v || "", current: app.getVersion(), url: dmg ? dmg.browser_download_url : j.html_url };
-  } catch (e) { return { latest: "", current: app.getVersion() }; }
+    latestRel = { v, zip: zip ? zip.browser_download_url : "", page: dmg ? dmg.browser_download_url : j.html_url };
+    const newer = v && v.localeCompare(app.getVersion(), undefined, { numeric: true }) > 0;
+    return { latest: v, current: app.getVersion(), newer, canInstall: newer && !!latestRel.zip && canSelfUpdate().ok, why: canSelfUpdate().why, url: latestRel.page };
+  } catch (e) { return { latest: "", current: app.getVersion(), newer: false }; }
+}
+function appBundle() { return path.resolve(process.execPath, "..", "..", ".."); }     // .../PocketSPL Workshop.app
+function canSelfUpdate() {
+  if (process.platform !== "darwin" || !app.isPackaged) return { ok: false, why: "Only the installed Mac app can update itself." };
+  const b = appBundle();
+  if (b.startsWith("/Volumes/")) return { ok: false, why: "Drag the app into Applications first, then open it from there." };
+  try { fs.accessSync(path.dirname(b), fs.constants.W_OK); } catch (e) { return { ok: false, why: "This Mac account can't change the Applications folder." }; }
+  return { ok: true };
+}
+ipcMain.handle("app:checkUpdate", checkUpdate);
+ipcMain.handle("app:installUpdate", async (e) => {
+  const send = (t) => { try { e.sender.send("upd:progress", t); } catch (x) {} };
+  try {
+    if (!latestRel) await checkUpdate();
+    const ok = canSelfUpdate(); if (!ok.ok) return { ok: false, error: ok.why };
+    if (!latestRel || !latestRel.zip) return { ok: false, error: "No update file found." };
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "pspl-upd-"));
+    const zipPath = path.join(work, "update.zip");
+    send("Downloading…");
+    const r = await fetch(latestRel.zip, { headers: { "User-Agent": UA } });
+    if (!r.ok || !r.body) return { ok: false, error: "Download failed (" + r.status + ")." };
+    const total = +r.headers.get("content-length") || 0; let got = 0;
+    const out = fs.createWriteStream(zipPath);
+    for await (const chunk of r.body) { out.write(chunk); got += chunk.length; if (total) send("Downloading… " + Math.round(got / total * 100) + "%"); }
+    await new Promise((res) => out.end(res));
+    send("Installing…");
+    const unz = path.join(work, "new");
+    fs.mkdirSync(unz);
+    execFileSync("/usr/bin/ditto", ["-x", "-k", zipPath, unz]);
+    const newApp = fs.readdirSync(unz).find((n) => n.endsWith(".app"));
+    if (!newApp) return { ok: false, error: "The update file was empty." };
+    execFileSync("/usr/bin/codesign", ["--verify", "--deep", path.join(unz, newApp)]);   // refuse a damaged download
+    const target = appBundle();
+    const script = path.join(work, "swap.sh");
+    fs.writeFileSync(script, `#!/bin/bash
+while kill -0 ${process.pid} 2>/dev/null; do sleep 0.3; done
+rm -rf "${target}.old"
+mv "${target}" "${target}.old" && mv "${path.join(unz, newApp)}" "${target}" && rm -rf "${target}.old" || mv "${target}.old" "${target}"
+xattr -cr "${target}" 2>/dev/null
+open "${target}"
+rm -rf "${work}"
+`, { mode: 0o755 });
+    spawn("/bin/bash", [script], { detached: true, stdio: "ignore" }).unref();
+    send("Restarting…");
+    setTimeout(() => app.quit(), 400);
+    return { ok: true };
+  } catch (err) { return { ok: false, error: "Update failed: " + err.message }; }
 });
 
 // ---------- window ----------

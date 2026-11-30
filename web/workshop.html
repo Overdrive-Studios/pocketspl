@@ -120,6 +120,7 @@ esp-web-install-button button{font:600 14px var(--sans)}
     </div>
     <p class="err" id="lkErr"></p>
     <button class="b pri" type="submit" id="lkGo">Unlock</button>
+    <div class="notice" id="lkUpd" hidden>Update ready: v<span id="lkUpdVer"></span>. <button class="b pri" type="button" id="lkUpdBtn">Update now</button> <span id="lkUpdMsg"></span></div>
     <button class="b" type="button" id="lkReset" hidden>Forgot it? Start again (deletes the register on this computer)</button>
   </form>
 </div>
@@ -139,7 +140,7 @@ esp-web-install-button button{font:600 14px var(--sans)}
   </nav>
 
   <main>
-    <div class="notice" id="updBar" hidden style="margin-bottom:16px">A new version of the Workshop app is out (v<span id="updVer"></span>). <button class="b" type="button" id="updBtn">Download it</button></div>
+    <div class="notice" id="updBar" hidden style="margin-bottom:16px">A new version of the Workshop app is ready (v<span id="updVer"></span>). <button class="b pri" type="button" id="updBtn">Update now</button> <span id="updMsg"></span></div>
     <div class="notice bad" id="noSerial" hidden>This browser can't talk to the meter over USB. Use Chrome or Edge on a Mac or Windows computer.</div>
 
     <!-- NEW METER -->
@@ -584,7 +585,17 @@ function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){
   renderCodes();renderReg();bump();
   if(APP){setSync(remoteSha?"Synced":"Saving…",remoteSha?"ok":"warn");clearInterval(pullTimer);pullTimer=setInterval(()=>pullMerge(),60000);
     APP.ghStatus().then(st=>{$("ghLine").hidden=false;$("ghLogin").textContent=st.login;});
-    APP.checkUpdate().then(u=>{if(u.latest&&u.latest.localeCompare(u.current,undefined,{numeric:true})>0){$("updBar").hidden=false;$("updVer").textContent=u.latest;$("updBtn").onclick=()=>APP.openExternal(u.url);}});}}
+    checkForUpdate();}}
+/* app updates: checked when the app opens and every 6 hours */
+let updInfo=null;
+async function checkForUpdate(){if(!APP||!APP.checkUpdate)return;const u=await APP.checkUpdate();updInfo=u;if(!u||!u.newer)return;
+  for(const [bar,ver,btn,msg] of [["updBar","updVer","updBtn","updMsg"],["lkUpd","lkUpdVer","lkUpdBtn","lkUpdMsg"]]){
+    $(bar).hidden=false;$(ver).textContent=u.latest;$(btn).textContent=u.canInstall?"Update now":"Download it";$(msg).textContent=u.canInstall?"":u.why||"";
+    $(btn).onclick=async()=>{if(!u.canInstall){APP.openExternal(u.url);return;}
+      document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>b.disabled=true);
+      const r=await APP.installUpdate();if(!r.ok){document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>b.disabled=false);$("updMsg").textContent=$("lkUpdMsg").textContent=r.error;}};}}
+if(APP&&APP.onUpdateProgress)APP.onUpdateProgress(t=>{$("updMsg").textContent=$("lkUpdMsg").textContent=t;});
+if(APP){setTimeout(checkForUpdate,1500);setInterval(checkForUpdate,6*3600*1000);}
 if(APP){addEventListener("focus",()=>{if(vault)pullMerge(true);});
   $("ghCidSave").onclick=async()=>{const r=await APP.ghSetClientId($("ghCid").value);if(!r.ok){$("lkErr").textContent=r.error;return;}showLock();};
   $("ghSignIn").onclick=async()=>{$("lkErr").textContent="";const r=await APP.ghStartSignIn();if(!r.ok){$("lkErr").textContent=r.error;return;}

@@ -34,14 +34,16 @@ jobs:
           APP="$(ls -d dist/mac-universal/*.app)"
           codesign --force --deep --sign - "$APP"        # ad-hoc signature so Apple Silicon Macs will open it
           codesign --verify --deep --verbose=2 "$APP"
-          npx electron-builder --mac --universal --prepackaged "$APP" --publish never
+          npx electron-builder --mac dmg --universal --prepackaged "$APP" --publish never
+          VER="$(node -p 'require("./package.json").version')"
+          ditto -c -k --keepParent "$APP" "dist/PocketSPL-Workshop-$VER-mac.zip"      # what the app's updater downloads
           ls -la dist
       - name: Publish the .dmg
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete workshop-latest -y --cleanup-tag || true
-          gh release create workshop-latest workshop-app/dist/*.dmg \
+          gh release create workshop-latest workshop-app/dist/*.dmg workshop-app/dist/*-mac.zip \
             --title "PocketSPL Workshop v1.0.${{ github.run_number }}" \
             --notes "Mac app for building, setting up and licensing PocketSPL meters. First open: right-click the app and choose Open." \
             --latest=false

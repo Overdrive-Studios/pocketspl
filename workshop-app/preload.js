@@ -12,4 +12,6 @@ contextBridge.exposeInMainWorld("workshopApp", {
   vaultPush: (content, sha) => ipcRenderer.invoke("vault:push", content, sha),
   openExternal: (url) => ipcRenderer.invoke("app:open", url),
   checkUpdate: () => ipcRenderer.invoke("app:checkUpdate"),
+  installUpdate: () => ipcRenderer.invoke("app:installUpdate"),
+  onUpdateProgress: (fn) => ipcRenderer.on("upd:progress", (e, t) => fn(String(t))),
 });
