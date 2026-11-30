@@ -191,6 +191,14 @@ esp-web-install-button button{font:inherit}
 .updchip .b{height:22px;font-size:11.5px}
 .updchip .prog{position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:0}
 .updchip .hint:empty{display:none}
+.pwf{position:relative}
+.pwf input{padding-right:40px}
+.eye{all:unset;cursor:pointer;position:absolute;right:4px;top:50%;transform:translateY(-50%);width:30px;height:28px;display:grid;place-items:center;border-radius:5px;color:var(--mute)}
+.eye:hover{color:var(--ink);background:var(--s3)}
+.eye:focus-visible{outline:1px solid var(--acc)}
+.eye svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.eye[aria-pressed="true"] .slash{display:none}
+.eye[aria-pressed="true"]{color:var(--acc)}
 .err{color:var(--bad);font-size:12px;min-height:1.1em;margin:0}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#262c35;border-radius:6px;border:3px solid transparent;background-clip:padding-box}::-webkit-scrollbar-track{background:transparent}
 [hidden]{display:none!important}
@@ -215,7 +223,7 @@ esp-web-install-button button{font:inherit}
     </div>
     <div id="lockPwBox" >
     <p class="hint" id="ghWho" style="margin:0"></p>
-    <input type="password" id="lkPw" placeholder="Password" aria-label="Password" autocomplete="current-password">
+    <div class="pwf"><input type="password" id="lkPw" placeholder="Password" aria-label="Password" autocomplete="current-password"><button type="button" class="eye" id="pwEye" title="Show password" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 16 16"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/><path class="slash" d="M2.5 2.5l11 11"/></svg></button></div>
     <input type="password" id="lkPw2" placeholder="Type it again" aria-label="Password again" autocomplete="new-password" hidden>
     </div>
     <p class="err" id="lkErr"></p>
@@ -611,7 +619,7 @@ async function pullMerge(quiet){if(!APP||!vault)return;const r=await APP.vaultPu
 function lock(){vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
   keyState("No key loaded","");$("code").value="";$("regBody").innerHTML="";$("regEdit").hidden=true;setSync("Locked","");showLock();}
 function lockStep(which){["lkCid","lkGh","lockPwBox"].forEach(id=>$(id).hidden=id!==which);}
-async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";$("lkErr").textContent="";
+async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";["lkPw","lkPw2"].forEach(id=>$(id).type="password");$("pwEye").setAttribute("aria-pressed","false");$("lkErr").textContent="";
   if(APP){const st=await APP.ghStatus();
     if(!st.clientIdSet){lockStep("lkCid");$("lkSub").textContent="Paste the Client ID of your GitHub OAuth app. You only do this once.";$("lkGo").hidden=true;return;}
     if(!st.signedIn){lockStep("lkGh");$("lkSub").textContent="Sign in to sync your encrypted register through GitHub.";$("lkGo").hidden=true;$("ghCode").hidden=true;$("ghSignIn").hidden=false;return;}
@@ -643,6 +651,8 @@ $("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)ret
     try{const box=JSON.parse(raw);vsalt=ub64(box.salt);const k=await deriveKey(pw,vsalt);vault=await openWith(k,box);vkey=k;saveVault(!(APP&&remote));afterUnlock();}
     catch(x){err.textContent="That password isn't right.";}
   }finally{$("lkGo").disabled=false;}};
+$("pwEye").onclick=()=>{const show=$("lkPw").type==="password";["lkPw","lkPw2"].forEach(id=>$(id).type=show?"text":"password");
+  const e=$("pwEye");e.setAttribute("aria-pressed",show);e.title=e.ariaLabel=show?"Hide password":"Show password";$("lkPw").focus();};
 let resetArm=0;$("lkReset").onclick=()=>{if(Date.now()-resetArm>4000){resetArm=Date.now();$("lkErr").textContent="Press again to delete the register, codes and key on this computer. A backup can be restored afterwards.";return;}
   localStorage.removeItem("pspl_vault");showLock();};
 function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}
