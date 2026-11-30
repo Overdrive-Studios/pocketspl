@@ -173,6 +173,24 @@ esp-web-install-button button{font:inherit}
 .lockbox input,.lockbox .b{height:34px;width:100%;justify-content:center;font-size:13px}
 .lockbox #lkCid,.lockbox #lkGh,.lockbox #lockPwBox,.lockbox #ghCode{display:flex;flex-direction:column;gap:8px}
 #ghCodeTxt{font:600 26px var(--mono);letter-spacing:.14em;text-align:center;padding:10px;border:1px dashed var(--line2);border-radius:8px;background:var(--well)}
+.upd{border:1px solid var(--line2);border-radius:8px;background:var(--s2);padding:10px 12px;display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.updrow{display:flex;align-items:center;gap:10px}
+.updic{width:26px;height:26px;border-radius:6px;background:var(--accw);display:grid;place-items:center;flex:none}
+.updic svg{width:14px;height:14px;stroke:var(--acc);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.updtx{flex:1;display:flex;flex-direction:column;line-height:1.25;min-width:0}
+.updtx b{font-size:12.5px;font-weight:600}
+.updtx span{font:11px var(--mono);color:var(--mute)}
+.lockbox .upd .b{width:auto;height:26px;font-size:12px}
+.prog{height:3px;border-radius:2px;background:var(--line2);overflow:hidden}
+.prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+.prog.busy i{width:35%!important;animation:busy 1.1s ease-in-out infinite}
+@keyframes busy{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
+.upd .hint:empty{display:none}
+.updchip{position:relative;display:flex;align-items:center;gap:8px;height:28px;padding:0 4px 0 4px;border:1px solid var(--line2);border-radius:6px;background:var(--s2);font-size:12px;overflow:hidden}
+.updchip .updic{width:20px;height:20px;border-radius:4px}
+.updchip .b{height:22px;font-size:11.5px}
+.updchip .prog{position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:0}
+.updchip .hint:empty{display:none}
 .err{color:var(--bad);font-size:12px;min-height:1.1em;margin:0}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#262c35;border-radius:6px;border:3px solid transparent;background-clip:padding-box}::-webkit-scrollbar-track{background:transparent}
 [hidden]{display:none!important}
@@ -202,7 +220,13 @@ esp-web-install-button button{font:inherit}
     </div>
     <p class="err" id="lkErr"></p>
     <button class="b pri" type="submit" id="lkGo">Unlock</button>
-    <div class="notice" id="lkUpd" hidden>Update ready: v<span id="lkUpdVer"></span>. <button class="b pri" type="button" id="lkUpdBtn">Update now</button> <span id="lkUpdMsg"></span></div>
+    <div class="upd" id="lkUpd" hidden>
+      <div class="updrow"><span class="updic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 13h10"/></svg></span>
+        <div class="updtx"><b>Update available</b><span>Version <span id="lkUpdVer"></span></span></div>
+        <button class="b" type="button" id="lkUpdBtn">Update</button></div>
+      <div class="prog" id="lkProg" hidden><i></i></div>
+      <span class="hint" id="lkUpdMsg"></span>
+    </div>
     <button class="b ghost" type="button" id="lkReset" hidden style="font-size:12px;color:var(--mute)">Forgot it? Start again on this computer</button>
   </form>
 </div>
@@ -210,6 +234,9 @@ esp-web-install-button button{font:inherit}
 <header class="top">
   <div class="brand"><span class="mark" aria-hidden="true"><i style="height:5px"></i><i style="height:9px"></i><i style="height:7px"></i></span><b>PocketSPL <span>Workshop</span></b><span id="verTag"></span></div>
   <div class="tsp"></div>
+  <div class="updchip" id="updBar" hidden><span class="updic" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 13h10"/></svg></span>
+    <span>Version <b id="updVer"></b> ready</span><span class="hint" id="updMsg"></span>
+    <button class="b pri" type="button" id="updBtn">Update</button><div class="prog" id="updProg" hidden><i></i></div></div>
   <span class="pill" id="syncPill" hidden title="Register sync through your GitHub account">Locked</span>
   <button class="b ghost" id="btnUpd" type="button" hidden>Check for updates</button>
   <button class="b ghost ic" id="btnLock" type="button" title="Lock the Workshop"><svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/></svg></button>
@@ -225,7 +252,7 @@ esp-web-install-button button{font:inherit}
 </nav>
 
 <main>
-  <div class="notice" id="updBar" hidden style="margin:10px 16px 0">Workshop v<span id="updVer"></span> is ready. <button class="b pri" type="button" id="updBtn">Update now</button><span id="updMsg" class="hint"></span></div>
+  
   <div class="notice bad" id="noSerial" hidden style="margin:10px 16px 0">This browser can't use USB. Open the Workshop in Chrome or Edge, or use the Mac app.</div>
 
   <!-- SETUP -->
@@ -627,15 +654,19 @@ function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){
 let updInfo=null;
 async function checkForUpdate(){if(!APP||!APP.checkUpdate)return;const u=await APP.checkUpdate();updInfo=u;if(!u||!u.newer)return;
   for(const [bar,ver,btn,msg] of [["updBar","updVer","updBtn","updMsg"],["lkUpd","lkUpdVer","lkUpdBtn","lkUpdMsg"]]){
-    $(bar).hidden=false;$(ver).textContent=u.latest;$(btn).textContent=u.canInstall?"Update now":"Download it";$(msg).textContent=u.canInstall?"":u.why||"";
+    $(bar).hidden=false;$(ver).textContent=u.latest;$(msg).textContent=u.canInstall?"":u.why||"";
+    $(btn).textContent=u.canInstall?"Update":"Download";
     $(btn).onclick=async()=>{if(!u.canInstall){APP.openExternal(u.url);return;}
-      document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>b.disabled=true);
-      const r=await APP.installUpdate();if(!r.ok){document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>b.disabled=false);$("updMsg").textContent=$("lkUpdMsg").textContent=r.error;}};}}
-if(APP&&APP.onUpdateProgress)APP.onUpdateProgress(t=>{$("updMsg").textContent=$("lkUpdMsg").textContent=t;});
+      document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>{b.disabled=true;b.textContent="Updating";});updProgress("Starting…");
+      const r=await APP.installUpdate();if(!r.ok){document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>{b.disabled=false;b.textContent="Try again";});
+        ["updProg","lkProg"].forEach(id=>$(id).hidden=true);$("updMsg").textContent=$("lkUpdMsg").textContent=r.error;}};}}
+function updProgress(t){$("updMsg").textContent=$("lkUpdMsg").textContent=t;const m=/(\d+)%/.exec(t);
+  for(const id of ["updProg","lkProg"]){const p=$(id);p.hidden=false;p.classList.toggle("busy",!m);p.firstElementChild.style.width=m?m[1]+"%":"";}}
+if(APP&&APP.onUpdateProgress)APP.onUpdateProgress(updProgress);
 async function manualUpdateCheck(){const b=$("btnUpd");b.disabled=true;b.textContent="Checking…";
   try{await checkForUpdate();const u=updInfo||{};
     if(!u.latest)toast("Couldn't reach GitHub. Check the internet and try again");
-    else if(u.newer)toast("Version "+u.latest+" is ready: press Update now");
+    else if(u.newer)toast("Version "+u.latest+" is ready: press Update");
     else toast("You're up to date (v"+u.current+")");}
   finally{b.disabled=false;b.textContent="Check for updates";}}
 if(APP){setTimeout(checkForUpdate,1500);setInterval(checkForUpdate,6*3600*1000);
