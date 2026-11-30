@@ -329,7 +329,7 @@ esp-web-install-button button{font:inherit}
     <div class="tb"><h1>Register</h1>
       <div class="stats"><div><b id="cTotal">0</b><span>Meters</span></div><div><b id="cStock">0</b><span>In stock</span></div><div><b id="cSold">0</b><span>Sold</span></div><div><b id="cWarr">0</b><span>Warranty</span></div></div>
       <div class="sp"></div>
-      <input id="regSearch" placeholder="Search" aria-label="Search the register" style="width:200px">
+      <input id="regSearch" placeholder="Search" title="Serial, name, company, location, Licence ID, notes" aria-label="Search the register" style="width:200px">
       <select id="regFilter" aria-label="Filter by status"><option value="">All</option></select>
       <button class="b pri" type="button" id="btnAddNew"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>Add</button>
       <button class="b ic" type="button" id="btnBackup" title="Back up now (encrypted)"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 12.5h10"/></svg></button>
@@ -341,7 +341,7 @@ esp-web-install-button button{font:inherit}
       <div class="row" style="justify-content:space-between"><span class="hint" id="bkState"></span>
         <span class="hint" id="ghLine" hidden>Synced as <b id="ghLogin" style="color:var(--ink2)"></b> <button class="b ghost" type="button" id="ghSignOut">Sign out</button></span>
         <input type="password" id="rsPw" placeholder="Backup's password" aria-label="The backup's password" hidden autocomplete="off" style="width:180px"></div>
-      <div class="tw"><table class="t" id="regTable"><thead><tr><th>Serial</th><th>Model</th><th>Status</th><th>Customer</th><th>Sold</th><th>Warranty</th><th>Firmware</th><th>Plugins</th></tr></thead><tbody id="regBody"></tbody></table></div>
+      <div class="tw"><table class="t" id="regTable"><thead><tr><th>Serial</th><th>Model</th><th>Status</th><th>Customer</th><th>Installed at</th><th>Sold</th><th>Warranty</th><th>Firmware</th><th>Plugins</th></tr></thead><tbody id="regBody"></tbody></table></div>
     </div>
   </section>
 
@@ -389,8 +389,10 @@ esp-web-install-button button{font:inherit}
       <label class="f"><span>Factory cal (dB)</span><input class="mono" id="edCal" inputmode="decimal" autocomplete="off"></label>
       <label class="f"><span>Built</span><input type="date" id="edBuilt"></label>
       <label class="f"><span>Status</span><select id="edStatus"></select></label>
-      <label class="f full"><span>Customer</span><input id="edCust" autocomplete="off"></label>
+      <label class="f"><span>Bought by (name)</span><input id="edCust" autocomplete="off"></label>
+      <label class="f"><span>Company</span><input id="edCompany" autocomplete="off"></label>
       <label class="f full"><span>Phone or email</span><input id="edContact" autocomplete="off"></label>
+      <label class="f full"><span>Installed at</span><input id="edPlace" autocomplete="off" placeholder="Venue and room, e.g. The Royal Hotel, front bar"></label>
       <label class="f"><span>Sold</span><input type="date" id="edSold"></label>
       <label class="f"><span>Warranty ends</span><input id="edWarr" readonly tabindex="-1" style="border-style:dashed"></label>
     </div>
@@ -700,7 +702,7 @@ const STATUSES=["In stock","Sold","Installed","Demo / own","In repair","Returned
 STATUSES.forEach(t=>{$("regFilter").add(new Option(t,t));$("edStatus").add(new Option(t,t));});
 const PLG_NAMES={};document.querySelectorAll("#plg option").forEach(o=>PLG_NAMES[o.value]=o.textContent);
 Object.keys(PLG_NAMES).forEach(id=>{const l=document.createElement("label");l.className="chk";const c=document.createElement("input");c.type="checkbox";c.value=id;l.append(c,PLG_NAMES[id]);$("edPlugins").appendChild(l);});
-function newMeter(o){return Object.assign({id:crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random()),serial:"",lid:"",model:"PS-1",board:"8MB",fw:"",built:localISO(),cal:"",status:"In stock",customer:"",contact:"",sold:"",plugins:[],codes:[],notes:"",updated:Date.now()},o||{});}
+function newMeter(o){return Object.assign({id:crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random()),serial:"",lid:"",model:"PS-1",board:"8MB",fw:"",built:localISO(),cal:"",status:"In stock",customer:"",company:"",place:"",contact:"",sold:"",plugins:[],codes:[],notes:"",updated:Date.now()},o||{});}
 function warrantyEnd(sold){const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(sold||"");if(!m)return "";const d=(m[2]==="02"&&m[3]==="29")?"28":m[3];return (+m[1]+1)+"-"+m[2]+"-"+d;}
 const fmtD=iso=>{if(!iso)return "";const d=new Date(iso+"T00:00:00");return isNaN(d)?iso:d.toLocaleDateString("en-AU",{day:"numeric",month:"short",year:"numeric"});};
 function saveMeters(){V.set("meters",V.get("meters",[]));renderReg();}
@@ -708,15 +710,16 @@ function renderReg(){if(!vault)return;const L=V.get("meters",[]),q=$("regSearch"
   const tb=$("regBody");tb.innerHTML="";
   L.slice().sort((a,b)=>(b.built||"").localeCompare(a.built||"")||a.serial.localeCompare(b.serial)).forEach(m=>{
     if(f&&m.status!==f)return;
-    if(q&&![m.serial,m.lid,m.customer,m.contact,m.notes,m.fw].join(" ").toLowerCase().includes(q))return;
+    if(q&&![m.serial,m.lid,m.customer,m.company,m.place,m.contact,m.notes,m.fw].join(" ").toLowerCase().includes(q))return;
     const tr=document.createElement("tr");const we=warrantyEnd(m.sold);
-    const cells=[m.serial||"--",m.model==="PS-1W"?"PS-1W":"PS-1",null,m.customer||"",fmtD(m.sold),null,m.fw?("v"+m.fw.replace(/^v/,"")):"",m.plugins.map(p=>(PLG_NAMES[p]||p).replace(/ control| \(.*\)/g,"")).join(", ")];
+    const cust=m.company&&m.customer?m.company+" · "+m.customer:(m.company||m.customer||"");
+    const cells=[m.serial||"--",m.model==="PS-1W"?"PS-1W":"PS-1",null,cust,m.place||"",fmtD(m.sold),null,m.fw?("v"+m.fw.replace(/^v/,"")):"",m.plugins.map(p=>(PLG_NAMES[p]||p).replace(/ control| \(.*\)/g,"")).join(", ")];
     cells.forEach((v,i)=>{const td=document.createElement("td");
       if(i===2){const s=document.createElement("span");s.className="pill"+(m.status==="Sold"||m.status==="Installed"?" ok":m.status==="In repair"?" warn":m.status==="Returned"?" bad":"");s.textContent=m.status;td.appendChild(s);}
-      else if(i===5){if(we){const s=document.createElement("span");const left=(new Date(we)-new Date(today))/864e5;s.className="pill"+(left<0?" bad":left<31?" warn":" ok");s.textContent=fmtD(we)+(left<0?" (ended)":"");td.appendChild(s);}}
+      else if(i===6){if(we){const s=document.createElement("span");const left=(new Date(we)-new Date(today))/864e5;s.className="pill"+(left<0?" bad":left<31?" warn":" ok");s.textContent=fmtD(we)+(left<0?" (ended)":"");td.appendChild(s);}}
       else td.textContent=v;tr.appendChild(td);});
     tr.onclick=()=>openEdit(m.id);if(m.id===editId)tr.className="sel";tb.appendChild(tr);});
-  if(!tb.children.length){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=8;td.className="empty";td.textContent=L.length?"No meters match.":"No meters yet. Connect one and press Add connected meter.";tr.appendChild(td);tb.appendChild(tr);}
+  if(!tb.children.length){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=9;td.className="empty";td.textContent=L.length?"No meters match.":"No meters yet. Connect one and press Add connected meter.";tr.appendChild(td);tb.appendChild(tr);}
   const inW=L.filter(m=>m.sold&&warrantyEnd(m.sold)>=today).length;
   $("cTotal").textContent=L.length;$("cStock").textContent=L.filter(m=>m.status==="In stock").length;
   $("cSold").textContent=L.filter(m=>m.status==="Sold"||m.status==="Installed").length;$("cWarr").textContent=inW;
@@ -726,7 +729,7 @@ $("regSearch").oninput=renderReg;$("regFilter").onchange=renderReg;
 let editId=null;
 function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return;editId=id;$("regEdit").hidden=false;$("edTitle").textContent=m.serial||"New meter";
   $("edSerial").value=m.serial;$("edLid").value=m.lid;$("edModel").value=m.model;$("edBoard").value=m.board;$("edFw").value=m.fw;$("edBuilt").value=m.built||"";$("edCal").value=m.cal;
-  $("edStatus").value=m.status;$("edCust").value=m.customer;$("edContact").value=m.contact;$("edSold").value=m.sold||"";$("edWarr").value=fmtD(warrantyEnd(m.sold));$("edNotes").value=m.notes;
+  $("edStatus").value=m.status;$("edCust").value=m.customer;$("edCompany").value=m.company||"";$("edPlace").value=m.place||"";$("edContact").value=m.contact;$("edSold").value=m.sold||"";$("edWarr").value=fmtD(warrantyEnd(m.sold));$("edNotes").value=m.notes;
   $("edPlugins").querySelectorAll("input").forEach(c=>c.checked=m.plugins.includes(c.value));
   const cb=$("edCodes");cb.innerHTML="";(m.codes||[]).forEach(c=>{const d=document.createElement("div");d.className="row";d.style.cssText="gap:8px;font-size:13px";
     const t=document.createElement("span");t.textContent=c.d+"  "+(PLG_NAMES[c.p]||c.p)+":";const k=document.createElement("code");k.textContent=c.code.slice(0,20)+"…";k.style.fontFamily="var(--mono)";
@@ -740,7 +743,7 @@ $("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);i
   if(L.some(x=>x.id!==m.id&&x.serial.toUpperCase()===serial.toUpperCase()))return toast("Another meter already has that serial");
   const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid&&lid.length!==12)return toast("The Licence ID is 12 characters, 0 to 9 and A to F");
   Object.assign(m,{serial,lid,model:$("edModel").value,board:$("edBoard").value,fw:$("edFw").value.trim().replace(/^v/,""),built:$("edBuilt").value,cal:$("edCal").value.trim(),
-    status:$("edStatus").value,customer:$("edCust").value.trim(),contact:$("edContact").value.trim(),sold:$("edSold").value,notes:$("edNotes").value,
+    status:$("edStatus").value,customer:$("edCust").value.trim(),company:$("edCompany").value.trim(),place:$("edPlace").value.trim(),contact:$("edContact").value.trim(),sold:$("edSold").value,notes:$("edNotes").value,
     plugins:[...$("edPlugins").querySelectorAll("input:checked")].map(c=>c.value),updated:Date.now()});
   V.set("changedSince",Date.now());saveMeters();$("edTitle").textContent=m.serial;toast("Saved");};
 let delArm=0;$("edDelete").onclick=()=>{if(Date.now()-delArm>4000){delArm=Date.now();$("edDelete").textContent="Press again to delete";return;}
@@ -775,8 +778,8 @@ function csvRows(t){const rows=[];let row=[],f="",q=false;for(let i=0;i<t.length
 function isoFrom(v){v=(v||"").trim();if(!v)return "";let m=/^(\d{4})-(\d{2})-(\d{2})/.exec(v);if(m)return m[0];
   m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v);if(m)return m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0");
   const d=new Date(v);return isNaN(d)?"":new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);}
-const COLS=["Serial","Licence ID","Model","Board","Firmware","Built","Factory cal (dB)","Status","Customer","Customer contact","Sold","Warranty ends","Plugins","Notes"];
-$("btnCsv").onclick=()=>{const L=V.get("meters",[]);const rows=[COLS,...L.map(m=>[m.serial,m.lid,m.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)",m.board,m.fw,m.built,m.cal,m.status,m.customer,m.contact,m.sold,warrantyEnd(m.sold),m.plugins.map(p=>PLG_NAMES[p]||p).join("; "),m.notes])];
+const COLS=["Serial","Licence ID","Model","Board","Firmware","Built","Factory cal (dB)","Status","Customer","Company","Installed at","Customer contact","Sold","Warranty ends","Plugins","Notes"];
+$("btnCsv").onclick=()=>{const L=V.get("meters",[]);const rows=[COLS,...L.map(m=>[m.serial,m.lid,m.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)",m.board,m.fw,m.built,m.cal,m.status,m.customer,m.company||"",m.place||"",m.contact,m.sold,warrantyEnd(m.sold),m.plugins.map(p=>PLG_NAMES[p]||p).join("; "),m.notes])];
   download("PocketSPL-register.csv",rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n"),"text/csv");};
 $("btnImportCsv").onclick=()=>$("importFile").click();
 $("importFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;const rows=csvRows(await f.text());
@@ -788,7 +791,7 @@ $("importFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";i
     const pl=g("plugins");const st=STATUSES.find(t=>t.toLowerCase()===g("status").toLowerCase());
     Object.assign(m,{lid:g("licence")||m.lid,model:/w/i.test(g("model"))?"PS-1W":g("model")?"PS-1":m.model,board:/4/.test(g("board"))?"4MB":/8/.test(g("board"))?"8MB":m.board,fw:g("firmware")||m.fw,
       built:isoFrom(g("built"))||m.built,cal:g("factory cal")||m.cal,status:st||m.status,customer:g("customer")&&col("customer contact")!==col("customer")?g("customer"):m.customer,
-      contact:g("customer contact")||m.contact,sold:isoFrom(g("sold"))||m.sold,notes:g("notes")||m.notes,
+      contact:g("customer contact")||m.contact,company:g("company")||m.company||"",place:g("installed")||m.place||"",sold:isoFrom(g("sold"))||m.sold,notes:g("notes")||m.notes,
       plugins:pl?Object.keys(PLG_NAMES).filter(id=>pl.toLowerCase().includes(PLG_NAMES[id].toLowerCase().split(" ")[0].toLowerCase())||pl.toLowerCase().includes(id)):m.plugins,updated:Date.now()});});
   V.set("changedSince",Date.now());saveMeters();toast("Imported: "+added+" added, "+upd+" updated");};
 showLock();
