@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.71"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.72"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3327,6 +3327,13 @@ float frBuf[FR_N]; uint32_t frSeq = 0; int frCount = 0;
 const int H1_N = 3600;                     // the meter's own graph history: the last hour, highest and lowest level each second
 int16_t h1Hi[H1_N], h1Lo[H1_N];            // dB x10, 0 = no reading (warming up, mic fault)
 uint32_t h1Count = 0, h1Head = 0, h1At = 0;   // head = next slot, at = millis() of the newest second
+#if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
+#define HAS_H10 1                           // 8MB meters: the graph also goes back 10 hours
+const int H10_N = 3600;                     // 10 hours, highest and lowest level every 10 seconds
+int16_t h10Hi[H10_N], h10Lo[H10_N];
+uint32_t h10Count = 0, h10Head = 0, h10At = 0;
+int16_t h10Mx = 0, h10Mn = 0; uint8_t h10K = 0;
+#endif
 float h1Max = 0, h1Min = 0; int h1K = 0;
 double leqSum[3] = {0};
 uint64_t leqN = 0;
@@ -4274,6 +4281,7 @@ const char PAGE[] PROGMEM =
 ".plghead{display:flex;align-items:center;justify-content:space-between;gap:10px}.plghead h3{margin:0;min-width:0}.plghead .btn{flex:none;white-space:nowrap}.plghead .pill{white-space:nowrap}\n"
 ".plg .note{margin-top:6px}\n"
 "#rtaTitle{white-space:nowrap}\n"
+"#segSpan button{white-space:nowrap}\n"
 "</style>\n"
 "</head>\n"
 "<body>\n"
@@ -4403,7 +4411,7 @@ const char PAGE[] PROGMEM =
 "  <div class=\"card graphcard\" data-tab=\"meter\">\n"
 "    <h2 id=\"graphTitle\">Last 60 seconds</h2>\n"
 "    <canvas id=\"graph\" width=\"900\" height=\"300\"></canvas>\n"
-"    <div class=\"seg spans\" id=\"segSpan\"><button type=\"button\" data-v=\"60\">1 min</button><button type=\"button\" data-v=\"300\">5 min</button><button type=\"button\" data-v=\"900\">15 min</button><button type=\"button\" data-v=\"3600\">1 hour</button></div>\n"
+"    <div class=\"seg spans\" id=\"segSpan\"><button type=\"button\" data-v=\"60\">1 min</button><button type=\"button\" data-v=\"300\">5 min</button><button type=\"button\" data-v=\"900\">15 min</button><button type=\"button\" data-v=\"3600\">1 hr</button><button type=\"button\" data-v=\"36000\" id=\"spanLong\" hidden>10 hr</button></div>\n"
 "    <details class=\"how\"><summary>Zoom and look back</summary>\n"
 "    <p class=\"note\">Pinch to zoom in on any spike or dip: sideways for time (3 seconds to 1 hour), up and down for the level. Drag sideways to look back. Double-tap to go back to live.</p>\n"
 "    <p class=\"note\">The meter keeps the last hour itself, so if your phone wasn't connected, the graph fills in when you open this page again. It starts fresh when the meter is switched off.</p>\n"
@@ -5048,8 +5056,10 @@ const char PAGE[] PROGMEM =
 "/* level graph: 20 readings a second from the meter, follows the level automatically.\n"
 "   Pinch to zoom (where your fingers are), drag sideways to look back, double-tap to go back to live. */\n"
 "var gz={span:60, end:null, lo:null, hi:null, autoLo:40, autoHi:110, pinch:null, drag:null, tapAt:0, cols:false};\n"
-"function graphTitle(){ const s=Math.round(gz.span), hr=s>=3570, t = s<120 ? s+\" seconds\" : hr ? \"hour\" : Math.round(s/60)+\" minutes\";\n"
-"  $(\"graphTitle\").textContent = gz.end ? (hr?\"1 hour\":t)+\" · looking back\" : \"Last \"+t; if(window.spanSeg) spanSeg(); }\n"
+"var histLong=[];   // 8MB meters: 10 hours, a high and a low every 10 seconds, from the meter\n"
+"const maxSpan=()=>st&&st.h10?36000:3600;\n"
+"function graphTitle(){ const s=Math.round(gz.span), hrs=Math.round(s/3600), hr=s>=3570, t = s<120 ? s+\" seconds\" : hr ? (hrs<=1?\"hour\":hrs+\" hours\") : Math.round(s/60)+\" minutes\";\n"
+"  $(\"graphTitle\").textContent = gz.end ? (hr&&hrs<=1?\"1 hour\":t)+\" · looking back\" : \"Last \"+t; if(window.spanSeg) spanSeg(); }\n"
 "function graphLive(){ gz.end=null; graphTitle(); }\n"
 "function spanSeg(){ document.querySelectorAll(\"#segSpan button\").forEach(b=>b.classList.toggle(\"on\",Math.abs(+b.dataset.v-gz.span)<1)); }\n"
 
@@ -5060,7 +5070,9 @@ const char PAGE[] PROGMEM =
 "  g.clearRect(0,0,w,h);\n"
 "  const span=gz.span*1000, R=gz.end||now, L=R-span, pb=16;\n"
 "  let a0=0, a1=hist.length; while(a0<a1){ const m=(a0+a1)>>1; if(hist[m].t<L-1000) a0=m+1; else a1=m; }   // jump straight to what is on screen\n"
-"  const pts=[]; for(let i=a0;i<hist.length && hist[i].t<=R;i++) pts.push(hist[i]);\n"
+"  const pts=[], fine0=hist.length?hist[0].t:now;\n"
+"  if(L<fine0) for(const p of histLong){ if(p.t>=fine0) break; if(p.t>=L-20000 && p.t<=R) pts.push(p); }   // older than the last hour: the 10-hour history\n"
+"  for(let i=a0;i<hist.length && hist[i].t<=R;i++) pts.push(hist[i]);\n"
 "  if(!gz.end && pts.length && vis.fast!=null && st && !st.warm && !st.calst && !st.over && now-pts[pts.length-1].t<2000) pts.push({t:now, v:vis.fast});\n"
 "  // range: automatic (fits what's on screen, glides) unless pinched up/down\n"
 "  if(pts.length){ let mn=Infinity,mx=-Infinity; for(const p of pts){ if(p.t<L) continue; if(p.v<mn)mn=p.v; if(p.v>mx)mx=p.v; }\n"
@@ -5072,11 +5084,11 @@ const char PAGE[] PROGMEM =
 "  g.font=\"500 12px \"+cvFont(); g.lineWidth=1;\n"
 "  const step=(hi-lo)<=12?2:(hi-lo)<=30?5:(hi-lo)<=80?10:20;\n"
 "  for(let v=Math.ceil(lo/step)*step; v<=hi; v+=step){ if(y(v)<10) continue; g.strokeStyle=cv(\"--rule\"); g.beginPath(); g.moveTo(0,y(v)); g.lineTo(w,y(v)); g.stroke(); g.fillStyle=cv(\"--mute\"); g.fillText(v,3,y(v)-3); }\n"
-"  const ts=gz.span<=6?1:gz.span<=20?5:gz.span<=60?10:gz.span<=150?30:gz.span<=330?60:gz.span<=660?120:gz.span<=1800?300:600;     // time marks, counted back from now\n"
+"  const ts=gz.span<=6?1:gz.span<=20?5:gz.span<=60?10:gz.span<=150?30:gz.span<=330?60:gz.span<=660?120:gz.span<=1800?300:gz.span<=3600?600:gz.span<=10800?1800:gz.span<=21600?3600:7200;     // time marks, counted back from now\n"
 "  g.fillStyle=cv(\"--faint\"); g.textAlign=\"center\";\n"
 "  for(let s=Math.ceil((now-R)/1000/ts)*ts; now-s*1000>=L; s+=ts){ if(s<=0) continue; const xx=x(now-s*1000); if(xx>w-4) continue;\n"
 "    g.strokeStyle=cv(\"--rule\"); g.globalAlpha=.5; g.beginPath(); g.moveTo(xx,0); g.lineTo(xx,gh); g.stroke(); g.globalAlpha=1;\n"
-"    if(xx>16 && xx<w-16) g.fillText(s<60?\"-\"+s+\"s\":(s%60?\"-\"+(s/60).toFixed(1)+\"m\":\"-\"+(s/60)+\"m\"),xx,h-3); }\n"
+"    if(xx>16 && xx<w-16) g.fillText(s<60?\"-\"+s+\"s\":s>=3600?\"-\"+(s%3600?(s/3600).toFixed(1):s/3600)+\"h\":(s%60?\"-\"+(s/60).toFixed(1)+\"m\":\"-\"+(s/60)+\"m\"),xx,h-3); }\n"
 "  g.textAlign=\"left\";\n"
 "  if(st){ for(const [v,cl] of [[st.amber,cv(\"--amber\")],[st.red,cv(\"--red\")]]){ if(v<lo||v>hi) continue; g.setLineDash([4,4]); g.strokeStyle=cl; g.globalAlpha=.6;\n"
 "    g.beginPath(); g.moveTo(0,y(v)); g.lineTo(w,y(v)); g.stroke(); g.setLineDash([]); g.globalAlpha=1; } }\n"
@@ -5109,7 +5121,7 @@ const char PAGE[] PROGMEM =
 "(function(){\n"
 "  const c=$(\"graph\");\n"
 "  const d=(a,b,k)=>Math.max(12,Math.abs(a[k]-b[k]));\n"
-"  const oldest=()=>hist.length?hist[0].t:Date.now();\n"
+"  const oldest=()=>{ const m=Math.min(histLong.length?histLong[0].t:Infinity, hist.length?hist[0].t:Infinity); return m===Infinity?Date.now():m; };\n"
 "  const clampEnd=e=>{ const now=Date.now(); if(e==null) return null; e=Math.max(oldest()+gz.span*1000*0.5, e); return e>=now-250 ? null : e; };\n"
 "  c.addEventListener(\"touchstart\",e=>{\n"
 "    const r=c.getBoundingClientRect();\n"
@@ -5127,14 +5139,14 @@ const char PAGE[] PROGMEM =
 "    if(gz.pinch && e.touches.length===2){ e.preventDefault(); const P=gz.pinch, [a,b]=e.touches;\n"
 "      if(P.vert){ const k=P.dy/d(a,b,\"clientY\"), half=Math.max(3,Math.min(60,(P.hi-P.lo)/2*k));   // fingers apart up/down: zoom the dB scale\n"
 "        gz.lo=Math.max(0,P.mid-half); gz.hi=Math.min(150,gz.lo+2*half); }\n"
-"      else { gz.span=Math.max(3,Math.min(3600,P.span*P.dx/d(a,b,\"clientX\")));                    // apart sideways: zoom the time where your fingers are\n"
+"      else { gz.span=Math.max(3,Math.min(maxSpan(),P.span*P.dx/d(a,b,\"clientX\")));                    // apart sideways: zoom the time where your fingers are\n"
 "        gz.end=clampEnd(P.tAt+(1-P.mx)*gz.span*1000); graphTitle(); }\n"
 "      return; }\n"
 "    if(gz.drag && e.touches.length===1){ const dx=e.touches[0].clientX-gz.drag.x; if(Math.abs(dx)<4) return;   // drag sideways: look back in time\n"
 "      gz.end=clampEnd(gz.drag.end-dx/gz.drag.w*gz.span*1000); graphTitle(); }\n"
 "  },{passive:false});\n"
 "  c.addEventListener(\"touchend\",e=>{ if(e.touches.length<2) gz.pinch=null; if(!e.touches.length) gz.drag=null; });\n"
-"  c.addEventListener(\"wheel\",e=>{ if(!e.ctrlKey) return; e.preventDefault(); gz.span=Math.max(3,Math.min(3600,gz.span*Math.exp(e.deltaY*0.01))); graphTitle(); },{passive:false});   // trackpad pinch on a computer\n"
+"  c.addEventListener(\"wheel\",e=>{ if(!e.ctrlKey) return; e.preventDefault(); gz.span=Math.max(3,Math.min(maxSpan(),gz.span*Math.exp(e.deltaY*0.01))); graphTitle(); },{passive:false});   // trackpad pinch on a computer\n"
 "  graphTitle();\n"
 "  document.querySelectorAll(\"#segSpan button\").forEach(b=>b.onclick=()=>{ gz.span=+b.dataset.v; gz.lo=gz.hi=null; gz.end=null; graphTitle(); });\n"
 "})();\n"
@@ -5183,6 +5195,19 @@ const char PAGE[] PROGMEM =
 "      add.push({t:T-750,v:lo/10},{t:T-250,v:hi/10}); }\n"
 "    if(add.length){ hist=add.concat(hist); hist.sort((a,b)=>a.t-b.t); if(add.length>40) toast(\"Graph filled in from the meter\"); }\n"
 "  }catch(e){}\n"
+"  loadLongHist();\n"
+"}\n"
+"let longAt=0;\n"
+"async function loadLongHist(){   // 8MB meters: the last 10 hours, refreshed once a minute\n"
+"  if(!st||!st.h10||Date.now()-longAt<55000) return; longAt=Date.now();\n"
+"  try{ const t0=performance.now(), r=await fetch(\"/api/hist10\",{cache:\"no-store\"}); if(!r.ok) return;\n"
+"    const buf=await r.arrayBuffer(), lat=performance.now()-t0, d=new DataView(buf); if(buf.byteLength<8) return;\n"
+"    const n=d.getUint32(0,true), age=d.getUint32(4,true); if(!n||buf.byteLength<8+n*4) return;\n"
+"    const newest=Date.now()-age-lat/2, out=[];\n"
+"    for(let i=0;i<n;i++){ const hi=d.getInt16(8+i*2,true), lo=d.getInt16(8+n*2+i*2,true); if(hi<=0||lo<=0) continue;\n"
+"      const T=newest-(n-1-i)*10000; out.push({t:T-7500,v:lo/10},{t:T-2500,v:hi/10}); }\n"
+"    histLong=out;\n"
+"  }catch(e){}\n"
 "}\n"
 "async function call(path){\n"
 
@@ -5191,7 +5216,7 @@ const char PAGE[] PROGMEM =
 "    const r=await fetch(path,{cache:\"no-store\",signal:ctl.signal}); clearTimeout(t);\n"
 "    if(!r.ok) throw 0;\n"
 "    st=await r.json(); ok=true; if(Date.now()-lastOk>3000) setTimeout(loadMeterHist,300); lastOk=Date.now();   // just connected: fill the graph from the meter\n"
-"    addReadings();\n"
+"    addReadings(); const sl=$(\"spanLong\"); if(sl&&sl.hidden===!!st.h10) sl.hidden=!st.h10; if(st.h10) loadLongHist();\n"
 "    const cut=Date.now()-3601000; let k=0; while(k<hist.length && hist[k].t<cut) k++; if(k) hist.splice(0,k);   // an hour for the zoomable graph\n"
 "    return true;\n"
 "  }catch(e){ if(Date.now()-lastOk>6000) ok=false; return false; }\n"
@@ -6183,6 +6208,9 @@ void sendState() {
   s += "\"fw\":\"" FW_VERSION "\",\"model\":\""; s += modelName(); s += "\",\"ota\":"; s += otaReady() ? "true," : "false,";
   s += "\"wired\":"; s += wiredModel ? "true," : "false,";
   s += "\"board\":\"" BOARD_FLASH "\",";
+#ifdef HAS_H10
+  s += "\"h10\":true,";
+#endif
   s += "\"sn\":\""; s += jsonEsc(serialNo); s += "\",";
   s += "\"latest\":\""; s += latestFw; s += "\",";
   s += "\"lock\":"; s += lockPin.length() ? "true," : "false,";
@@ -7442,6 +7470,24 @@ void handleHist() {
   }
 }
 
+#ifdef HAS_H10
+void handleHist10() {                      // the 10-hour graph: same layout as /api/hist, one slot per 10 seconds
+  uint32_t n, head, at;
+  portENTER_CRITICAL(&audioLock); n = h10Count; head = h10Head; at = h10At; portEXIT_CRITICAL(&audioLock);
+  uint32_t hdr[2] = { n, n ? millis() - at : 0 };
+  server.sendHeader("Cache-Control", "no-store");
+  server.setContentLength(8 + n * 4);
+  server.send(200, "application/octet-stream", "");
+  server.sendContent((const char*)hdr, 8);
+  uint32_t start = (head + H10_N - n) % H10_N, first = min(n, (uint32_t)H10_N - start);
+  for (int a = 0; a < 2; a++) {
+    int16_t* arr = a ? h10Lo : h10Hi;
+    if (first) server.sendContent((const char*)(arr + start), first * 2);
+    if (n > first) server.sendContent((const char*)arr, (n - first) * 2);
+  }
+}
+#endif
+
 void handleLogs() {                        // list saved logs, or delete one (?del=N)
   if (server.hasArg("del")) {
     if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
@@ -8037,6 +8083,9 @@ void startServer() {
     server.on("/api/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
     server.on("/api/logs", handleLogs);
     server.on("/api/hist", handleHist);
+#ifdef HAS_H10
+    server.on("/api/hist10", handleHist10);
+#endif
     server.on("/api/oldlog.csv", handleOldLogCsv);
     server.on("/api/logname", handleLogName);
     server.on("/api/logo", HTTP_POST, handleLogoDone, handleLogoUpload);
@@ -8259,6 +8308,15 @@ void processAudio() {
       h1Lo[h1Head] = good ? (int16_t)constrain(lroundf(toDb(h1Min) * 10), 1, 2000) : 0;
       h1Head = (h1Head + 1) % H1_N; if (h1Count < H1_N) h1Count++;
       h1At = millis(); h1K = 0;
+#ifdef HAS_H10
+      if (good) { int16_t a = h1Hi[(h1Head + H1_N - 1) % H1_N], b = h1Lo[(h1Head + H1_N - 1) % H1_N];
+                  if (!h10Mx || a > h10Mx) h10Mx = a; if (!h10Mn || b < h10Mn) h10Mn = b; }
+      if (++h10K >= 10) {                    // every 10 seconds: one slot of the 10-hour graph
+        h10Hi[h10Head] = h10Mx; h10Lo[h10Head] = h10Mn;
+        h10Head = (h10Head + 1) % H10_N; if (h10Count < H10_N) h10Count++;
+        h10At = millis(); h10K = 0; h10Mx = h10Mn = 0;
+      }
+#endif
     }
   }
   if (calState == CAL_MEASURE) { calSum += blockRaw; calN += n; }
