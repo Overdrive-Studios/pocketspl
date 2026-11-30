@@ -30,7 +30,11 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm version "1.0.${{ github.run_number }}" --no-git-tag-version
-          npx electron-builder --mac --universal --publish never
+          npx electron-builder --mac --universal --dir --publish never
+          APP="$(ls -d dist/mac-universal/*.app)"
+          codesign --force --deep --sign - "$APP"        # ad-hoc signature so Apple Silicon Macs will open it
+          codesign --verify --deep --verbose=2 "$APP"
+          npx electron-builder --mac --universal --prepackaged "$APP" --publish never
           ls -la dist
       - name: Publish the .dmg
         env:

@@ -24,7 +24,7 @@
       "category": "public.app-category.utilities",
       "target": [{ "target": "dmg", "arch": ["universal"] }],
       "icon": "build/icon.png",
-      "identity": "-",
+      "identity": null,
       "hardenedRuntime": false,
       "gatekeeperAssess": false
     },
