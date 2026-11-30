@@ -88,15 +88,33 @@ table.t td{padding:8px;border-bottom:1px solid var(--rule);font-family:var(--mon
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:10px;font-weight:500;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
 .toast.show{opacity:1}
 esp-web-install-button button{font:600 14px var(--sans)}
+.lockscr{position:fixed;inset:0;z-index:50;background:var(--bg);display:grid;place-items:center;padding:24px max(16px,env(safe-area-inset-left,0px))}
+.lockbox{background:var(--panel);border:1px solid var(--rule);border-radius:16px;padding:28px;width:min(420px,100%);display:flex;flex-direction:column;gap:12px}
+.lockbox h2{margin:0;font-size:19px}
+.lockbox input{width:100%}
+.err{color:var(--bad);font-size:14px;min-height:1.2em;margin:0}
+#regBody tr{cursor:pointer}#regBody tr:hover td{background:color-mix(in srgb,var(--acc) 6%,transparent)}
+.chk{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--ink);font-weight:400}
 [hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
+<div class="lockscr" id="lockScr">
+  <form class="lockbox" id="lockForm" autocomplete="off">
+    <h2 id="lkTitle">PocketSPL Workshop</h2>
+    <p class="sub" id="lkSub" style="margin:0">Enter your Workshop password.</p>
+    <input type="password" id="lkPw" placeholder="Password" aria-label="Password" autocomplete="current-password">
+    <input type="password" id="lkPw2" placeholder="Type it again" aria-label="Password again" autocomplete="new-password" hidden>
+    <p class="err" id="lkErr"></p>
+    <button class="b pri" type="submit" id="lkGo">Unlock</button>
+    <button class="b" type="button" id="lkReset" hidden>Forgot it? Start again (deletes the register on this computer)</button>
+  </form>
+</div>
 <header class="top">
   <div class="brand"><b>PocketSPL Workshop</b><span>Build · Set up · Licence</span></div>
   <div class="conn"><span class="dot" id="dot"></span><span id="connTxt">No meter connected</span>
-    <button class="b pri" id="btnConnect" type="button">Connect meter</button></div>
+    <button class="b pri" id="btnConnect" type="button">Connect meter</button><button class="b" id="btnLock" type="button" title="Lock the Workshop">Lock</button></div>
 </header>
 
 <div class="shell">
@@ -232,17 +250,55 @@ esp-web-install-button button{font:600 14px var(--sans)}
     <!-- REGISTER -->
     <section data-page="register" hidden>
       <div class="card">
-        <h2>Register</h2>
-        <p class="sub">Copy this meter's row, then paste it into column A of the next empty row in your PocketSPL Meter Register. It fills Serial to Status; add the customer and sale date when it sells.</p>
-        <div class="scroll"><table class="t"><thead><tr><th>Serial</th><th>Licence ID</th><th>Model</th><th>Board</th><th>Firmware</th><th>Built</th><th>Factory cal</th><th>Status</th></tr></thead><tbody><tr id="regRow"><td colspan="8">Connect a meter first</td></tr></tbody></table></div>
-        <div class="row" style="margin-top:14px"><button class="b pri" type="button" id="btnCopyRow" disabled>Copy row</button><a class="b" id="regLink" target="_blank" rel="noopener" hidden style="text-decoration:none">Open register</a></div>
-        <label class="f" style="margin-top:14px">Register link (saved on this computer)<input id="regUrl" placeholder="https://claude.ai/artifact/…" autocomplete="off"></label>
+        <div class="row" style="justify-content:space-between"><h2 style="margin:0">Register</h2>
+          <div class="row" style="gap:6px"><span class="pill" id="cTotal">0 meters</span><span class="pill" id="cStock">0 in stock</span><span class="pill" id="cSold">0 sold</span><span class="pill ok" id="cWarr">0 in warranty</span></div></div>
+        <p class="sub" style="margin-top:6px">Every meter you've built. It's stored encrypted on this computer only, behind your Workshop password. <span id="bkState"></span></p>
+        <div class="row">
+          <input id="regSearch" placeholder="Search serial, customer, Licence ID, notes" style="flex:1;min-width:200px" aria-label="Search the register">
+          <select id="regFilter" aria-label="Filter by status"><option value="">All</option></select>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="b pri" type="button" id="btnAddConn" disabled>Add connected meter</button>
+          <button class="b" type="button" id="btnAddNew">Add a meter by hand</button>
+        </div>
+        <div class="scroll" style="margin-top:14px"><table class="t" id="regTable"><thead><tr><th>Serial</th><th>Model</th><th>Status</th><th>Customer</th><th>Sold</th><th>Warranty ends</th><th>Firmware</th><th>Plugins</th></tr></thead><tbody id="regBody"></tbody></table></div>
       </div>
+
+      <div class="card" id="regEdit" hidden>
+        <div class="row" style="justify-content:space-between"><h3 style="margin:0" id="edTitle">Meter</h3><button class="b" type="button" id="edClose">Close</button></div>
+        <div class="grid2" style="margin-top:14px">
+          <label class="f">Serial<input class="mono" id="edSerial" autocomplete="off"></label>
+          <label class="f">Licence ID<input class="mono" id="edLid" autocomplete="off" maxlength="12"></label>
+          <label class="f">Model<select id="edModel"><option value="PS-1">PS-1 (battery)</option><option value="PS-1W">PS-1W (wired)</option></select></label>
+          <label class="f">Board<select id="edBoard"><option>8MB</option><option>4MB</option></select></label>
+          <label class="f">Firmware<input class="mono" id="edFw" autocomplete="off"></label>
+          <label class="f">Built<input type="date" id="edBuilt"></label>
+          <label class="f">Factory cal (dB)<input class="mono" id="edCal" inputmode="decimal" autocomplete="off"></label>
+          <label class="f">Status<select id="edStatus"></select></label>
+          <label class="f">Customer<input id="edCust" autocomplete="off"></label>
+          <label class="f">Customer phone or email<input id="edContact" autocomplete="off"></label>
+          <label class="f">Sold<input type="date" id="edSold"></label>
+          <label class="f">Warranty ends<input id="edWarr" readonly tabindex="-1" style="border-style:dashed"></label>
+        </div>
+        <div class="f" style="margin-top:14px">Plugins<div class="row" id="edPlugins" style="gap:14px;color:var(--ink)"></div></div>
+        <label class="f" style="margin-top:14px">Notes<textarea id="edNotes" rows="3" style="font-family:var(--sans)"></textarea></label>
+        <div id="edCodes" style="margin-top:12px"></div>
+        <div class="row" style="margin-top:16px;justify-content:space-between">
+          <div class="row"><button class="b pri" type="button" id="edSave">Save</button><button class="b" type="button" id="edMakeCode">Make a licence code for it</button></div>
+          <button class="b" type="button" id="edDelete" style="color:var(--bad)">Delete</button>
+        </div>
+      </div>
+
       <div class="card">
-        <h3>Meters set up on this computer</h3>
-        <p class="sub">A backup list, kept in this browser. Download it now and then.</p>
-        <div class="scroll"><table class="t"><thead><tr><th>Date</th><th>Serial</th><th>Licence ID</th><th>Model</th><th>Board</th><th>Firmware</th><th>Cal</th></tr></thead><tbody id="localReg"></tbody></table></div>
-        <div class="row" style="margin-top:12px"><button class="b" type="button" id="btnCsv">Download CSV</button></div>
+        <h3>Backup</h3>
+        <p class="sub">Your register lives in this browser on this computer. Back it up regularly to a USB stick or cloud drive: if the browser data is cleared, a backup is the only way to get it back. Backups are encrypted with your Workshop password.</p>
+        <div class="row">
+          <button class="b pri" type="button" id="btnBackup">Back up now</button>
+          <button class="b" type="button" id="btnRestore">Restore a backup</button><input type="file" id="restoreFile" accept=".pocketspl,.json" hidden><input type="password" id="rsPw" placeholder="The backup's password" aria-label="The backup's password" hidden autocomplete="off">
+          <button class="b" type="button" id="btnCsv">Export CSV</button>
+          <button class="b" type="button" id="btnImportCsv">Import CSV</button><input type="file" id="importFile" accept=".csv" hidden>
+        </div>
+        <p class="sub" style="margin-top:10px">Export CSV is not encrypted: it's for opening in Excel. Import CSV adds meters from a spreadsheet with the same columns (for example your old Meter Register), matching by serial.</p>
       </div>
     </section>
 
@@ -262,6 +318,7 @@ esp-web-install-button button{font:600 14px var(--sans)}
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
+const localISO=(d=new Date())=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
 const store={get(k,d){try{const v=localStorage.getItem("pspl_"+k);return v===null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem("pspl_"+k,JSON.stringify(v))}catch(e){}},del(k){try{localStorage.removeItem("pspl_"+k)}catch(e){}}};
 let tt=0;function toast(t){const e=$("toast");e.textContent=t;e.classList.add("show");clearTimeout(tt);tt=setTimeout(()=>e.classList.remove("show"),2400);}
 async function copy(text,el){try{await navigator.clipboard.writeText(text);toast("Copied");}catch(e){if(el&&el.select){el.select();}toast("Press Ctrl+C / Cmd+C to copy");}}
@@ -403,13 +460,13 @@ async function loadKeyText(txt,remember){
     const j=await crypto.subtle.exportKey("jwk",k);const pub=[4,...fromB64u(j.x),...fromB64u(j.y)].map(x=>x.toString(16).padStart(2,"0")).join("");
     if(pub!==PUB_HEX){keyState("This key doesn't match the meters. Wrong file?","bad");return false;}
     signKey=await crypto.subtle.importKey("pkcs8",raw,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
-    if(remember)store.set("key",b);
+    if(remember)V.set("key",b);
     keyState(remember?"Key loaded and remembered on this computer":"Key loaded (until you close this page)","ok");$("btnForget").hidden=!remember;return true;}
   catch(e){keyState("Couldn't read the key: "+e.message,"bad");return false;}}
 function keyState(t,c){const e=$("keyState");e.textContent=t;e.className="pill "+(c||"");}
 $("keyFile").onchange=async e=>{const f=e.target.files[0];if(!f)return;loadKeyText(await f.text(),$("keyRemember").checked);e.target.value="";};
-$("btnForget").onclick=()=>{store.del("key");signKey=null;$("btnForget").hidden=true;keyState("No key loaded","");toast("Key removed from this computer");};
-(()=>{const k=store.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}})();
+$("btnForget").onclick=()=>{V.del("key");signKey=null;$("btnForget").hidden=true;keyState("No key loaded","");toast("Key removed from this computer");};
+
 $("btnUseMeter").onclick=()=>{if(meter.lid){$("lid").value=meter.lid;}else toast("Read the meter first (needs firmware 1.1.68+)");};
 $("btnMake").onclick=async()=>{const msg=$("codeMsg");
   if(!signKey){msg.textContent="Load your key file first.";return;}
@@ -418,34 +475,148 @@ $("btnMake").onclick=async()=>{const msg=$("codeMsg");
   $("lid").value=lid;const p=$("plg").value;
   const sig=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},signKey,new TextEncoder().encode("PocketSPL|"+lid+"|"+p));
   const code=b64u(sig);$("code").value=code;msg.textContent="Done. Send it to the customer, or unlock the connected meter.";
-  const log=store.get("codes",[]);log.unshift({d:new Date().toISOString().slice(0,10),lid,p,code});store.set("codes",log.slice(0,500));renderCodes();};
+  const log=V.get("codes",[]);log.unshift({d:localISO(),lid,p,code});V.set("codes",log.slice(0,500));renderCodes();
+  const m=V.get("meters",[]).find(x=>x.lid===lid);if(m){if(!m.plugins.includes(p))m.plugins.push(p);m.codes=m.codes||[];m.codes.unshift({d:log[0].d,p,code});m.updated=Date.now();saveMeters();msg.textContent+=" Added to "+m.serial+" in the register.";}};
 $("btnCopyCode").onclick=()=>{const v=$("code").value;if(v)copy(v,$("code"));};
 $("btnUnlock").onclick=async()=>{const code=$("code").value.trim(),p=$("plg").value;if(!code)return toast("Make a code first");
   if(meter.lid&&$("lid").value!==meter.lid)return toast("That code is for "+$("lid").value+", not the connected meter ("+meter.lid+")");
   await send("lic "+p+" "+code);try{const l=await waitFor(l=>/^(Plugin unlocked|Licence not valid|Unknown command)/.test(l)&&l,2500);
     toast(/unlocked/.test(l)?"Unlocked on the meter":/Unknown/.test(l)?"Update the meter's firmware first (1.1.68+)":"The meter says that code isn't valid for it");}catch(e){toast(e.message);}};
 function renderCodes(){const tb=$("codeLog");tb.innerHTML="";const names={};document.querySelectorAll("#plg option").forEach(o=>names[o.value]=o.textContent);
-  store.get("codes",[]).slice(0,50).forEach(c=>{const tr=document.createElement("tr");[c.d,c.lid,names[c.p]||c.p,c.code.slice(0,16)+"…"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+  V.get("codes",[]).slice(0,50).forEach(c=>{const tr=document.createElement("tr");[c.d,c.lid,names[c.p]||c.p,c.code.slice(0,16)+"…"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
     tr.title="Click to copy the full code";tr.style.cursor="pointer";tr.onclick=()=>copy(c.code);tb.appendChild(tr);});
   if(!tb.children.length){tb.innerHTML='<tr><td colspan="4" style="font-family:var(--sans);color:var(--mute)">No codes made yet</td></tr>';}}
-renderCodes();
+
+/* ---------- vault: private data, encrypted with the Workshop password ---------- */
+let vault=null, vkey=null, vsalt=null, saveT=0;
+const V={get:(k,d)=>vault&&k in vault?vault[k]:d,set:(k,v)=>{vault[k]=v;saveVault();},del:k=>{delete vault[k];saveVault();}};
+const enc=new TextEncoder(),dec=new TextDecoder();
+const b64=a=>btoa(String.fromCharCode(...new Uint8Array(a)));const ub64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function deriveKey(pw,salt){const base=await crypto.subtle.importKey("raw",enc.encode(pw),"PBKDF2",false,["deriveKey"]);
+  return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:310000,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);}
+async function sealWith(key,salt,obj){const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,enc.encode(JSON.stringify(obj)));return {v:1,app:"PocketSPL Workshop",salt:b64(salt),iv:b64(iv),data:b64(ct)};}
+async function openWith(key,box){return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:ub64(box.iv)},key,ub64(box.data))));}
+function saveVault(){clearTimeout(saveT);saveT=setTimeout(async()=>{if(!vault||!vkey)return;try{localStorage.setItem("pspl_vault",JSON.stringify(await sealWith(vkey,vsalt,vault)));}catch(e){toast("Couldn't save: "+e.message);}},150);}
+function lock(){vault=null;vkey=null;signKey=null;keyState("No key loaded","");$("code").value="";$("regBody").innerHTML="";$("regEdit").hidden=true;showLock();}
+function showLock(){const has=!!localStorage.getItem("pspl_vault");$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";$("lkErr").textContent="";
+  $("lkPw2").hidden=has;$("lkReset").hidden=!has;$("lkGo").textContent=has?"Unlock":"Set password";
+  $("lkSub").textContent=has?"Enter your Workshop password.":"Set a Workshop password. It locks your register, licence codes and key on this computer. There's no way to recover it, so keep it somewhere safe.";
+  setTimeout(()=>$("lkPw").focus(),50);}
+$("lockForm").onsubmit=async e=>{e.preventDefault();const pw=$("lkPw").value,err=$("lkErr");err.textContent="";
+  const raw=localStorage.getItem("pspl_vault");
+  if(!raw){ if(pw.length<8){err.textContent="Use at least 8 characters.";return;} if(pw!==$("lkPw2").value){err.textContent="The two passwords don't match.";return;}
+    vsalt=crypto.getRandomValues(new Uint8Array(16));vkey=await deriveKey(pw,vsalt);
+    vault={meters:[],codes:store.get("codes",[]),regUrl:""};const oldKey=store.get("key",null);if(oldKey)vault.key=oldKey;
+    store.get("meters",[]).forEach(o=>vault.meters.push(newMeter({serial:o.serial,lid:o.lid,model:o.model,board:o.board,fw:o.fw,cal:o.cal,built:o.d})));
+    ["codes","key","meters","regUrl"].forEach(k=>store.del(k));
+    saveVault();afterUnlock();return;}
+  try{const box=JSON.parse(raw);vsalt=ub64(box.salt);const k=await deriveKey(pw,vsalt);vault=await openWith(k,box);vkey=k;afterUnlock();}
+  catch(x){err.textContent="That password isn't right.";}};
+let resetArm=0;$("lkReset").onclick=()=>{if(Date.now()-resetArm>4000){resetArm=Date.now();$("lkErr").textContent="Press again to delete the register, codes and key on this computer. A backup can be restored afterwards.";return;}
+  localStorage.removeItem("pspl_vault");showLock();};
+function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}
+  renderCodes();renderReg();bump();}
+$("btnLock").onclick=lock;
+let idleT=0;function bump(){clearTimeout(idleT);idleT=setTimeout(()=>{if(vault)lock();},20*60000);}
+["pointerdown","keydown"].forEach(ev=>addEventListener(ev,()=>{if(vault)bump();},{passive:true}));
 
 /* ---------- register ---------- */
-function regValues(){const d=new Date();const built=d.getDate()+"/"+(d.getMonth()+1)+"/"+d.getFullYear();
-  return [meter.serial,meter.lid,meter.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)",meter.board,meter.fw,built,meter.fcal==="not saved"?"":(+meter.fcal).toFixed(2),"In stock"];}
-function renderRegRow(){const tr=$("regRow");tr.innerHTML="";if(!meter.serial){tr.innerHTML='<td colspan="8">Connect a meter first</td>';$("btnCopyRow").disabled=true;return;}
-  regValues().forEach(v=>{const td=document.createElement("td");td.textContent=v||"--";tr.appendChild(td);});$("btnCopyRow").disabled=false;}
-$("btnCopyRow").onclick=()=>{const v=regValues();copy(v.join("\t"));
-  const L=store.get("meters",[]).filter(m=>m.serial!==meter.serial);L.unshift({d:new Date().toISOString().slice(0,10),serial:meter.serial,lid:meter.lid,model:meter.model,board:meter.board,fw:meter.fw,cal:v[6]});store.set("meters",L);renderLocal();tick("reg");};
-function renderLocal(){const tb=$("localReg");tb.innerHTML="";const L=store.get("meters",[]);
-  L.forEach(m=>{const tr=document.createElement("tr");[m.d,m.serial,m.lid,m.model,m.board,m.fw,m.cal].forEach(v=>{const td=document.createElement("td");td.textContent=v||"--";tr.appendChild(td);});tb.appendChild(tr);});
-  if(!L.length)tb.innerHTML='<tr><td colspan="7" style="font-family:var(--sans);color:var(--mute)">None yet. Copy a meter\'s row to add it here too.</td></tr>';}
-renderLocal();
-$("btnCsv").onclick=()=>{const L=store.get("meters",[]);const rows=[["Date","Serial","Licence ID","Model","Board","Firmware","Factory cal"],...L.map(m=>[m.d,m.serial,m.lid,m.model,m.board,m.fw,m.cal])];
-  const csv=rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n");
-  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download="pocketspl-meters.csv";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);};
-const ru=store.get("regUrl","");$("regUrl").value=ru;function regLink(){const v=$("regUrl").value.trim();$("regLink").hidden=!/^https:\/\//.test(v);$("regLink").href=v;}regLink();
-$("regUrl").addEventListener("change",()=>{store.set("regUrl",$("regUrl").value.trim());regLink();toast("Saved");});
+const STATUSES=["In stock","Sold","Installed","Demo / own","In repair","Returned"];
+STATUSES.forEach(t=>{$("regFilter").add(new Option(t,t));$("edStatus").add(new Option(t,t));});
+const PLG_NAMES={};document.querySelectorAll("#plg option").forEach(o=>PLG_NAMES[o.value]=o.textContent);
+Object.keys(PLG_NAMES).forEach(id=>{const l=document.createElement("label");l.className="chk";const c=document.createElement("input");c.type="checkbox";c.value=id;l.append(c,PLG_NAMES[id]);$("edPlugins").appendChild(l);});
+function newMeter(o){return Object.assign({id:crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random()),serial:"",lid:"",model:"PS-1",board:"8MB",fw:"",built:localISO(),cal:"",status:"In stock",customer:"",contact:"",sold:"",plugins:[],codes:[],notes:"",updated:Date.now()},o||{});}
+function warrantyEnd(sold){const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(sold||"");if(!m)return "";const d=(m[2]==="02"&&m[3]==="29")?"28":m[3];return (+m[1]+1)+"-"+m[2]+"-"+d;}
+const fmtD=iso=>{if(!iso)return "";const d=new Date(iso+"T00:00:00");return isNaN(d)?iso:d.toLocaleDateString("en-AU",{day:"numeric",month:"short",year:"numeric"});};
+function saveMeters(){V.set("meters",V.get("meters",[]));renderReg();}
+function renderReg(){if(!vault)return;const L=V.get("meters",[]),q=$("regSearch").value.trim().toLowerCase(),f=$("regFilter").value,today=localISO();
+  const tb=$("regBody");tb.innerHTML="";
+  L.slice().sort((a,b)=>(b.built||"").localeCompare(a.built||"")||a.serial.localeCompare(b.serial)).forEach(m=>{
+    if(f&&m.status!==f)return;
+    if(q&&![m.serial,m.lid,m.customer,m.contact,m.notes,m.fw].join(" ").toLowerCase().includes(q))return;
+    const tr=document.createElement("tr");const we=warrantyEnd(m.sold);
+    const cells=[m.serial||"--",m.model==="PS-1W"?"PS-1W":"PS-1",null,m.customer||"",fmtD(m.sold),null,m.fw?("v"+m.fw.replace(/^v/,"")):"",m.plugins.map(p=>(PLG_NAMES[p]||p).replace(/ control| \(.*\)/g,"")).join(", ")];
+    cells.forEach((v,i)=>{const td=document.createElement("td");
+      if(i===2){const s=document.createElement("span");s.className="pill"+(m.status==="Sold"||m.status==="Installed"?" ok":m.status==="In repair"?" warn":m.status==="Returned"?" bad":"");s.textContent=m.status;td.appendChild(s);}
+      else if(i===5){if(we){const s=document.createElement("span");const left=(new Date(we)-new Date(today))/864e5;s.className="pill"+(left<0?" bad":left<31?" warn":" ok");s.textContent=fmtD(we)+(left<0?" (ended)":"");td.appendChild(s);}}
+      else td.textContent=v;tr.appendChild(td);});
+    tr.onclick=()=>openEdit(m.id);tb.appendChild(tr);});
+  if(!tb.children.length){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=8;td.style.cssText="font-family:var(--sans);color:var(--mute)";td.textContent=L.length?"No meters match.":"No meters yet. Connect one and press Add connected meter.";tr.appendChild(td);tb.appendChild(tr);}
+  const inW=L.filter(m=>m.sold&&warrantyEnd(m.sold)>=today).length;
+  $("cTotal").textContent=L.length+(L.length===1?" meter":" meters");$("cStock").textContent=L.filter(m=>m.status==="In stock").length+" in stock";
+  $("cSold").textContent=L.filter(m=>m.status==="Sold"||m.status==="Installed").length+" sold or installed";$("cWarr").textContent=inW+" in warranty";
+  const lb=V.get("lastBackup",0),dirty=V.get("changedSince",0)>lb;$("bkState").textContent=!L.length?"":!lb?"Not backed up yet.":"Last backup "+fmtD(localISO(new Date(lb)))+(dirty?", with changes since.":".");
+  $("bkState").style.color=L.length&&(!lb||(dirty&&Date.now()-lb>7*864e5))?"var(--bad)":"";}
+$("regSearch").oninput=renderReg;$("regFilter").onchange=renderReg;
+let editId=null;
+function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return;editId=id;$("regEdit").hidden=false;$("edTitle").textContent=m.serial||"New meter";
+  $("edSerial").value=m.serial;$("edLid").value=m.lid;$("edModel").value=m.model;$("edBoard").value=m.board;$("edFw").value=m.fw;$("edBuilt").value=m.built||"";$("edCal").value=m.cal;
+  $("edStatus").value=m.status;$("edCust").value=m.customer;$("edContact").value=m.contact;$("edSold").value=m.sold||"";$("edWarr").value=fmtD(warrantyEnd(m.sold));$("edNotes").value=m.notes;
+  $("edPlugins").querySelectorAll("input").forEach(c=>c.checked=m.plugins.includes(c.value));
+  const cb=$("edCodes");cb.innerHTML="";(m.codes||[]).forEach(c=>{const d=document.createElement("div");d.className="row";d.style.cssText="gap:8px;font-size:13px";
+    const t=document.createElement("span");t.textContent=c.d+"  "+(PLG_NAMES[c.p]||c.p)+":";const k=document.createElement("code");k.textContent=c.code.slice(0,20)+"…";k.style.fontFamily="var(--mono)";
+    const b=document.createElement("button");b.className="b";b.type="button";b.textContent="Copy code";b.onclick=()=>copy(c.code);d.append(t,k,b);cb.appendChild(d);});
+  $("edDelete").textContent="Delete";$("regEdit").scrollIntoView({behavior:"smooth",block:"start"});}
+$("edSold").onchange=()=>{$("edWarr").value=fmtD(warrantyEnd($("edSold").value));if($("edSold").value&&$("edStatus").value==="In stock")$("edStatus").value="Sold";};
+$("edClose").onclick=()=>{$("regEdit").hidden=true;editId=null;};
+$("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);if(!m)return;
+  const serial=$("edSerial").value.trim();if(!serial)return toast("Give it a serial number");
+  if(L.some(x=>x.id!==m.id&&x.serial.toUpperCase()===serial.toUpperCase()))return toast("Another meter already has that serial");
+  const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid&&lid.length!==12)return toast("The Licence ID is 12 characters, 0 to 9 and A to F");
+  Object.assign(m,{serial,lid,model:$("edModel").value,board:$("edBoard").value,fw:$("edFw").value.trim().replace(/^v/,""),built:$("edBuilt").value,cal:$("edCal").value.trim(),
+    status:$("edStatus").value,customer:$("edCust").value.trim(),contact:$("edContact").value.trim(),sold:$("edSold").value,notes:$("edNotes").value,
+    plugins:[...$("edPlugins").querySelectorAll("input:checked")].map(c=>c.value),updated:Date.now()});
+  V.set("changedSince",Date.now());saveMeters();$("edTitle").textContent=m.serial;toast("Saved");};
+let delArm=0;$("edDelete").onclick=()=>{if(Date.now()-delArm>4000){delArm=Date.now();$("edDelete").textContent="Press again to delete";return;}
+  V.set("meters",V.get("meters",[]).filter(x=>x.id!==editId));V.set("changedSince",Date.now());$("regEdit").hidden=true;editId=null;renderReg();toast("Deleted");};
+$("edMakeCode").onclick=()=>{const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid.length!==12)return toast("Add its Licence ID first");$("lid").value=lid;show("licences");};
+$("btnAddNew").onclick=()=>{const m=newMeter();V.get("meters",[]).push(m);V.set("changedSince",Date.now());saveMeters();openEdit(m.id);$("edSerial").focus();};
+$("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter first");const L=V.get("meters",[]);
+  let m=L.find(x=>x.serial===meter.serial)||(meter.lid&&L.find(x=>x.lid===meter.lid));const isNew=!m;if(!m){m=newMeter();L.push(m);}
+  Object.assign(m,{serial:meter.serial,lid:meter.lid||m.lid,model:meter.model==="PS-1W"?"PS-1W":"PS-1",board:meter.board&&meter.board!=="?"?meter.board:m.board,fw:meter.fw,cal:meter.fcal==="not saved"?m.cal:(+meter.fcal).toFixed(2),updated:Date.now()});
+  V.set("changedSince",Date.now());saveMeters();tick("reg");openEdit(m.id);toast(isNew?"Added "+m.serial:"Updated "+m.serial);};
+function renderRegRow(){$("btnAddConn").disabled=!meter.serial;}
+/* backup / restore */
+function download(name,text,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+$("btnBackup").onclick=async()=>{if(!vault)return;V.set("lastBackup",Date.now());const box=await sealWith(vkey,vsalt,vault);
+  download("PocketSPL-register-"+localISO()+".pocketspl",JSON.stringify(box),"application/json");renderReg();toast("Backup saved to your Downloads");};
+$("btnRestore").onclick=()=>$("restoreFile").click();
+$("restoreFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;
+  try{const box=JSON.parse(await f.text());let data;
+    try{data=await openWith(vkey,box);}catch(x){const pw=$("rsPw").value;
+      if(pw){try{data=await openWith(await deriveKey(pw,ub64(box.salt)),box);}catch(y){}}}
+    if(!data){$("rsPw").hidden=false;$("rsPw").focus();toast("That backup has a different password. Type it in the box, then restore again");return;}
+    $("rsPw").value="";$("rsPw").hidden=true;
+    const L=V.get("meters",[]);let added=0,upd=0;(data.meters||[]).forEach(m=>{const i=L.findIndex(x=>x.serial===m.serial);if(i<0){L.push(m);added++;}else if((m.updated||0)>(L[i].updated||0)){L[i]=m;upd++;}});
+    const C=V.get("codes",[]);(data.codes||[]).forEach(c=>{if(!C.some(x=>x.code===c.code))C.push(c);});V.set("codes",C);if(data.key&&!V.get("key",null))V.set("key",data.key);
+    saveMeters();renderCodes();toast("Restored: "+added+" added, "+upd+" updated");}
+  catch(x){toast("That file isn't a Workshop backup");}};
+/* CSV */
+function csvRows(t){const rows=[];let row=[],f="",q=false;for(let i=0;i<t.length;i++){const c=t[i];
+  if(q){if(c==='"'){if(t[i+1]==='"'){f+='"';i++;}else q=false;}else f+=c;}
+  else if(c==='"')q=true;else if(c===","){row.push(f);f="";}else if(c==="\n"||c==="\r"){if(c==="\r"&&t[i+1]==="\n")i++;row.push(f);rows.push(row);row=[];f="";}else f+=c;}
+  if(f||row.length){row.push(f);rows.push(row);}return rows.filter(r=>r.some(x=>x.trim()));}
+function isoFrom(v){v=(v||"").trim();if(!v)return "";let m=/^(\d{4})-(\d{2})-(\d{2})/.exec(v);if(m)return m[0];
+  m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v);if(m)return m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0");
+  const d=new Date(v);return isNaN(d)?"":new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);}
+const COLS=["Serial","Licence ID","Model","Board","Firmware","Built","Factory cal (dB)","Status","Customer","Customer contact","Sold","Warranty ends","Plugins","Notes"];
+$("btnCsv").onclick=()=>{const L=V.get("meters",[]);const rows=[COLS,...L.map(m=>[m.serial,m.lid,m.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)",m.board,m.fw,m.built,m.cal,m.status,m.customer,m.contact,m.sold,warrantyEnd(m.sold),m.plugins.map(p=>PLG_NAMES[p]||p).join("; "),m.notes])];
+  download("PocketSPL-register.csv",rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n"),"text/csv");};
+$("btnImportCsv").onclick=()=>$("importFile").click();
+$("importFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;const rows=csvRows(await f.text());
+  const hi=rows.findIndex(r=>r.some(x=>/^serial$/i.test(x.trim())));if(hi<0)return toast("No Serial column found");
+  const H=rows[hi].map(x=>x.trim().toLowerCase());const col=n=>H.findIndex(h=>h.startsWith(n));
+  const L=V.get("meters",[]);let added=0,upd=0;
+  rows.slice(hi+1).forEach(r=>{const g=n=>{const i=col(n);return i<0?"":(r[i]||"").trim();};const serial=g("serial");if(!serial)return;
+    let m=L.find(x=>x.serial===serial);if(!m){m=newMeter({serial});L.push(m);added++;}else upd++;
+    const pl=g("plugins");const st=STATUSES.find(t=>t.toLowerCase()===g("status").toLowerCase());
+    Object.assign(m,{lid:g("licence")||m.lid,model:/w/i.test(g("model"))?"PS-1W":g("model")?"PS-1":m.model,board:/4/.test(g("board"))?"4MB":/8/.test(g("board"))?"8MB":m.board,fw:g("firmware")||m.fw,
+      built:isoFrom(g("built"))||m.built,cal:g("factory cal")||m.cal,status:st||m.status,customer:g("customer")&&col("customer contact")!==col("customer")?g("customer"):m.customer,
+      contact:g("customer contact")||m.contact,sold:isoFrom(g("sold"))||m.sold,notes:g("notes")||m.notes,
+      plugins:pl?Object.keys(PLG_NAMES).filter(id=>pl.toLowerCase().includes(PLG_NAMES[id].toLowerCase().split(" ")[0].toLowerCase())||pl.toLowerCase().includes(id)):m.plugins,updated:Date.now()});});
+  V.set("changedSince",Date.now());saveMeters();toast("Imported: "+added+" added, "+upd+" updated");};
+showLock();
 </script>
 </body>
 </html>
