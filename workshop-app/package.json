@@ -13,7 +13,8 @@
   },
   "devDependencies": {
     "electron": "33.2.1",
-    "electron-builder": "25.1.8"
+    "electron-builder": "25.1.8",
+    "esp-web-tools": "10.1.1"
   },
   "build": {
     "appId": "com.overdrivemusic.pocketspl.workshop",

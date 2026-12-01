@@ -29,6 +29,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           npm install --no-audit --no-fund
+          rm -rf app/ewt && cp -r node_modules/esp-web-tools/dist/web app/ewt      # firmware loader built in, no internet needed for it
           npm version "1.0.${{ github.run_number }}" --no-git-tag-version
           npx electron-builder --mac --universal --dir --publish never
           APP="$(ls -d dist/mac-universal/*.app)"

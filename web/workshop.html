@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <title>PocketSPL Workshop</title>
-<script type="module" src="https://unpkg.com/esp-web-tools@10.1.1/dist/web/install-button.js?module"></script>
 <style>
 /* PocketSPL Workshop. Layout: icon rail | page (toolbar + canvas) | device inspector. Nothing important scrolls away.
    One committed dark theme. Words kept to labels; explanations live in tooltips. */
@@ -288,8 +287,10 @@ esp-web-install-button button{font:inherit}
   <!-- FIRMWARE -->
   <section data-page="firmware" hidden>
     <div class="tb"><h1>Firmware</h1><span class="pill plain">Latest <b id="latestVer" style="margin-left:4px">…</b></span><div class="sp"></div>
+      <button class="b ghost" type="button" id="fwBrowser" hidden title="Load the firmware from the website in your browser instead">Open in browser</button>
       <button class="b" type="button" id="btnFlashDone" title="Mark the firmware step done">Done</button></div>
     <div class="canvas">
+      <div class="notice bad" id="fwMsg" hidden></div>
       <div class="notice">Disconnect the meter here first. New board: choose <b>Erase</b>. A meter that's already set up: don't erase.</div>
       <div class="cols">
         <div class="blk"><div class="bh">8MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5323</span></div><div class="bb"><esp-web-install-button manifest="manifest-8mb.json" data-m="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
@@ -533,6 +534,12 @@ $("btnSend").onclick=()=>{const c=$("cmd").value.trim();if(c){send(c);$("cmd").v
 $("cmd").addEventListener("keydown",e=>{if(e.key==="Enter")$("btnSend").click();});
 $("btnClear").onclick=()=>$("log").textContent="";
 
+/* ---------- firmware loader: built into the Mac app, from unpkg on the website ---------- */
+(function(){const base=window.workshopApp?"./ewt/":"https://unpkg.com/esp-web-tools@10.1.1/dist/web/";
+  import(base+"install-button.js").catch(e=>{fwMsg("Couldn't start the firmware loader ("+e.message+"). Use Open in browser.");});})();
+function fwMsg(t){const e=$("fwMsg");if(e){e.textContent=t;e.hidden=!t;}}
+addEventListener("unhandledrejection",e=>{if(!$("fwMsg"))return;const page=document.querySelector('[data-page="firmware"]');if(page&&!page.hidden)fwMsg("Firmware loader error: "+((e.reason&&e.reason.message)||e.reason||"unknown"));});
+if(window.workshopApp){$("fwBrowser").hidden=false;$("fwBrowser").onclick=()=>window.workshopApp.openExternal("https://overdrive-studios.github.io/pocketspl/workshop.html#firmware");}
 /* ---------- firmware version ---------- */
 if(window.workshopApp)document.querySelectorAll("esp-web-install-button[data-m]").forEach(b=>b.setAttribute("manifest","https://overdrive-studios.github.io/pocketspl/"+b.dataset.m));
 fetch((window.workshopApp?"https://overdrive-studios.github.io/pocketspl/":"")+"latest.json",{cache:"no-store"}).then(r=>r.json()).then(j=>$("latestVer").textContent="v"+j.version).catch(()=>$("latestVer").textContent="unknown (offline?)");

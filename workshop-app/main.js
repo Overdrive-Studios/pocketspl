@@ -226,8 +226,16 @@ app.whenReady().then(() => {
     const vid = (p) => { const v = String(p.vendorId || "").toLowerCase(); return /^[0-9]+$/.test(v) ? parseInt(v, 10) : parseInt(v.replace(/^0x/, ""), 16); };
     const meters = ports.filter((p) => [0x303a, 0x239a].includes(vid(p)) ||
                                        /esp|adafruit|feather|usbmodem|pocketspl/i.test((p.displayName || "") + (p.portName || "")));
-    const list = meters.length ? meters : ports;
-    if (!list.length) { callback(""); return; }
+    let list = meters.length ? meters : ports;
+    if (!list.length) {                       // the board may be restarting: wait up to 10 s for it to come back
+      const found = await new Promise((res) => {
+        const t = setTimeout(() => { ses.removeListener("serial-port-added", add); res(null); }, 10000);
+        function add(ev, port) { clearTimeout(t); ses.removeListener("serial-port-added", add); res(port); }
+        ses.on("serial-port-added", add);
+      });
+      if (!found) { callback(""); return; }
+      callback(found.portId); return;
+    }
     if (list.length === 1) { callback(list[0].portId); return; }
     const win = BrowserWindow.fromWebContents(wc);
     const r = await dialog.showMessageBox(win, { type: "question", message: "Which port is the meter on?",
