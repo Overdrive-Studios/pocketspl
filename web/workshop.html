@@ -597,7 +597,13 @@ async function openWith(key,box){return JSON.parse(dec.decode(await crypto.subtl
 /* In the Mac app (window.workshopApp) the vault is also kept in a private GitHub repo, still encrypted. */
 const APP=window.workshopApp||null;
 let remote=null, remoteSha=null, pushT=0, pullTimer=0, pushing=false;
-function setSync(t,c){const e=$("syncPill");if(!e)return;e.hidden=!APP;e.textContent=t;e.className="pill"+(c?" "+c:"");}
+function setSync(t,c,why){const e=$("syncPill");if(!e)return;e.hidden=!APP;e.textContent=t;e.className="pill"+(c?" "+c:"");
+  e.title=why?why+"\nClick to try again now.":"Register sync through your GitHub account";e.style.cursor=APP?"pointer":"";}
+function syncFail(r){if(r.error==="signedOut"){setSync("Signed out of GitHub","bad","Lock the app and sign in again.");return;}
+  setSync(r.net?"Offline, will sync":"Not synced",r.net?"warn":"bad",r.error||"Unknown error");}
+$("syncPill")&&($("syncPill").onclick=async()=>{if(!APP||!vault||pushing)return;const e=$("syncPill");
+  if(/try again/.test(e.title))toast(e.title.split("\n")[0]);setSync("Syncing…","warn");
+  await pullMerge(true);if(e.textContent==="Syncing…")pushNow();});
 function saveVault(noPush){clearTimeout(saveT);saveT=setTimeout(async()=>{if(!vault||!vkey)return;
   try{localStorage.setItem("pspl_vault",JSON.stringify(await sealWith(vkey,vsalt,vault)));}catch(e){toast("Couldn't save: "+e.message);}
   if(APP&&!noPush)schedulePush();},150);}
@@ -606,8 +612,7 @@ async function pushNow(retry){if(!APP||!vault||pushing)return;pushing=true;
   try{const r=await APP.vaultPush(localStorage.getItem("pspl_vault"),remoteSha);
     if(r.ok){remoteSha=r.sha;setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
     else if(r.conflict&&!retry){pushing=false;await pullMerge(true);return pushNow(true);}
-    else if(r.error==="signedOut"){setSync("Signed out of GitHub","bad");}
-    else{setSync("Offline, will sync","warn");clearTimeout(pushT);pushT=setTimeout(pushNow,60000);}}
+    else{syncFail(r);if(r.error!=="signedOut"){clearTimeout(pushT);pushT=setTimeout(pushNow,60000);}}}
   finally{pushing=false;}}
 function mergeVault(a,b){const out=Object.assign({},b,a);
   const del={};[...(a.deleted||[]),...(b.deleted||[])].forEach(d=>{if(!del[d.id]||del[d.id]<d.at)del[d.id]=d.at;});
@@ -617,7 +622,7 @@ function mergeVault(a,b){const out=Object.assign({},b,a);
   const C={};[...(a.codes||[]),...(b.codes||[])].forEach(c=>{C[c.code]=C[c.code]||c;});out.codes=Object.values(C).sort((x,y)=>(y.d||"").localeCompare(x.d||""));
   out.key=a.key||b.key;["lastBackup","changedSince"].forEach(k=>out[k]=Math.max(a[k]||0,b[k]||0));return out;}
 async function pullMerge(quiet){if(!APP||!vault)return;const r=await APP.vaultPull();
-  if(!r.ok){setSync(r.error==="signedOut"?"Signed out of GitHub":"Offline, will sync",r.error==="signedOut"?"bad":"warn");return;}
+  if(!r.ok){syncFail(r);return;}
   if(!r.exists){if(!remoteSha)schedulePush();return;}
   if(r.sha===remoteSha)return;
   try{const box=JSON.parse(r.content);if(box.salt!==b64(vsalt)){setSync("The register on GitHub has a different password","bad");return;}

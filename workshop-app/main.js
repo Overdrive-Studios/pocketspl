@@ -16,6 +16,25 @@ const VAULT_FILE = "vault.pocketspl";
 const APP_REPO = "Overdrive-Studios/pocketspl";   // where the app's own releases live
 const UA = "PocketSPL-Workshop";
 
+// All internet calls go through Chromium's network stack (net.fetch), the same one the website uses in a
+// browser: it follows the Mac's proxy/VPN settings, trusts the same certificates and falls back from IPv6.
+// (Node's own fetch doesn't, which is what made sync say "offline" on some networks.)
+async function gfetch(url, opts, tries = 2) {
+  for (let i = 0; ; i++) {
+    try { return await net.fetch(url, opts); }
+    catch (e) { if (i + 1 >= tries) throw netErr(e); await new Promise((r) => setTimeout(r, 1500)); }
+  }
+}
+function netErr(e) {
+  const c = (e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || "unknown";
+  const msg = /ERR_INTERNET_DISCONNECTED|ENOTFOUND|ERR_NAME_NOT_RESOLVED|EAI_AGAIN/.test(c) ? "No internet connection"
+    : /TIMED_OUT|ETIMEDOUT/.test(c) ? "GitHub didn't answer (timed out)"
+    : /CERT|SSL/.test(c) ? "A security certificate problem (check the Mac's date and any VPN or filter)"
+    : /PROXY|TUNNEL/.test(c) ? "The network's proxy blocked GitHub"
+    : "Network error: " + c;
+  const err = new Error(msg); err.net = true; return err;
+}
+
 protocol.registerSchemesAsPrivileged([
   { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
@@ -40,7 +59,7 @@ function setToken(t, login) {
 
 // ---------- GitHub ----------
 async function gh(method, url, body) {
-  const r = await fetch(url.startsWith("http") ? url : "https://api.github.com" + url, {
+  const r = await gfetch(url.startsWith("http") ? url : "https://api.github.com" + url, {
     method,
     headers: { "Authorization": "Bearer " + getToken(), "Accept": "application/vnd.github+json", "User-Agent": UA,
                "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) },
@@ -73,10 +92,10 @@ ipcMain.handle("gh:setClientId", (e, id) => {
   const c = readCfg(); c.clientId = id; writeCfg(c); return { ok: true };
 });
 ipcMain.handle("gh:start", async () => {
-  const r = await fetch("https://github.com/login/device/code", {
+  let r; try { r = await gfetch("https://github.com/login/device/code", {
     method: "POST", headers: { "Accept": "application/json", "Content-Type": "application/json", "User-Agent": UA },
     body: JSON.stringify({ client_id: clientId(), scope: "repo" }),
-  });
+  }); } catch (e) { return { ok: false, error: e.message }; }
   const j = await r.json().catch(() => ({}));
   if (!j.device_code) return { ok: false, error: j.error_description || j.error || ("GitHub said " + r.status) + ". Check the Client ID and that Device Flow is turned on." };
   flow = { device: j.device_code, interval: (j.interval || 5) * 1000, until: Date.now() + (j.expires_in || 900) * 1000, cancelled: false };
@@ -88,7 +107,7 @@ ipcMain.handle("gh:wait", async () => {
   while (!f.cancelled && Date.now() < f.until) {
     await new Promise((res) => setTimeout(res, f.interval));
     if (f.cancelled) break;
-    const r = await fetch("https://github.com/login/oauth/access_token", {
+    const r = await gfetch("https://github.com/login/oauth/access_token", {
       method: "POST", headers: { "Accept": "application/json", "Content-Type": "application/json", "User-Agent": UA },
       body: JSON.stringify({ client_id: clientId(), device_code: f.device, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }),
     }).catch(() => null);
@@ -111,16 +130,24 @@ ipcMain.handle("gh:wait", async () => {
 ipcMain.handle("gh:cancel", () => { if (flow) flow.cancelled = true; });
 ipcMain.handle("gh:signOut", () => { setToken(""); return { ok: true }; });
 
+function ghErr(r) {
+  if (r.status === 401) return "signedOut";
+  const m = (r.json && r.json.message) || ("status " + r.status);
+  if (r.status === 403 && /rate limit/i.test(m)) return "GitHub's rate limit, it'll retry shortly";
+  if (r.status === 403 || r.status === 404) return "GitHub refused access to " + (readCfg().login || "") + "/" + DATA_REPO + " (" + m + "). Sign out and sign in again.";
+  if (r.status >= 500) return "GitHub is having problems (" + r.status + "), it'll retry";
+  return "GitHub: " + m;
+}
 ipcMain.handle("vault:pull", async () => {
   try {
     const login = await ensureRepo();
     const r = await gh("GET", `/repos/${login}/${DATA_REPO}/contents/${VAULT_FILE}`);
     if (r.status === 404) return { ok: true, exists: false };
-    if (r.status !== 200) return { ok: false, error: r.status === 401 ? "signedOut" : "GitHub: " + (r.json && r.json.message || r.status) };
+    if (r.status !== 200) return { ok: false, error: ghErr(r) };
     let content = r.json.content ? Buffer.from(r.json.content, "base64").toString("utf8") : "";
-    if (!content && r.json.download_url) content = await (await fetch(r.json.download_url, { headers: { Authorization: "Bearer " + getToken(), "User-Agent": UA } })).text();
+    if (!content && r.json.download_url) content = await (await gfetch(r.json.download_url, { headers: { Authorization: "Bearer " + getToken(), "User-Agent": UA } })).text();
     return { ok: true, exists: true, content, sha: r.json.sha };
-  } catch (e) { return { ok: false, error: e.message || "offline" }; }
+  } catch (e) { return { ok: false, error: e.message || "offline", net: !!e.net }; }
 });
 ipcMain.handle("vault:push", async (e, content, sha) => {
   try {
@@ -130,15 +157,15 @@ ipcMain.handle("vault:push", async (e, content, sha) => {
     const r = await gh("PUT", `/repos/${login}/${DATA_REPO}/contents/${VAULT_FILE}`, body);
     if (r.status === 200 || r.status === 201) return { ok: true, sha: r.json.content.sha };
     if (r.status === 409 || r.status === 422) return { ok: false, conflict: true };
-    return { ok: false, error: r.status === 401 ? "signedOut" : "GitHub: " + (r.json && r.json.message || r.status) };
-  } catch (e) { return { ok: false, error: e.message || "offline" }; }
+    return { ok: false, error: ghErr(r) };
+  } catch (e) { return { ok: false, error: e.message || "offline", net: !!e.net }; }
 });
 // ---------- updates: download the new app, swap it in, restart ----------
 // (Apple's own updater needs a paid developer certificate, so the app does it itself.)
 let latestRel = null;
 async function checkUpdate() {
   try {
-    const r = await fetch(`https://api.github.com/repos/${APP_REPO}/releases/tags/workshop-latest`, { headers: { "User-Agent": UA, "Accept": "application/vnd.github+json" } });
+    const r = await gfetch(`https://api.github.com/repos/${APP_REPO}/releases/tags/workshop-latest`, { headers: { "User-Agent": UA, "Accept": "application/vnd.github+json" } });
     const j = await r.json();
     const v = (/v?(\d+\.\d+\.\d+)/.exec(j.name || "") || [])[1] || "";
     const zip = (j.assets || []).find((a) => /-mac\.zip$/.test(a.name));
@@ -166,7 +193,7 @@ ipcMain.handle("app:installUpdate", async (e) => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "pspl-upd-"));
     const zipPath = path.join(work, "update.zip");
     send("Downloading…");
-    const r = await fetch(latestRel.zip, { headers: { "User-Agent": UA } });
+    const r = await gfetch(latestRel.zip, { headers: { "User-Agent": UA } });
     if (!r.ok || !r.body) return { ok: false, error: "Download failed (" + r.status + ")." };
     const total = +r.headers.get("content-length") || 0; let got = 0;
     const out = fs.createWriteStream(zipPath);
