@@ -339,8 +339,13 @@ esp-web-install-button button{font:inherit}
       <button class="b ic" type="button" id="btnCsv" title="Export as CSV for Excel (not encrypted)"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M8 11V7M6 8.5l2-1.5 2 1.5"/></svg></button>
     </div>
     <div class="canvas">
-      <div class="notice" id="webOnly" hidden>This register is only saved in this browser and doesn't sync. The Mac app's register syncs through GitHub.
-        To move these meters into the app: <button class="b" type="button" id="btnBackupForApp">Download backup</button> here, then in the app open Register and press Restore (the up arrow) and pick that file. It adds them to what's already there.</div>
+      <div class="notice" id="webSync" hidden style="flex-direction:column;align-items:stretch;gap:8px">
+        <div><b style="color:var(--ink)">Sync with the Mac app.</b> Connect this page to the same register on GitHub, so a change here shows in the app and a change in the app shows here. You do this once per browser.</div>
+        <div>1. <button class="b" type="button" id="btnMakeTok">Make a token on GitHub</button> On that page set <b>Repository access</b> to <b>Only select repositories</b> and pick <b>pocketspl-workshop-data</b>. Contents is already set to Read and write. Press Generate token and copy it.</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">2. <input type="password" id="tokIn" placeholder="Paste the token (github_pat_…)" aria-label="GitHub token" autocomplete="off" style="width:260px">
+          <input type="password" id="tokPw" placeholder="The app's password" aria-label="The Workshop app's password" autocomplete="off" style="width:170px">
+          <button class="b pri" type="button" id="btnTokGo">Connect</button></div>
+        <span class="hint" id="tokMsg"></span></div>
       <div class="row" style="justify-content:space-between"><span class="hint" id="bkState"></span>
         <span class="hint" id="ghLine" hidden>Synced as <b id="ghLogin" style="color:var(--ink2)"></b> <button class="b ghost" type="button" id="ghSignOut">Sign out</button></span>
         <input type="password" id="rsPw" placeholder="Backup's password" aria-label="The backup's password" hidden autocomplete="off" style="width:180px"></div>
@@ -632,21 +637,60 @@ async function sealWith(key,salt,obj){const iv=crypto.getRandomValues(new Uint8A
 async function openWith(key,box){return JSON.parse(dec.decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:ub64(box.iv)},key,ub64(box.data))));}
 /* In the Mac app (window.workshopApp) the vault is also kept in a private GitHub repo, still encrypted. */
 const APP=window.workshopApp||null;
+let SYNC=APP;                                  // what moves the encrypted register to and from GitHub
+const GH_REPO="pocketspl-workshop-data",GH_FILE="vault.pocketspl";
+/* The website talks to the same private repo as the app, with a GitHub token that's kept in this browser
+   encrypted with the Workshop password. The register itself is encrypted before it leaves, like in the app. */
+function webTok(){try{return JSON.parse(localStorage.getItem("pspl_gh")||"null");}catch(e){return null;}}
+function strB64(str){const b=new TextEncoder().encode(str);let o="";for(let i=0;i<b.length;i+=32768)o+=String.fromCharCode(...b.subarray(i,i+32768));return btoa(o);}
+function b64Str(b){const bin=atob(String(b).replace(/\s/g,""));const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return dec.decode(u);}
+function makeWebSync(token,login){
+  const H=x=>Object.assign({Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},x||{});
+  async function gh(method,path,body){let r;try{r=await fetch("https://api.github.com"+path,{method,cache:"no-store",headers:H(body?{"Content-Type":"application/json"}:null),body:body?JSON.stringify(body):undefined});}
+    catch(e){return {net:true};}let j=null;try{j=await r.json();}catch(e){}return {status:r.status,json:j};}
+  const fail=r=>r.net?{ok:false,net:true,error:"No internet, or GitHub can't be reached"}:r.status===401?{ok:false,error:"signedOut"}
+    :{ok:false,error:(r.status===403||r.status===404)?"This page's token can't see "+login+"/"+GH_REPO:"GitHub: "+((r.json&&r.json.message)||r.status)};
+  const path=`/repos/${login}/${GH_REPO}/contents/${GH_FILE}`;
+  return {web:true,login,
+    ghStatus:async()=>({signedIn:true,login}),
+    async vaultPull(){const r=await gh("GET",path);
+      if(r.status===404){const rr=await gh("GET",`/repos/${login}/${GH_REPO}`);return rr.status===200?{ok:true,exists:false}:fail(rr);}
+      if(r.status!==200)return fail(r);
+      let content=r.json.content?b64Str(r.json.content):"";
+      if(!content){try{content=await (await fetch("https://api.github.com"+path,{cache:"no-store",headers:H({Accept:"application/vnd.github.raw"})})).text();}catch(e){return fail({net:true});}}
+      return {ok:true,exists:true,content,sha:r.json.sha};},
+    async vaultPush(content,sha){const body={message:"Workshop sync (website) "+new Date().toISOString(),content:strB64(String(content))};if(sha)body.sha=sha;
+      const r=await gh("PUT",path,body);
+      if(r.status===200||r.status===201)return {ok:true,sha:r.json.content.sha};
+      if(r.status===409||r.status===422)return {ok:false,conflict:true};return fail(r);}};}
+async function webTokenCheck(token){
+  const h={Authorization:"Bearer "+token,Accept:"application/vnd.github+json"};let u;
+  try{u=await fetch("https://api.github.com/user",{headers:h,cache:"no-store"});}catch(e){return {ok:false,error:"Can't reach GitHub. Check the internet."};}
+  if(u.status===401)return {ok:false,error:"GitHub doesn't accept that token. Copy it again (it starts with github_pat_)."};
+  const login=(await u.json()).login;let r;
+  try{r=await fetch(`https://api.github.com/repos/${login}/${GH_REPO}`,{headers:h,cache:"no-store"});}catch(e){return {ok:false,error:"Can't reach GitHub."};}
+  if(r.status!==200)return {ok:false,error:"That token can't see "+login+"/"+GH_REPO+". Make a new one and pick that repo under Only select repositories."};
+  if(!(await r.json()).private)return {ok:false,error:"The repo "+GH_REPO+" is public. Make it private on GitHub first."};
+  return {ok:true,login};}
+function updWebSyncUi(){if(APP)return;$("webSync").hidden=!!SYNC||!vault;$("ghLine").hidden=!SYNC;if(SYNC){$("ghLogin").textContent=SYNC.login;$("ghSignOut").textContent="Stop syncing";}}
 let remote=null, remoteSha=null, pushT=0, pullTimer=0, pushing=false;
-function setSync(t,c,why){const e=$("syncPill");if(!e)return;e.hidden=!APP;e.textContent=t;e.className="pill"+(c?" "+c:"");
-  e.title=why?why+"\nClick to try again now.":"Register sync through your GitHub account";e.style.cursor=APP?"pointer":"";}
-function syncFail(r){if(r.error==="signedOut"){setSync("Signed out of GitHub","bad","Click to sign in again.");return;}
+function setSync(t,c,why){const e=$("syncPill");if(!e)return;e.hidden=!SYNC;e.textContent=t;e.className="pill"+(c?" "+c:"");
+  e.title=why?why+"\nClick to try again now.":"Register sync through your GitHub account";e.style.cursor=SYNC?"pointer":"";}
+function syncFail(r){if(r.error==="signedOut"&&SYNC&&SYNC.web){      // the website's token was revoked or expired
+    localStorage.removeItem("pspl_gh");SYNC=null;clearInterval(pullTimer);setSync("","");updWebSyncUi();
+    $("tokMsg").textContent="GitHub stopped accepting this page's token. Make a new one and connect again.";toast("Sync stopped: GitHub needs a new token");return;}
+  if(r.error==="signedOut"){setSync("Signed out of GitHub","bad","Click to sign in again.");return;}
   setSync(r.net?"Offline, will sync":"Not synced",r.net?"warn":"bad",r.error||"Unknown error");}
-$("syncPill")&&($("syncPill").onclick=async()=>{if(!APP||!vault||pushing)return;const e=$("syncPill");
+$("syncPill")&&($("syncPill").onclick=async()=>{if(!SYNC||!vault||pushing)return;const e=$("syncPill");
   if(e.textContent==="Signed out of GitHub"){lock();return;}
   if(/try again/.test(e.title))toast(e.title.split("\n")[0]);setSync("Syncing…","warn");
   await pullMerge(true);if(e.textContent==="Syncing…")pushNow();});
 function saveVault(noPush){clearTimeout(saveT);saveT=setTimeout(async()=>{if(!vault||!vkey)return;
   try{localStorage.setItem("pspl_vault",JSON.stringify(await sealWith(vkey,vsalt,vault)));}catch(e){toast("Couldn't save: "+e.message);}
-  if(APP&&!noPush)schedulePush();},150);}
+  if(SYNC&&!noPush)schedulePush();},150);}
 function schedulePush(){clearTimeout(pushT);setSync("Saving…","warn");pushT=setTimeout(pushNow,1200);}
-async function pushNow(retry){if(!APP||!vault||pushing)return;pushing=true;
-  try{const r=await APP.vaultPush(localStorage.getItem("pspl_vault"),remoteSha);
+async function pushNow(retry){if(!SYNC||!vault||pushing)return;pushing=true;
+  try{const r=await SYNC.vaultPush(localStorage.getItem("pspl_vault"),remoteSha);
     if(r.ok){remoteSha=r.sha;setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
     else if(r.conflict&&!retry){pushing=false;await pullMerge(true);return pushNow(true);}
     else{syncFail(r);if(r.error!=="signedOut"){clearTimeout(pushT);pushT=setTimeout(pushNow,60000);}}}
@@ -658,7 +702,7 @@ function mergeVault(a,b){const out=Object.assign({},b,a);
   out.deleted=Object.entries(del).map(([id,at])=>({id,at})).filter(d=>Date.now()-d.at<365*864e5);
   const C={};[...(a.codes||[]),...(b.codes||[])].forEach(c=>{C[c.code]=C[c.code]||c;});out.codes=Object.values(C).sort((x,y)=>(y.d||"").localeCompare(x.d||""));
   out.key=a.key||b.key;["lastBackup","changedSince"].forEach(k=>out[k]=Math.max(a[k]||0,b[k]||0));return out;}
-async function pullMerge(quiet){if(!APP||!vault)return;const r=await APP.vaultPull();
+async function pullMerge(quiet){if(!SYNC||!vault)return;const r=await SYNC.vaultPull();
   if(!r.ok){syncFail(r);return;}
   if(!r.exists){if(!remoteSha)schedulePush();return;}
   if(r.sha===remoteSha)return;
@@ -667,7 +711,7 @@ async function pullMerge(quiet){if(!APP||!vault)return;const r=await APP.vaultPu
     saveVault(true);if(JSON.stringify(vault)!==before){renderReg();renderCodes();if(editId&&!$("regEdit").hidden)openEdit(editId);}
     if(!quiet)setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
   catch(e){setSync("Couldn't read the register on GitHub","bad");}}
-function lock(){vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
+function lock(){if(!APP)SYNC=null;vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
   keyState("No key loaded","");$("code").value="";$("regBody").innerHTML="";$("regEdit").hidden=true;setSync("Locked","");showLock();}
 function lockStep(which){["lkCid","lkGh","lockPwBox"].forEach(id=>$(id).hidden=id!==which);}
 async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";["lkPw","lkPw2"].forEach(id=>$(id).type="password");$("pwEye").setAttribute("aria-pressed","false");$("lkErr").textContent="";
@@ -678,7 +722,7 @@ async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2"
     remote=await APP.vaultPull();$("lkGo").disabled=false;$("ghWho").textContent="Signed in to GitHub as "+st.login+".";
     if(!remote.ok&&remote.error==="signedOut"){await APP.ghSignOut();return showLock();}
     if(!remote.ok){$("lkErr").textContent="Can't reach GitHub ("+remote.error+"). You can still unlock what's on this computer.";remote=null;}}
-  else{lockStep("lockPwBox");$("lkGo").hidden=false;}
+  else{lockStep("lockPwBox");$("lkGo").hidden=false;remote=null;const t=webTok();$("ghWho").textContent=t?"Syncs with GitHub as "+t.login+".":"";}
   const has=!!localStorage.getItem("pspl_vault")||!!(remote&&remote.exists);
   $("lkPw2").hidden=has;$("lkReset").hidden=!has||!!(remote&&remote.exists);$("lkGo").textContent=has?"Unlock":"Set password";
   $("lkSub").textContent=has?"Enter your password.":"Create a password. Use the same one on every Mac. It can't be recovered.";
@@ -686,6 +730,12 @@ async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2"
 $("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)return;const pw=$("lkPw").value,err=$("lkErr");err.textContent="";
   const raw=localStorage.getItem("pspl_vault");$("lkGo").disabled=true;
   try{
+    const t=!APP&&webTok();
+    if(t){                                           // website synced with GitHub: open the token, then fetch the shared register
+      let tk;try{tk=await openWith(await deriveKey(pw,ub64(t.box.salt)),t.box);}catch(x){err.textContent="That password isn't right.";return;}
+      SYNC=makeWebSync(tk.token,t.login);$("lkSub").textContent="Checking GitHub…";
+      remote=await SYNC.vaultPull();
+      if(!remote.ok){if(remote.error!=="signedOut")toast("Can't reach GitHub ("+remote.error+"). Opened this browser's copy; it syncs when it can.");remote=null;}}
     if(remote&&remote.exists){                        // the register on GitHub is the main copy
       let box;try{box=JSON.parse(remote.content);}catch(x){err.textContent="The register on GitHub is damaged. Restore a backup.";return;}
       const k=await deriveKey(pw,ub64(box.salt));let data;try{data=await openWith(k,box);}catch(x){err.textContent="That password isn't right.";return;}
@@ -699,7 +749,7 @@ $("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)ret
       store.get("meters",[]).forEach(o=>vault.meters.push(newMeter({serial:o.serial,lid:o.lid,model:o.model,board:o.board,fw:o.fw,cal:o.cal,built:o.d})));
       ["codes","key","meters","regUrl"].forEach(k=>store.del(k));
       saveVault();afterUnlock();return;}
-    try{const box=JSON.parse(raw);vsalt=ub64(box.salt);const k=await deriveKey(pw,vsalt);vault=await openWith(k,box);vkey=k;saveVault(!(APP&&remote));afterUnlock();}
+    try{const box=JSON.parse(raw);vsalt=ub64(box.salt);const k=await deriveKey(pw,vsalt);vault=await openWith(k,box);vkey=k;saveVault(!(SYNC&&remote));afterUnlock();}
     catch(x){err.textContent="That password isn't right.";}
   }finally{$("lkGo").disabled=false;}};
 $("pwEye").onclick=()=>{const show=$("lkPw").type==="password";["lkPw","lkPw2"].forEach(id=>$(id).type=show?"text":"password");
@@ -708,9 +758,10 @@ let resetArm=0;$("lkReset").onclick=()=>{if(Date.now()-resetArm>4000){resetArm=D
   localStorage.removeItem("pspl_vault");showLock();};
 function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}
   renderCodes();renderReg();bump();
-  if(APP){setSync(remoteSha?"Synced":"Saving…",remoteSha?"ok":"warn");clearInterval(pullTimer);pullTimer=setInterval(()=>pullMerge(),60000);
-    APP.ghStatus().then(st=>{$("ghLine").hidden=false;$("ghLogin").textContent=st.login;});
-    checkForUpdate();}}
+  if(SYNC){setSync(remoteSha?"Synced":"Saving…",remoteSha?"ok":"warn");clearInterval(pullTimer);pullTimer=setInterval(()=>pullMerge(),60000);
+    SYNC.ghStatus().then(st=>{$("ghLine").hidden=false;$("ghLogin").textContent=st.login;});if(!remoteSha)pullMerge();}
+  updWebSyncUi();
+  if(APP)checkForUpdate();}
 /* app updates: checked when the app opens and every 6 hours */
 let updInfo=null;
 async function checkForUpdate(){if(!APP||!APP.checkUpdate)return;const u=await APP.checkUpdate();updInfo=u;if(!u||!u.newer)return;
@@ -734,7 +785,9 @@ if(APP){setTimeout(checkForUpdate,1500);setInterval(checkForUpdate,6*3600*1000);
   $("btnUpd").hidden=false;$("btnUpd").onclick=manualUpdateCheck;
   APP.version().then(v=>{$("btnUpd").title="PocketSPL Workshop v"+v+". Check for a new version";$("verTag").textContent="v"+v;$("footVer").textContent="Workshop v"+v;});
   if(APP.onMenuCheckUpdate)APP.onMenuCheckUpdate(manualUpdateCheck);}
-if(APP){addEventListener("focus",()=>{if(vault)pullMerge(true);});
+addEventListener("focus",()=>{if(vault&&SYNC)pullMerge(true);});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&vault&&SYNC)pullMerge(true);});
+if(APP){
   $("ghCidSave").onclick=async()=>{const r=await APP.ghSetClientId($("ghCid").value);if(!r.ok){$("lkErr").textContent=r.error;return;}showLock();};
   $("ghSignIn").onclick=async()=>{$("lkErr").textContent="";const r=await APP.ghStartSignIn();if(!r.ok){$("lkErr").textContent=r.error;return;}
     $("ghSignIn").hidden=true;$("ghCode").hidden=false;$("ghCodeTxt").textContent=r.code;
@@ -805,7 +858,27 @@ $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter firs
   V.set("changedSince",Date.now());saveMeters();tick("reg");openEdit(m.id);toast(isNew?"Added "+m.serial:"Updated "+m.serial);};
 function renderRegRow(){$("btnAddConn").disabled=!meter.serial;}
 /* backup / restore */
-if(!window.workshopApp){$("webOnly").hidden=false;$("btnBackupForApp").onclick=()=>$("btnBackup").click();}
+if(!APP){
+  $("btnMakeTok").onclick=()=>window.open("https://github.com/settings/personal-access-tokens/new?name=PocketSPL+Workshop+website&description=Syncs+the+encrypted+Workshop+register+(pocketspl-workshop-data+only)&expires_in=none&contents=write","_blank","noopener");
+  $("btnTokGo").onclick=async()=>{const m=$("tokMsg"),tok=$("tokIn").value.trim(),pw=$("tokPw").value;if(!vault)return;
+    if(!tok||!pw){m.textContent="Paste the token and type the password you use in the Mac app.";return;}
+    $("btnTokGo").disabled=true;m.textContent="Checking with GitHub…";
+    try{
+      const c=await webTokenCheck(tok);if(!c.ok){m.textContent=c.error;return;}
+      const S=makeWebSync(tok,c.login);const r=await S.vaultPull();
+      if(!r.ok){m.textContent=r.error==="signedOut"?"GitHub doesn't accept that token.":r.error;return;}
+      if(r.exists){let box;try{box=JSON.parse(r.content);}catch(e){m.textContent="The register on GitHub is damaged. Restore a backup in the app first.";return;}
+        const k=await deriveKey(pw,ub64(box.salt));let data;
+        try{data=await openWith(k,box);}catch(e){m.textContent="That isn't the app's password. Use the one you unlock the Mac app with.";return;}
+        vault=mergeVault(vault,data);vsalt=ub64(box.salt);vkey=k;remoteSha=r.sha;}   // from now on this page uses the app's password
+      else{try{await openWith(await deriveKey(pw,vsalt),JSON.parse(localStorage.getItem("pspl_vault")));}catch(e){m.textContent="That isn't this page's password.";return;}remoteSha=null;}
+      const salt=crypto.getRandomValues(new Uint8Array(16));
+      localStorage.setItem("pspl_gh",JSON.stringify({login:c.login,box:await sealWith(await deriveKey(pw,salt),salt,{token:tok})}));
+      SYNC=S;$("tokIn").value="";$("tokPw").value="";m.textContent="";
+      renderReg();renderCodes();saveVault();clearInterval(pullTimer);pullTimer=setInterval(()=>pullMerge(),60000);updWebSyncUi();
+      toast("Connected. This page and the app now share one register");
+    }finally{$("btnTokGo").disabled=false;}};
+  $("ghSignOut").onclick=()=>{localStorage.removeItem("pspl_gh");SYNC=null;clearInterval(pullTimer);setSync("","");updWebSyncUi();toast("This page stopped syncing. Its copy stays here");};}
 function download(name,text,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
 $("btnBackup").onclick=async()=>{if(!vault)return;V.set("lastBackup",Date.now());const box=await sealWith(vkey,vsalt,vault);
   download("PocketSPL-register-"+localISO()+".pocketspl",JSON.stringify(box),"application/json");renderReg();toast("Backup saved to your Downloads");};
