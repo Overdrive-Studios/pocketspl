@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.74"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.75"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -184,7 +184,7 @@ char schName[SCH_MAX][SCH_NAME];
 bool limOverride = false; bool baseLimOn = false; int baseLimDb = 100;
 // Venues: saved limit settings per venue (name, limit, window, weighting). Picking one turns the limit alarm on with them.
 const int VEN_MAX = 8, VEN_NAME = 21;          // up to 8 venues, names up to 20 characters
-struct Venue { char name[VEN_NAME]; uint8_t db, win, w; };
+struct Venue { char name[VEN_NAME]; uint8_t db, win, w, gap; };
 Venue venues[VEN_MAX]; int venCount = 0; int venAct = -1;
 int curEvent = -1; char pendingMark[SCH_NAME] = ""; volatile bool pendingMarkSet = false;
 bool schEnabled = false;
@@ -3281,7 +3281,7 @@ bool limOn = false;          // limit alarm
 int  limDb = 100;            // limit, dB (WHO safe listening venues: 100 dB LAeq over 15 min)
 int  limWin = 2;             // 0 = 1 min, 1 = 5 min, 2 = 15 min
 int  limW = W_A;             // weighting the limit is measured in (A or C)
-const int LIM_WARN_DB = 3;   // amber this many dB below the limit
+int limGap = 3;              // amber this many dB below the limit (red is the limit itself); set per venue
 // screen saver (phone: Settings > General > Screen saver)
 bool ssOn = true;            // screen saver on
 int  ssSecs = 60;            // kicks in after this many seconds without a press
@@ -3417,7 +3417,7 @@ bool rollDb(int k, int w, float& out) {
 }
 bool rollFull(int k) { return snap.rollCount >= (uint32_t)ROLL_W[k]; }
 // ---- limit alarm ----
-int limState = 0;          // 0 fine, 1 within LIM_WARN_DB of the limit, 2 over
+int limState = 0;          // 0 fine, 1 within limGap of the limit, 2 over
 float limVal = 0;
 bool limReady = false;
 const char* LIM_WIN_NAME[3] = {"1 min", "5 min", "15 min"};
@@ -3437,7 +3437,7 @@ void evalLimit(uint32_t now) {             // call after takeSnapshot()
   limReady = !standby && limOn && snap.rollCount >= 10 && rollDb(limWin, limW, v);
   if (!limReady) { limState = 0; return; }
   limVal = v;
-  int st = v >= limDb ? 2 : v >= limDb - LIM_WARN_DB ? 1 : 0;
+  int st = v >= limDb ? 2 : v >= limDb - limGap ? 1 : 0;
   if (st > limState) {
     char sm[24];
     snprintf(sm, sizeof(sm), "%.1f dB, limit %d", v, limDb);
@@ -3643,7 +3643,7 @@ void readBattery() {
 // ---------------- Prefs ----------------
 void venuesSave() {                           // stored as name<TAB>db<TAB>win<TAB>w, one venue per line
   String v;
-  for (int i = 0; i < venCount; i++) { v += venues[i].name; v += '\t'; v += venues[i].db; v += '\t'; v += venues[i].win; v += '\t'; v += venues[i].w; v += '\n'; }
+  for (int i = 0; i < venCount; i++) { v += venues[i].name; v += '\t'; v += venues[i].db; v += '\t'; v += venues[i].win; v += '\t'; v += venues[i].w; v += '\t'; v += venues[i].gap; v += '\n'; }
   prefs.putString("venues", v); prefs.putChar("venAct", (int8_t)venAct);
 }
 void venuesLoad() {
@@ -3656,7 +3656,9 @@ void venuesLoad() {
     Venue& x = venues[venCount];
     strlcpy(x.name, line.substring(0, t1).c_str(), VEN_NAME);
     x.db = constrain(line.substring(t1 + 1, t2).toInt(), 60, 125); x.win = constrain(line.substring(t2 + 1, t3).toInt(), 0, 2);
-    x.w = line.substring(t3 + 1).toInt() == W_C ? W_C : W_A; venCount++;
+    int t4 = line.indexOf('\t', t3 + 1);         // amber gap was added later: older entries get 3 dB
+    x.w = line.substring(t3 + 1, t4 < 0 ? line.length() : t4).toInt() == W_C ? W_C : W_A;
+    x.gap = t4 < 0 ? 3 : constrain(line.substring(t4 + 1).toInt(), 1, 20); venCount++;
   }
   venAct = prefs.getChar("venAct", -1); if (venAct >= venCount) venAct = -1;
 }
@@ -3667,7 +3669,7 @@ String venueName(const String& raw) {          // tidy a name typed on the phone
 }
 void venueUse(int i) {                         // the alarm takes this venue's settings (and keeps them after an event ends)
   if (i < 0 || i >= venCount) return;
-  limOn = true; limDb = venues[i].db; limWin = venues[i].win; limW = venues[i].w; limState = 0;
+  limOn = true; limDb = venues[i].db; limWin = venues[i].win; limW = venues[i].w; limGap = venues[i].gap; limState = 0;
   if (limOverride) { baseLimOn = true; baseLimDb = venues[i].db; }
   venAct = i; venuesSave(); savePrefs();
   String mk = String("Venue: ") + venues[i].name; strlcpy(pendingMark, mk.c_str(), SCH_NAME); pendingMarkSet = true;
@@ -3677,7 +3679,7 @@ void savePrefs() {
   prefs.putUChar("w", wMode); prefs.putUChar("r", rMode); prefs.putFloat("cal", calOffset);
   prefs.putUChar("amb", amberFrom); prefs.putUChar("red", redFrom);
   prefs.putUChar("bri", brightness); prefs.putBool("wifi", wifiOn); prefs.putUChar("wofm", wifiAutoMin);
-  prefs.putBool("limOn", limOverride ? baseLimOn : limOn); prefs.putUChar("limDb", limOverride ? baseLimDb : limDb); prefs.putUChar("limWin", limWin); prefs.putUChar("limW", limW);
+  prefs.putBool("limOn", limOverride ? baseLimOn : limOn); prefs.putUChar("limDb", limOverride ? baseLimDb : limDb); prefs.putUChar("limWin", limWin); prefs.putUChar("limW", limW); prefs.putUChar("limGap", limGap);
   prefs.putBool("ssOn", ssOn); prefs.putUShort("ssSecs", ssSecs); prefs.putUChar("ssMode", ssMode); prefs.putUChar("ssWk", ssWake);
   prefs.putUChar("theme", theme);
 }
@@ -4503,12 +4505,13 @@ const char PAGE[] PROGMEM =
 "    <div class=\"schbtns\"><button class=\"btn\" id=\"venSaveB\" type=\"button\">Save as a venue</button><button class=\"btn\" id=\"venDelB\" type=\"button\" hidden>Delete this venue</button></div>\n"
 "    <div style=\"height:10px\"></div>\n"
 "    <label class=\"check\"><input type=\"checkbox\" id=\"limOn\"> Alarm on</label>\n"
-"    <div class=\"row\"><label>Limit</label><div class=\"step\"><button data-l=\"-1\" type=\"button\">−</button><output id=\"limDb\">--</output><button data-l=\"1\" type=\"button\">+</button></div></div>\n"
+"    <div class=\"row\"><label>Red at (limit)</label><div class=\"step\"><button data-l=\"-1\" type=\"button\">−</button><output id=\"limDb\">--</output><button data-l=\"1\" type=\"button\">+</button></div></div>\n"
+"    <div class=\"row\"><label>Amber from</label><div class=\"step\"><button data-g=\"-1\" type=\"button\">−</button><output id=\"limAmb\">--</output><button data-g=\"1\" type=\"button\">+</button></div></div>\n"
 "    <div class=\"seg\" id=\"segLimWin\"><button data-v=\"0\">1 min</button><button data-v=\"1\">5 min</button><button data-v=\"2\">15 min</button></div>\n"
 "    <div style=\"height:8px\"></div>\n"
 "    <div class=\"seg\" id=\"segLimW\"><button data-v=\"0\">LAeq</button><button data-v=\"1\">LCeq</button></div>\n"
 "    <div class=\"row\"><button class=\"btn wide\" id=\"whoStd\" type=\"button\">Use venue standard: 100 dB(A) over 15 min</button></div>\n"
-"    <p class=\"note\">The WHO standard for venues is 100 dB LAeq over 15 minutes. The meter turns amber within 3 dB of the limit and red over it. Set a limit, then Save as a venue to keep it under that venue's name (up to 8). Tap a venue to use it: the alarm turns on with its limit and its name shows on the meter.</p>\n"
+"    <p class=\"note\">The WHO standard for venues is 100 dB LAeq over 15 minutes. The meter turns amber from the Amber level and red at the limit. Set them, then Save as a venue to keep it under that venue's name (up to 8). Tap a venue to use it: the alarm turns on with its limit and its name shows on the meter.</p>\n"
 "    </div>\n"
 "  </div>\n"
 "\n"
@@ -5025,7 +5028,7 @@ const char PAGE[] PROGMEM =
 "  if(!held && st.dose!==undefined){ const d=$(\"dose\"); d.textContent=st.dose.toFixed(st.dose<10?1:0)+\"%\"; d.style.color=st.dose>=100?\"var(--red)\":st.dose>=50?\"var(--amber)\":\"var(--ink)\"; }\n"
 "  if(st.log){ const sec=st.log.secs, h=Math.floor(sec/3600), m=Math.floor(sec/60)%60, s2=sec%60;\n"
 "    $(\"logInfo\").textContent = \"Logging for \"+(h? h+\" h \"+m+\" min\" : m? m+\" min \"+s2+\" s\" : s2+\" s\")+(st.log.marks?\", \"+st.log.marks+\" marker\"+(st.log.marks>1?\"s\":\"\"):\"\"); }\n"
-"  if(L){ if(document.activeElement!==$(\"limOn\")) $(\"limOn\").checked=L.on; $(\"limDb\").textContent=L.db+\" dB\";\n"
+"  if(L){ if(document.activeElement!==$(\"limOn\")) $(\"limOn\").checked=L.on; $(\"limDb\").textContent=L.db+\" dB\"; $(\"limAmb\").textContent=(L.db-(L.gap||3))+\" dB\";\n"
 "    document.querySelectorAll(\"#segLimWin button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===L.win));\n"
 "    document.querySelectorAll(\"#segLimW button\").forEach(b=>b.classList.toggle(\"on\",(+b.dataset.v===1)===(L.w===1)));\n"
 "    renderVen(L);\n"
@@ -5083,12 +5086,15 @@ const char PAGE[] PROGMEM =
 "$(\"dlCsv\").onclick=async(e)=>{ e.preventDefault(); const P=window.parent!==window&&window.parent.PocketSim; if(!P){ gigView(\"/api/log.csv\", csvName(st&&st.log&&st.log.t0), \"This gig\", $(\"dlCsv\")); return; }\n"
 "  const txt=P.csv(); const v=document.createElement(\"div\"); v.className=\"csvview\"; const pre=document.createElement(\"pre\"); pre.textContent=txt+\"\\n(Simulator: on the real meter this downloads as a spreadsheet file. Tap to close.)\"; v.append(pre); v.onclick=()=>v.remove(); document.body.append(v); };\n"
 "$(\"limOn\").onchange=e=>set(\"limOn=\"+(e.target.checked?1:0), e.target.checked?\"Limit alarm on\":\"Limit alarm off\");\n"
+"document.querySelectorAll(\"[data-g]\").forEach(b=>b.onclick=()=>{ if(!st) return; const a=st.lim.db-(st.lim.gap||3)+(+b.dataset.g);\n"
+"  if(a>=st.lim.db){ toast(\"Amber has to be below the limit\"); return; } if(st.lim.db-a>20){ toast(\"Amber can be up to 20 dB below the limit\"); return; }\n"
+"  set(\"limAmb=\"+a,\"Amber from \"+a+\" dB\"); });\n"
 "document.querySelectorAll(\"[data-l]\").forEach(b=>b.onclick=()=>{ if(!st) return; const v=st.lim.db+(+b.dataset.l); set(\"limDb=\"+v,\"Limit \"+v+\" dB\"); });\n"
 "document.querySelectorAll(\"#segLimWin button\").forEach(b=>b.onclick=()=>set(\"limWin=\"+b.dataset.v,\"Limit over \"+WIN[+b.dataset.v]));\n"
-"function venTxt(v){ return v.db+\" dB(\"+(v.w===1?\"C\":\"A\")+\"), \"+WIN[v.win]; }\n"
+"function venTxt(v){ return \"amber \"+(v.db-(v.gap||3))+\", red \"+v.db+\" dB(\"+(v.w===1?\"C\":\"A\")+\"), \"+WIN[v.win]; }\n"
 "let venSig=\"\";\n"
 "function renderVen(L){ const vs=L.vens||[], a=L.ven, cur=vs[a];\n"
-"  const changed=!!cur&&(!L.on||cur.db!==L.db||cur.win!==L.win||cur.w!==(L.w===1?1:0));\n"
+"  const changed=!!cur&&(!L.on||cur.db!==L.db||cur.win!==L.win||cur.w!==(L.w===1?1:0)||(cur.gap||3)!==(L.gap||3));\n"
 "  $(\"venNow\").textContent=cur?(cur.n+(changed?\" (changed)\":\"\")):(vs.length?\"None picked\":\"None saved yet\");\n"
 "  $(\"venDelB\").hidden=!cur;\n"
 "  const sig=JSON.stringify(vs)+\"|\"+a+\"|\"+changed; if(sig===venSig) return; venSig=sig;\n"
@@ -6315,10 +6321,10 @@ void sendState() {
     }
     snprintf(g, sizeof(g), "],\"rollfull\":[%s,%s,%s],", rollFull(0) ? "true" : "false", rollFull(1) ? "true" : "false", rollFull(2) ? "true" : "false");
     s += g;
-    snprintf(g, sizeof(g), "\"lim\":{\"on\":%s,\"db\":%d,\"win\":%d,\"w\":%d,", limOn ? "true" : "false", limDb, limWin, limW); s += g;
+    snprintf(g, sizeof(g), "\"lim\":{\"on\":%s,\"db\":%d,\"win\":%d,\"w\":%d,\"gap\":%d,", limOn ? "true" : "false", limDb, limWin, limW, limGap); s += g;
     snprintf(g, sizeof(g), "\"st\":%d,\"ven\":%d,\"vens\":[", limState, venAct); s += g;
     for (int i = 0; i < venCount; i++) { s += i ? ",{\"n\":\"" : "{\"n\":\""; s += jsonEsc(venues[i].name);
-      snprintf(g, sizeof(g), "\",\"db\":%d,\"win\":%d,\"w\":%d}", venues[i].db, venues[i].win, venues[i].w); s += g; }
+      snprintf(g, sizeof(g), "\",\"db\":%d,\"win\":%d,\"w\":%d,\"gap\":%d}", venues[i].db, venues[i].win, venues[i].w, venues[i].gap); s += g; }
     s += "],\"val\":";
     if (limReady) { snprintf(g, sizeof(g), "%.1f},", limVal); s += g; } else s += "null},";
     snprintf(g, sizeof(g), "\"dose\":%.1f,\"ss\":{\"on\":%s,\"secs\":%d,\"mode\":%d,\"wake\":%d},\"dimmed\":%s,", warm ? 0.0f : dosePct(), ssOn ? "true" : "false", ssSecs, ssMode, ssWake, dimmed ? "true" : "false"); s += g;
@@ -6350,7 +6356,7 @@ void sendState() {
 }
 
 // Settings lock: these need the PIN when the meter is locked. Weighting, response, Reset MAX + Leq and markers don't.
-const char* const PROTECTED_ARGS[] = {"bright", "amber", "red", "cal", "cal94", "fcalback", "wifi", "limOn", "limDb", "limWin", "limW", "venSave", "venUse", "venDel", "venOff",
+const char* const PROTECTED_ARGS[] = {"bright", "amber", "red", "cal", "cal94", "fcalback", "wifi", "limOn", "limDb", "limWin", "limW", "limAmb", "venSave", "venUse", "venDel", "venOff",
                                       "ss", "sssecs", "ssmode", "sswake", "apname", "apdefault", "wifiauto", "newlog", "lockset", "lockoff", "factory", "restart", "sch", "schon", "alon", "altopic", "alhold", "alrep", "alback", "altest", "alnew", "mtxon", "mtxip", "mtxmodel", "mtxtgt", "mtxidx", "mtxstep", "mtxmax", "mtxrec", "mtxadr", "mixon", "mixkind", "mixip", "mixtgt", "mixidx", "mixstep", "mixmax", "mixrec", "mixch", "mixname", "mixuser", "mixpin", "mixadr"};
 int verCmp(const String& a, const String& b) {   // compares "1.0.10" with "1.0.9" the right way
   int pa[3] = {0, 0, 0}, pb[3] = {0, 0, 0};
@@ -6473,12 +6479,13 @@ void handleSet() {
   if (server.hasArg("limDb"))  { limDb = constrain(server.arg("limDb").toInt(), 60, 125); limState = 0; savePrefs(); }
   if (server.hasArg("limWin")) { limWin = constrain(server.arg("limWin").toInt(), 0, 2); limState = 0; savePrefs(); }
   if (server.hasArg("limW"))   { limW = server.arg("limW").toInt() == W_C ? W_C : W_A; limState = 0; savePrefs(); }
+  if (server.hasArg("limAmb")) { limGap = constrain(limDb - server.arg("limAmb").toInt(), 1, 20); limState = 0; savePrefs(); }
   if (server.hasArg("venSave")) {               // save the current limit settings under a venue name (same name = update it)
     String n = venueName(server.arg("venSave"));
     if (n.length()) {
       int i = -1; for (int k = 0; k < venCount; k++) if (n.equalsIgnoreCase(venues[k].name)) i = k;
       if (i < 0 && venCount < VEN_MAX) i = venCount++;
-      if (i >= 0) { Venue& x = venues[i]; strlcpy(x.name, n.c_str(), VEN_NAME); x.db = limDb; x.win = limWin; x.w = limW;
+      if (i >= 0) { Venue& x = venues[i]; strlcpy(x.name, n.c_str(), VEN_NAME); x.db = limDb; x.win = limWin; x.w = limW; x.gap = limGap;
                     venueUse(i); toast("Venue saved", x.name, 1500); }
       else toast("Venues full", "Delete one first", 1500);
     }
@@ -11296,6 +11303,7 @@ void setup() {
   limDb = constrain(prefs.getUChar("limDb", 100), 60, 125);
   limWin = constrain(prefs.getUChar("limWin", 2), 0, 2);
   limW = prefs.getUChar("limW", W_A) == W_C ? W_C : W_A;
+  limGap = constrain(prefs.getUChar("limGap", 3), 1, 20);
   venuesLoad();
   if (prefs.isKey("ssOn")) {
     ssOn = prefs.getBool("ssOn", true); ssSecs = prefs.getUShort("ssSecs", 60);
