@@ -186,6 +186,11 @@ bool limOverride = false; bool baseLimOn = false; int baseLimDb = 100;
 const int VEN_MAX = 8, VEN_NAME = 21;          // up to 8 venues, names up to 20 characters
 struct Venue { char name[VEN_NAME]; uint8_t db, win, w, gap; };
 Venue venues[VEN_MAX]; int venCount = 0; int venAct = -1;
+// Plugin settings (defined up here so the Arduino build's automatic prototypes can see the types)
+struct MuxLock { SemaphoreHandle_t m; MuxLock(SemaphoreHandle_t x) : m(x) { if (m) xSemaphoreTake(m, portMAX_DELAY); } ~MuxLock() { if (m) xSemaphoreGive(m); } };
+SemaphoreHandle_t plugMux = nullptr;       // guards the plugin settings shared by the web server and the plugin tasks
+struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr; };
+struct MixCfg { bool on; uint8_t kind, tgt, idx, step, max, rec, ch; String ip, name, user, pin, adr; };
 int curEvent = -1; char pendingMark[28] = ""; volatile bool pendingMarkSet = false;
 bool schEnabled = false;
 volatile bool standby = false;              // outside the schedule: no logging, screen dark
@@ -6232,10 +6237,6 @@ static void jnum(String& s, const char* key, bool valid, float v) {
 }
 
 // plugins (defined further down)
-struct MuxLock { SemaphoreHandle_t m; MuxLock(SemaphoreHandle_t x) : m(x) { if (m) xSemaphoreTake(m, portMAX_DELAY); } ~MuxLock() { if (m) xSemaphoreGive(m); } };
-SemaphoreHandle_t plugMux = nullptr;       // guards the plugin settings shared by the web server and the plugin tasks
-struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr; };
-struct MixCfg { bool on; uint8_t kind, tgt, idx, step, max, rec, ch; String ip, name, user, pin, adr; };
 extern MtxCfg mtxPend; extern volatile bool mtxPendSet; MtxCfg mtxCfgNow(); void mtxSaveCfg(const MtxCfg& c);
 extern MixCfg mixPend; extern volatile bool mixPendSet; MixCfg mixCfgNow(); void mixSaveCfg(const MixCfg& c);
 String pluginsJson(); bool licenceValid(const char* plugId, const String& code); int pluginIndex(const String& id);
