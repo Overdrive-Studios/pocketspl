@@ -189,19 +189,24 @@ function canSelfUpdate() {
 ipcMain.handle("app:checkUpdate", checkUpdate);
 ipcMain.handle("app:installUpdate", async (e) => {
   const send = (t) => { try { e.sender.send("upd:progress", t); } catch (x) {} };
+  let work = null, handedOver = false;
   try {
     if (!latestRel) await checkUpdate();
     const ok = canSelfUpdate(); if (!ok.ok) return { ok: false, error: ok.why };
     if (!latestRel || !latestRel.zip) return { ok: false, error: "No update file found." };
-    const work = fs.mkdtempSync(path.join(os.tmpdir(), "pspl-upd-"));
+    work = fs.mkdtempSync(path.join(os.tmpdir(), "pspl-upd-"));
     const zipPath = path.join(work, "update.zip");
     send("Downloading…");
     const r = await gfetch(latestRel.zip, { headers: { "User-Agent": UA } });
     if (!r.ok || !r.body) return { ok: false, error: "Download failed (" + r.status + ")." };
     const total = +r.headers.get("content-length") || 0; let got = 0;
     const out = fs.createWriteStream(zipPath);
-    for await (const chunk of r.body) { out.write(chunk); got += chunk.length; if (total) send("Downloading… " + Math.round(got / total * 100) + "%"); }
-    await new Promise((res) => out.end(res));
+    const wrote = new Promise((res, rej) => { out.on("finish", res); out.on("error", rej); });   // a full disk fails here, not in a crash
+    for await (const chunk of r.body) {
+      if (!out.write(chunk)) await new Promise((res, rej) => { out.once("drain", res); out.once("error", rej); });
+      got += chunk.length; if (total) send("Downloading… " + Math.round(got / total * 100) + "%");
+    }
+    out.end(); await wrote;
     send("Installing…");
     const unz = path.join(work, "new");
     fs.mkdirSync(unz);
@@ -214,16 +219,19 @@ ipcMain.handle("app:installUpdate", async (e) => {
     fs.writeFileSync(script, `#!/bin/bash
 while kill -0 ${process.pid} 2>/dev/null; do sleep 0.3; done
 rm -rf "${target}.old"
-mv "${target}" "${target}.old" && mv "${path.join(unz, newApp)}" "${target}" && rm -rf "${target}.old" || mv "${target}.old" "${target}"
+if mv "${target}" "${target}.old"; then
+  if mv "${path.join(unz, newApp)}" "${target}"; then rm -rf "${target}.old"; else mv "${target}.old" "${target}"; fi
+fi
 xattr -cr "${target}" 2>/dev/null
 open "${target}"
 rm -rf "${work}"
 `, { mode: 0o755 });
-    spawn("/bin/bash", [script], { detached: true, stdio: "ignore" }).unref();
+    spawn("/bin/bash", [script], { detached: true, stdio: "ignore" }).unref(); handedOver = true;
     send("Restarting…");
     setTimeout(() => app.quit(), 400);
     return { ok: true };
   } catch (err) { return { ok: false, error: "Update failed: " + err.message }; }
+  finally { if (work && !handedOver) { try { fs.rmSync(work, { recursive: true, force: true }); } catch (x) {} } }   // tidy up a failed try
 });
 
 // ---------- window ----------

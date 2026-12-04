@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.75"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.76"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -186,7 +186,7 @@ bool limOverride = false; bool baseLimOn = false; int baseLimDb = 100;
 const int VEN_MAX = 8, VEN_NAME = 21;          // up to 8 venues, names up to 20 characters
 struct Venue { char name[VEN_NAME]; uint8_t db, win, w, gap; };
 Venue venues[VEN_MAX]; int venCount = 0; int venAct = -1;
-int curEvent = -1; char pendingMark[SCH_NAME] = ""; volatile bool pendingMarkSet = false;
+int curEvent = -1; char pendingMark[28] = ""; volatile bool pendingMarkSet = false;
 bool schEnabled = false;
 volatile bool standby = false;              // outside the schedule: no logging, screen dark
 uint32_t standbyShowUntil = 0;              // a press in standby shows the standby screen for a few seconds
@@ -3641,6 +3641,9 @@ void readBattery() {
 }
 
 // ---------------- Prefs ----------------
+// For the mixer plugins: "near" is always within 3 dB of the limit, whatever the amber setting,
+// so a fader that was turned down only comes back once the level is properly under the limit.
+int plugLimState() { if (limState == 2) return 2; return (limReady && limVal >= limDb - 3) ? 1 : 0; }
 void venuesSave() {                           // stored as name<TAB>db<TAB>win<TAB>w, one venue per line
   String v;
   for (int i = 0; i < venCount; i++) { v += venues[i].name; v += '\t'; v += venues[i].db; v += '\t'; v += venues[i].win; v += '\t'; v += venues[i].w; v += '\t'; v += venues[i].gap; v += '\n'; }
@@ -3664,7 +3667,10 @@ void venuesLoad() {
 }
 String venueName(const String& raw) {          // tidy a name typed on the phone: no tabs or line breaks, 20 characters
   String n = raw; n.replace("\t", " "); n.replace("\n", " "); n.replace("\r", " "); n.trim();
-  if (n.length() > VEN_NAME - 1) n = n.substring(0, VEN_NAME - 1);
+  if (n.length() > VEN_NAME - 1) {                 // cut to 20 bytes without splitting a UTF-8 character
+    int cut = VEN_NAME - 1; while (cut > 0 && ((uint8_t)n[cut] & 0xC0) == 0x80) cut--;
+    n = n.substring(0, cut);
+  }
   return n;
 }
 void venueUse(int i) {                         // the alarm takes this venue's settings (and keeps them after an event ends)
@@ -3672,7 +3678,7 @@ void venueUse(int i) {                         // the alarm takes this venue's s
   limOn = true; limDb = venues[i].db; limWin = venues[i].win; limW = venues[i].w; limGap = venues[i].gap; limState = 0;
   if (limOverride) { baseLimOn = true; baseLimDb = venues[i].db; }
   venAct = i; venuesSave(); savePrefs();
-  String mk = String("Venue: ") + venues[i].name; strlcpy(pendingMark, mk.c_str(), SCH_NAME); pendingMarkSet = true;
+  String mk = String("Venue: ") + venues[i].name; strlcpy(pendingMark, mk.c_str(), sizeof(pendingMark)); pendingMarkSet = true;
 }
 
 void savePrefs() {
@@ -3691,7 +3697,7 @@ void setResponse(int r) {
   if (rMode == R_LEQ) resetRequested = true;
 }
 void startCal94() {
-  if (calState != CAL_IDLE) return;
+  if (calState != CAL_IDLE) { Serial.println("Calibration failed: one is already running"); return; }
   calT0 = millis(); calState = CAL_SETTLE;
   Serial.println("Calibrating, keep the 94 dB calibrator on...");
 }
@@ -5074,7 +5080,7 @@ const char PAGE[] PROGMEM =
 "  const o=-new Date().getTimezoneOffset(), a=Math.abs(o), hh=Math.floor(a/60), mm=a%60, p2=n=>String(n).padStart(2,\"0\");\n"
 "  return \"<\"+(o>=0?\"+\":\"-\")+p2(hh)+p2(mm)+\">\"+(o>=0?\"-\":\"+\")+hh+(mm?\":\"+p2(mm):\"\");\n"
 "}\n"
-"async function sendTime(){ if(timeSent||!ok) return; timeSent=true; try{ await fetch(\"/api/time?t=\"+Date.now()+\"&tz=\"+(-new Date().getTimezoneOffset())+\"&tzp=\"+encodeURIComponent(tzPosix()),{cache:\"no-store\"}); }catch(e){ timeSent=false; } }\n"
+"async function sendTime(){ if(timeSent||!ok) return; timeSent=true; try{ await fetch(\"/api/time?t=\"+Date.now()+\"&tz=\"+(-new Date().getTimezoneOffset())+\"&tzp=\"+encodeURIComponent(tzPosix())+pinQ(),{cache:\"no-store\"}); }catch(e){ timeSent=false; } }\n"
 "setInterval(()=>{ sendTime(); if(!document.querySelector('.card[data-tab=\"gig\"]').hidden) loadLog(); },5000); setTimeout(()=>{ sendTime(); loadLog(); },1500);\n"
 "$(\"holdBtn\").onclick=()=>{ held=!held; $(\"holdBtn\").classList.toggle(\"on\",held); $(\"holdBtn\").textContent=held?\"Held\":\"Hold\"; render(); };\n"
 "$(\"markBtn\").onclick=()=>{ const f=$(\"markForm\"); f.hidden=!f.hidden; if(!f.hidden) $(\"markText\").focus(); };\n"
@@ -6226,6 +6232,12 @@ static void jnum(String& s, const char* key, bool valid, float v) {
 }
 
 // plugins (defined further down)
+struct MuxLock { SemaphoreHandle_t m; MuxLock(SemaphoreHandle_t x) : m(x) { if (m) xSemaphoreTake(m, portMAX_DELAY); } ~MuxLock() { if (m) xSemaphoreGive(m); } };
+SemaphoreHandle_t plugMux = nullptr;       // guards the plugin settings shared by the web server and the plugin tasks
+struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr; };
+struct MixCfg { bool on; uint8_t kind, tgt, idx, step, max, rec, ch; String ip, name, user, pin, adr; };
+extern MtxCfg mtxPend; extern volatile bool mtxPendSet; MtxCfg mtxCfgNow(); void mtxSaveCfg(const MtxCfg& c);
+extern MixCfg mixPend; extern volatile bool mixPendSet; MixCfg mixCfgNow(); void mixSaveCfg(const MixCfg& c);
 String pluginsJson(); bool licenceValid(const char* plugId, const String& code); int pluginIndex(const String& id);
 void pluginsLoad(); void mtxSave(); extern bool mtxOn; extern String mtxIp; extern uint8_t mtxModel, mtxTarget, mtxIdx, mtxStepDb, mtxMaxCutDb, mtxRecMin;
 extern String mtxAddrCustom; extern volatile bool mtxTestReq, mtxReconnect; extern bool plugOn[8];
@@ -6370,7 +6382,17 @@ bool validVersion(const String& v) {
   return true;
 }
 bool updateWaiting() { return latestFw.length() && verCmp(latestFw, FW_VERSION) > 0; }
-bool pinOk() { return lockPin.length() == 0 || server.arg("pin") == lockPin; }
+// A wrong PIN 3 times in a row makes the meter ignore PINs for 1 s, then 2, 4 ... up to 32 s, so all 10,000
+// can't be tried in a few minutes. Requests without a PIN don't count.
+uint32_t pinBlockUntil = 0; uint8_t pinFails = 0;
+bool pinOk() {
+  if (lockPin.length() == 0) return true;
+  if ((int32_t)(millis() - pinBlockUntil) < 0) return false;
+  String p = server.arg("pin");
+  if (p == lockPin) { pinFails = 0; return true; }
+  if (p.length()) { if (pinFails < 10) pinFails++; if (pinFails >= 3) pinBlockUntil = millis() + (1000UL << min((int)pinFails - 3, 5)); }
+  return false;
+}
 bool validPin(const String& p) {
   if (p.length() < 4 || p.length() > 8) return false;
   for (unsigned i = 0; i < p.length(); i++) if (p[i] < '0' || p[i] > '9') return false;
@@ -6400,11 +6422,12 @@ void handleSet() {
     }
   }
   if (server.hasArg("theme")) { theme = constrain(server.arg("theme").toInt(), 0, NUM_THEMES - 1); applyTheme(); savePrefs(); }   // no pop-up on the meter: the new look speaks for itself
-  if (server.hasArg("pincheck")) lastPinOk = lockPin.length() && server.arg("pin") == lockPin;
+  if (server.hasArg("pincheck")) lastPinOk = lockPin.length() && pinOk();
   wake(millis());
 
   bool wantsProtected = false;
   for (const char* k : PROTECTED_ARGS) if (server.hasArg(k)) wantsProtected = true;
+  if (wantsProtected && !pinOk()) { lastDenied = true; toast("Locked", "Unlock on the phone", 1500); sendState(); return; }   // before anything is changed
   if (server.hasArg("lic") && server.hasArg("plg")) {   // licence code for a plugin
     int i = pluginIndex(server.arg("plg")); String code = server.arg("lic"); code.trim();
     if (i < 0 || !licenceValid(server.arg("plg").c_str(), code)) { server.send(400, "text/plain", "That code isn't valid for this meter"); return; }
@@ -6412,52 +6435,51 @@ void handleSet() {
     Serial.println("Plugin unlocked: " + server.arg("plg"));
   }
   {                                          // Yamaha MTX plugin settings
-    bool ch = false;
-    if (server.hasArg("mtxon")) { mtxOn = server.arg("mtxon") == "1"; ch = true; }
-    if (server.hasArg("mtxip")) { String v = server.arg("mtxip"); v.trim(); IPAddress ip; if (v.length() && !ip.fromString(v)) { server.send(400, "text/plain", "That isn't an IP address (like 192.168.0.20)"); return; } mtxIp = v; ch = true; }
-    if (server.hasArg("mtxmodel")) { mtxModel = server.arg("mtxmodel") == "1" ? 1 : 0; ch = true; }
-    if (server.hasArg("mtxtgt")) { mtxTarget = server.arg("mtxtgt") == "1" ? 1 : 0; ch = true; }
-    if (server.hasArg("mtxidx")) { mtxIdx = constrain(server.arg("mtxidx").toInt(), 1, 16); ch = true; }
-    if (server.hasArg("mtxstep")) { mtxStepDb = constrain(server.arg("mtxstep").toInt(), 1, 3); ch = true; }
-    if (server.hasArg("mtxmax")) { mtxMaxCutDb = constrain(server.arg("mtxmax").toInt(), 3, 20); ch = true; }
-    if (server.hasArg("mtxrec")) { mtxRecMin = constrain(server.arg("mtxrec").toInt(), 1, 15); ch = true; }
-    if (server.hasArg("mtxadr")) { String v = server.arg("mtxadr"); v.trim(); if (v.length() > 80 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "That address doesn't look right"); return; } mtxAddrCustom = v; ch = true; }
-    if (ch) { mtxSave(); mtxReconnect = true; }
+    MuxLock g(plugMux); MtxCfg n = mtxPendSet ? mtxPend : mtxCfgNow(); bool ch = false;   // the plugin task applies it
+    if (server.hasArg("mtxon")) { n.on = server.arg("mtxon") == "1"; ch = true; }
+    if (server.hasArg("mtxip")) { String v = server.arg("mtxip"); v.trim(); IPAddress ip; if (v.length() && !ip.fromString(v)) { server.send(400, "text/plain", "That isn't an IP address (like 192.168.0.20)"); return; } n.ip = v; ch = true; }
+    if (server.hasArg("mtxmodel")) { n.model = server.arg("mtxmodel") == "1" ? 1 : 0; ch = true; }
+    if (server.hasArg("mtxtgt")) { n.tgt = server.arg("mtxtgt") == "1" ? 1 : 0; ch = true; }
+    if (server.hasArg("mtxidx")) { n.idx = constrain(server.arg("mtxidx").toInt(), 1, 16); ch = true; }
+    if (server.hasArg("mtxstep")) { n.step = constrain(server.arg("mtxstep").toInt(), 1, 3); ch = true; }
+    if (server.hasArg("mtxmax")) { n.max = constrain(server.arg("mtxmax").toInt(), 3, 20); ch = true; }
+    if (server.hasArg("mtxrec")) { n.rec = constrain(server.arg("mtxrec").toInt(), 1, 15); ch = true; }
+    if (server.hasArg("mtxadr")) { String v = server.arg("mtxadr"); v.trim(); if (v.length() > 80 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "That address doesn't look right"); return; } n.adr = v; ch = true; }
+    if (ch) { mtxPend = n; mtxPendSet = true; mtxSaveCfg(n); }
     if (server.hasArg("mtxtest")) mtxTestReq = true;
   }
   {                                          // mixer control plugins (one set of settings, whichever desk is chosen)
-    bool ch = false;
-    if (server.hasArg("mixon")) { mixOn = server.arg("mixon") == "1"; ch = true; }
-    if (server.hasArg("mixkind")) { mixKind = constrain(server.arg("mixkind").toInt(), 0, 5); if (!mixTgtCount(mixKind, mixTgt)) mixTgt = 0; mixIdx = constrain(mixIdx, 1, max(1, mixTgtCount(mixKind, mixTgt))); ch = true; }
-    if (server.hasArg("mixip")) { String v = server.arg("mixip"); v.trim(); IPAddress ip; if (v.length() && !ip.fromString(v)) { server.send(400, "text/plain", "That isn't an IP address (like 192.168.0.20)"); return; } mixIp = v; ch = true; }
-    if (server.hasArg("mixtgt")) { int t = constrain(server.arg("mixtgt").toInt(), 0, 3); if (mixTgtCount(mixKind, t)) { mixTgt = t; mixIdx = 1; ch = true; } }
-    if (server.hasArg("mixidx")) { mixIdx = constrain(server.arg("mixidx").toInt(), 1, max(1, mixTgtCount(mixKind, mixTgt))); ch = true; }
-    if (server.hasArg("mixstep")) { mixStepDb = constrain(server.arg("mixstep").toInt(), 1, 3); ch = true; }
-    if (server.hasArg("mixmax")) { mixMaxCutDb = constrain(server.arg("mixmax").toInt(), 3, 20); ch = true; }
-    if (server.hasArg("mixrec")) { mixRecMin = constrain(server.arg("mixrec").toInt(), 1, 15); ch = true; }
-    if (server.hasArg("mixch")) { mixMidiCh = constrain(server.arg("mixch").toInt(), 1, 12); ch = true; }
-    if (server.hasArg("mixname")) { String v = server.arg("mixname"); v.trim(); if (!v.length() || v.length() > 40 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "Use the Q-SYS named control's name, with no spaces"); return; } mixName = v; ch = true; }
-    if (server.hasArg("mixuser")) { String v = server.arg("mixuser"); v.trim(); if (v.length() > 32 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "No spaces in the user name"); return; } mixUser = v; ch = true; }
-    if (server.hasArg("mixpin")) { String v = server.arg("mixpin"); v.trim(); if (v.length() > 16 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "That PIN doesn't look right"); return; } mixPin = v; ch = true; }
-    if (server.hasArg("mixadr")) { String v = server.arg("mixadr"); v.trim(); if (v.length() > 48 || (v.length() && v[0] != '/') || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "OSC addresses start with / (like /main/st/mix/fader)"); return; } mixAdr = v; ch = true; }
-    if (ch) { mixSave(); mixReconnect = true; }
+    MuxLock g(plugMux); MixCfg n = mixPendSet ? mixPend : mixCfgNow(); bool ch = false;   // the plugin task applies it
+    if (server.hasArg("mixon")) { n.on = server.arg("mixon") == "1"; ch = true; }
+    if (server.hasArg("mixkind")) { n.kind = constrain(server.arg("mixkind").toInt(), 0, 5); if (!mixTgtCount(n.kind, n.tgt)) n.tgt = 0; n.idx = constrain(n.idx, 1, max(1, mixTgtCount(n.kind, n.tgt))); ch = true; }
+    if (server.hasArg("mixip")) { String v = server.arg("mixip"); v.trim(); IPAddress ip; if (v.length() && !ip.fromString(v)) { server.send(400, "text/plain", "That isn't an IP address (like 192.168.0.20)"); return; } n.ip = v; ch = true; }
+    if (server.hasArg("mixtgt")) { int t = constrain(server.arg("mixtgt").toInt(), 0, 3); if (mixTgtCount(n.kind, t)) { n.tgt = t; n.idx = 1; ch = true; } }
+    if (server.hasArg("mixidx")) { n.idx = constrain(server.arg("mixidx").toInt(), 1, max(1, mixTgtCount(n.kind, n.tgt))); ch = true; }
+    if (server.hasArg("mixstep")) { n.step = constrain(server.arg("mixstep").toInt(), 1, 3); ch = true; }
+    if (server.hasArg("mixmax")) { n.max = constrain(server.arg("mixmax").toInt(), 3, 20); ch = true; }
+    if (server.hasArg("mixrec")) { n.rec = constrain(server.arg("mixrec").toInt(), 1, 15); ch = true; }
+    if (server.hasArg("mixch")) { n.ch = constrain(server.arg("mixch").toInt(), 1, 12); ch = true; }
+    if (server.hasArg("mixname")) { String v = server.arg("mixname"); v.trim(); if (!v.length() || v.length() > 40 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "Use the Q-SYS named control's name, with no spaces"); return; } n.name = v; ch = true; }
+    if (server.hasArg("mixuser")) { String v = server.arg("mixuser"); v.trim(); if (v.length() > 32 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "No spaces in the user name"); return; } n.user = v; ch = true; }
+    if (server.hasArg("mixpin")) { String v = server.arg("mixpin"); v.trim(); if (v.length() > 16 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "That PIN doesn't look right"); return; } n.pin = v; ch = true; }
+    if (server.hasArg("mixadr")) { String v = server.arg("mixadr"); v.trim(); if (v.length() > 48 || (v.length() && v[0] != '/') || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "OSC addresses start with / (like /main/st/mix/fader)"); return; } n.adr = v; ch = true; }
+    if (ch) { mixPend = n; mixPendSet = true; mixSaveCfg(n); }
     if (server.hasArg("mixtest")) mixTestReq = true;
   }
   if (server.hasArg("tcok")) {               // terms of use accepted on the phone (first time the app is opened)
     termsOk = TERMS_VERSION; prefs.putUChar("tcv", termsOk);
     Serial.println("Terms of use accepted");
   }
-  if (wantsProtected && !pinOk()) { lastDenied = true; toast("Locked", "Unlock on the phone", 1500); sendState(); return; }
 
   if (server.hasArg("bright")) { brightness = constrain(server.arg("bright").toInt(), 1, 16); setBrightness(brightness); savePrefs(); }
   if (server.hasArg("amber")) { amberFrom = constrain(server.arg("amber").toInt(), 50, 120); if (redFrom <= amberFrom) redFrom = amberFrom + 1; savePrefs(); }
   if (server.hasArg("red"))   { redFrom = constrain(server.arg("red").toInt(), 51, 125); if (amberFrom >= redFrom) amberFrom = redFrom - 1; savePrefs(); }
-  if (server.hasArg("cal"))   { calOffset = constrain(server.arg("cal").toFloat(), -20.0f, 20.0f); savePrefs(); }
+  if (server.hasArg("cal"))   { float v = server.arg("cal").toFloat(); if (isfinite(v)) { calOffset = constrain(v, -20.0f, 20.0f); savePrefs(); } }
   if (server.hasArg("fcalback") && factoryCalSet) { calOffset = factoryCal; savePrefs(); toast("Calibration", "Factory setting", 1500); }
   if (server.hasArg("cal94")) startCal94();
   if (server.hasArg("wifi") && server.arg("wifi").toInt() == 0 && !wiredModel) wifiOffAt = millis() + 600;   // after the reply goes out
   if (server.hasArg("sch")) {
-    if (parseSchedule(server.arg("sch"))) { prefs.putString("sch", scheduleString()); toast("Schedule", "Saved", 1500); }
+    if (parseSchedule(server.arg("sch"))) { prefs.putString("sch", scheduleString()); curEvent = -2; toast("Schedule", "Saved", 1500); }
     else toast("Schedule", "Not saved", 1500);
   }
   if (server.hasArg("altopic")) { String t = server.arg("altopic"); t.trim(); if (validTopic(t)) { alTopic = t; prefs.putString("alTopic", alTopic); } else toast("Alerts", "Topic not saved", 1500); }
@@ -6466,7 +6488,8 @@ void handleSet() {
   if (server.hasArg("alrep"))   { int v = server.arg("alrep").toInt(); if (v == 15 || v == 30 || v == 60) { alRep = v; prefs.putUChar("alRep", v); } }
   if (server.hasArg("alback"))  { alBack = server.arg("alback").toInt() != 0; prefs.putBool("alBack", alBack); }
   if (server.hasArg("alon"))    { alOn = server.arg("alon").toInt() != 0; prefs.putBool("alOn", alOn); alOverSince = 0; alAlerted = false;
-                                  if (alOn && !limOn) { limOn = true; limState = 0; savePrefs(); } }   // alerts use the limit alarm
+                                  if (alOn && !limOn) { limOn = true; limState = 0; savePrefs(); }     // alerts use the limit alarm
+                                  if (alOn && limOverride && !baseLimOn) { baseLimOn = true; savePrefs(); } }
   if (server.hasArg("altest")) {
     char t[64], b[120], w[32]; alertWhen(w, sizeof(w));
     snprintf(t, sizeof(t), "%s: test alert", apName.c_str());
@@ -6475,8 +6498,9 @@ void handleSet() {
     toast("Alerts", "Test", 1200);
   }
   if (server.hasArg("schon")) { schEnabled = server.arg("schon").toInt() != 0; prefs.putBool("schon", schEnabled); }
-  if (server.hasArg("limOn"))  { limOn = server.arg("limOn").toInt() != 0; limState = 0; savePrefs(); }
-  if (server.hasArg("limDb"))  { limDb = constrain(server.arg("limDb").toInt(), 60, 125); limState = 0; savePrefs(); }
+  // during a scheduled event with its own limit, a change made on the phone is also kept for after the event
+  if (server.hasArg("limOn"))  { limOn = server.arg("limOn").toInt() != 0; if (limOverride) baseLimOn = limOn; limState = 0; savePrefs(); }
+  if (server.hasArg("limDb"))  { limDb = constrain(server.arg("limDb").toInt(), 60, 125); if (limOverride) baseLimDb = limDb; limState = 0; savePrefs(); }
   if (server.hasArg("limWin")) { limWin = constrain(server.arg("limWin").toInt(), 0, 2); limState = 0; savePrefs(); }
   if (server.hasArg("limW"))   { limW = server.arg("limW").toInt() == W_C ? W_C : W_A; limState = 0; savePrefs(); }
   if (server.hasArg("limAmb")) { limGap = constrain(limDb - server.arg("limAmb").toInt(), 1, 20); limState = 0; savePrefs(); }
@@ -6485,7 +6509,7 @@ void handleSet() {
     if (n.length()) {
       int i = -1; for (int k = 0; k < venCount; k++) if (n.equalsIgnoreCase(venues[k].name)) i = k;
       if (i < 0 && venCount < VEN_MAX) i = venCount++;
-      if (i >= 0) { Venue& x = venues[i]; strlcpy(x.name, n.c_str(), VEN_NAME); x.db = limDb; x.win = limWin; x.w = limW; x.gap = limGap;
+      if (i >= 0) { Venue& x = venues[i]; strlcpy(x.name, n.c_str(), VEN_NAME); x.db = limOverride ? baseLimDb : limDb; x.win = limWin; x.w = limW; x.gap = limGap;
                     venueUse(i); toast("Venue saved", x.name, 1500); }
       else toast("Venues full", "Delete one first", 1500);
     }
@@ -6677,6 +6701,10 @@ volatile int mtxBase = -32768, mtxCut = 0;   // starting level (dB x100) and how
 volatile int mtxLast = -32768;               // last level the meter set or read
 char mtxMsg[140] = "Off";
 void mtxSetMsg(const String& m) { strlcpy(mtxMsg, m.c_str(), sizeof(mtxMsg)); }
+MtxCfg mtxPend; volatile bool mtxPendSet = false;
+MtxCfg mtxCfgNow() { MtxCfg c; c.on = mtxOn; c.model = mtxModel; c.tgt = mtxTarget; c.idx = mtxIdx; c.step = mtxStepDb; c.max = mtxMaxCutDb; c.rec = mtxRecMin; c.ip = mtxIp; c.adr = mtxAddrCustom; return c; }
+void mtxCfgApply(const MtxCfg& c) { mtxOn = c.on; mtxModel = c.model; mtxTarget = c.tgt; mtxIdx = c.idx; mtxStepDb = c.step; mtxMaxCutDb = c.max; mtxRecMin = c.rec; mtxIp = c.ip; mtxAddrCustom = c.adr; }
+bool mtxSameZone(const MtxCfg& a, const MtxCfg& b) { return a.on == b.on && a.model == b.model && a.tgt == b.tgt && a.idx == b.idx && a.ip == b.ip && a.adr == b.adr; }
 volatile bool mtxTestReq = false, mtxReconnect = false;
 void mtxNotify(const String& l);
 String mtxAddr() {
@@ -6721,16 +6749,27 @@ void mtxNotify(const String& l) {           // someone moved our level on the MT
 void mtxTask(void*) {
   NetworkClient c;
   uint32_t lastBeat = 0, lastStep = 0, underSince = 0;
+  int keepBase = 0, keepCut = 0;               // a cut that was in place when the connection dropped
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(200));
+    if (mtxPendSet) {                          // new settings from the phone
+      MtxCfg n; { MuxLock g(plugMux); n = mtxPend; mtxPendSet = false; }
+      if (!mtxSameZone(mtxCfgNow(), n)) {      // a different MTX, zone or output: put this one back where it was first
+        if (c.connected() && mtxConn == 2 && mtxCut > 0 && mtxBase > -13800) { String r; mtxCmd(c, "set " + mtxAddr() + " 0 0 " + String(mtxBase), r, "set"); }
+        c.stop(); mtxCut = 0; mtxBase = -32768; mtxConn = 0; keepCut = 0;
+      }
+      { MuxLock g(plugMux); mtxCfgApply(n); }
+    }
     bool want = pluginActive("mtx") && mtxOn && mtxIp.length() && netOnline();
     if (!want) {
+      if (mtxCut > 0) { keepBase = mtxBase; keepCut = mtxCut; }   // offline with the level down: carry on from there when back
       if (c.connected()) c.stop();
       mtxConn = 0; mtxBase = -32768; mtxCut = 0;
       mtxSetMsg(!pluginActive("mtx") ? "Locked" : !mtxOn ? "Off" : !mtxIp.length() ? "Enter the MTX's IP address" : "Needs the meter on the venue's network (Settings → WiFi)");
       continue;
     }
     if (!c.connected()) {
+      if (mtxConn == 2 && mtxCut > 0) { keepBase = mtxBase; keepCut = mtxCut; }   // the connection dropped with the level down
       mtxConn = 1; mtxSetMsg("Connecting to " + mtxIp + "…");
       if (!c.connect(mtxIp.c_str(), 49280, 2000)) { mtxConn = 3; mtxSetMsg("Can't reach the MTX at " + mtxIp); vTaskDelay(pdMS_TO_TICKS(5000)); continue; }
       String r;
@@ -6739,14 +6778,15 @@ void mtxTask(void*) {
       if (!mtxCmd(c, "get " + mtxAddr() + " 0 0", r, "get")) { c.stop(); mtxConn = 3; mtxSetMsg("MTX didn't accept " + mtxWhat() + (r.length() ? " (" + r + ")" : "")); vTaskDelay(pdMS_TO_TICKS(5000)); continue; }
       int v = mtxParseLevel(r);
       mtxBase = v; mtxLast = v; mtxCut = 0; mtxConn = 2; lastBeat = millis(); underSince = 0;
+      if (keepCut && v != -32768 && abs(v - (keepBase - keepCut)) <= 50) { mtxBase = keepBase; mtxCut = keepCut; }   // still where we left it
+      keepCut = 0;
     }
-    if (mtxReconnect) { mtxReconnect = false; c.stop(); continue; }          // settings changed: start again
     while (c.available()) { String l = mtxReadLine(c, 50); if (l.startsWith("NOTIFY")) mtxNotify(l); }
     uint32_t now = millis();
     if (now - lastBeat > 2000) { c.print("\n"); lastBeat = now; }                 // heartbeat
     if (mtxTestReq) { mtxTestReq = false; String r; if (mtxCmd(c, "get " + mtxAddr() + " 0 0", r, "get")) { int v = mtxParseLevel(r); if (v != -32768 && mtxCut == 0) { mtxBase = v; mtxLast = v; } } }
     if (mtxBase <= -13800) { mtxSetMsg("Connected. " + mtxWhat() + " is off (-inf), nothing to turn down"); continue; }
-    int st = limState;                                                            // 0 fine, 1 near, 2 over
+    int st = plugLimState();                                                      // 0 fine, 1 near, 2 over
     if (st == 2) underSince = 0; else if (st == 0 && !underSince) underSince = now; else if (st == 1) underSince = 0;
     int want2 = mtxCut;
     if (st == 2 && now - lastStep >= 5000 && mtxCut < mtxMaxCutDb * 100) want2 = min(mtxCut + mtxStepDb * 100, mtxMaxCutDb * 100);
@@ -6778,6 +6818,15 @@ volatile bool mixTestReq = false, mixReconnect = false;
 char mixMsg[140] = "Off";
 void mixSetMsg(const String& m) { strlcpy(mixMsg, m.c_str(), sizeof(mixMsg)); }
 const int MIX_NOLEVEL = -32768;
+// Settings changed on the phone wait here until the plugin task takes them, so it can first put the desk back to
+// where it was (with the old settings) before switching. The phone sees the new settings straight away.
+MixCfg mixPend; volatile bool mixPendSet = false;
+MixCfg mixCfgNow() { MixCfg c; c.on = mixOn; c.kind = mixKind; c.tgt = mixTgt; c.idx = mixIdx; c.step = mixStepDb; c.max = mixMaxCutDb; c.rec = mixRecMin; c.ch = mixMidiCh;
+  c.ip = mixIp; c.name = mixName; c.user = mixUser; c.pin = mixPin; c.adr = mixAdr; return c; }
+void mixCfgApply(const MixCfg& c) { mixOn = c.on; mixKind = c.kind; mixTgt = c.tgt; mixIdx = c.idx; mixStepDb = c.step; mixMaxCutDb = c.max; mixRecMin = c.rec; mixMidiCh = c.ch;
+  mixIp = c.ip; mixName = c.name; mixUser = c.user; mixPin = c.pin; mixAdr = c.adr; }
+bool mixSameDesk(const MixCfg& a, const MixCfg& b) { return a.on == b.on && a.kind == b.kind && a.tgt == b.tgt && a.idx == b.idx && a.ch == b.ch &&
+  a.ip == b.ip && a.name == b.name && a.user == b.user && a.pin == b.pin && a.adr == b.adr; }
 
 int mixTgtCount(uint8_t k, uint8_t t) {      // how many of each target the desk has (0 = target not offered)
   switch (k) {
@@ -6853,6 +6902,12 @@ void mixLoad() {
   mixMaxCutDb = prefs.getUChar("mixMax", 6); mixRecMin = prefs.getUChar("mixRec", 2); mixMidiCh = prefs.getUChar("mixCh", 1);
   mixName = prefs.getString("mixName", "PocketSPL"); mixUser = prefs.getString("mixUser", ""); mixPin = prefs.getString("mixPin", ""); mixAdr = prefs.getString("mixAdr", "");
 }
+void mixSaveCfg(const MixCfg& c) {
+  prefs.putBool("mixOn", c.on); prefs.putUChar("mixKind", c.kind); prefs.putString("mixIp", c.ip);
+  prefs.putUChar("mixTgt", c.tgt); prefs.putUChar("mixIdx", c.idx); prefs.putUChar("mixStep", c.step);
+  prefs.putUChar("mixMax", c.max); prefs.putUChar("mixRec", c.rec); prefs.putUChar("mixCh", c.ch);
+  prefs.putString("mixName", c.name); prefs.putString("mixUser", c.user); prefs.putString("mixPin", c.pin); prefs.putString("mixAdr", c.adr);
+}
 void mixSave() {
   prefs.putBool("mixOn", mixOn); prefs.putUChar("mixKind", mixKind); prefs.putString("mixIp", mixIp);
   prefs.putUChar("mixTgt", mixTgt); prefs.putUChar("mixIdx", mixIdx); prefs.putUChar("mixStep", mixStepDb);
@@ -6864,7 +6919,9 @@ void mixTask(void*) {
   NetworkClient c; WiFiUDP udp; bool udpUp = false; MidiIn mi;
   uint32_t lastBeat = 0, lastStep = 0, underSince = 0, lastPoll = 0, lastSent = 0;
   int lastSet = MIX_NOLEVEL; bool linked = false;
-  auto drop = [&]() { if (c.connected()) c.stop(); linked = false; mixBase = MIX_NOLEVEL; mixCut = 0; };
+  int keepBase = 0, keepCut = 0;               // a cut that was in place when the connection dropped
+  auto drop = [&]() { if (linked && mixCut > 0) { keepBase = mixBase; keepCut = mixCut; }
+    if (c.connected()) c.stop(); linked = false; mixBase = MIX_NOLEVEL; mixCut = 0; };
   auto quWrite = [&](uint8_t st, uint8_t a, uint8_t b) { uint8_t m[3] = {st, a, b}; c.write(m, 3); };
   // read the desk's level (dB x100), MIX_NOLEVEL if it didn't answer; SQ has no absolute read here: 0 = "relative only"
   auto readLevel = [&]() -> int {
@@ -6914,9 +6971,16 @@ void mixTask(void*) {
   };
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(200));
+    if (mixPendSet) {                          // new settings from the phone
+      MixCfg n; { MuxLock g(plugMux); n = mixPend; mixPendSet = false; }
+      if (!mixSameDesk(mixCfgNow(), n)) {      // a different desk or fader: put this one back where it was first
+        if (linked && mixCut > 0) { if (mixKind == MX_SQ) sqStep(false, mixCut / 100); else if (mixBase > -9000) setLevel(mixBase); delay(150); }
+        mixCut = 0; drop(); keepCut = 0;
+      }
+      { MuxLock g(plugMux); mixCfgApply(n); }
+    }
     bool licensed = pluginActive(MIX_PLUG[mixKind]);
     bool want = licensed && mixOn && mixIp.length() && netOnline();
-    if (mixReconnect) { mixReconnect = false; drop(); }
     if (!want) { drop(); mixConn = 0;
       mixSetMsg(!licensed ? String(MIX_NAME[mixKind]) + " control is locked" : !mixOn ? "Off" : !mixIp.length() ? "Enter the desk's IP address" : "Needs the meter on the venue's network (Settings → WiFi)");
       continue; }
@@ -6934,6 +6998,9 @@ void mixTask(void*) {
       if (ok && mixKind != MX_SQ && lv == MIX_NOLEVEL) { ok = false; why = String("No answer for ") + mixWhat() + (mixKind == MX_QSYS ? " (check the named control)" : ""); }
       if (!ok) { drop(); mixConn = 3; mixSetMsg(why + " (" + mixIp + ")"); vTaskDelay(pdMS_TO_TICKS(5000)); continue; }
       mixBase = lv; lastSet = lv; mixCut = 0; linked = true; mixConn = 2; lastBeat = lastPoll = now; underSince = 0;
+      if (keepCut && (mixKind == MX_SQ || abs(lv - (keepBase - keepCut)) <= 50)) {   // still where we left it: carry on
+        if (mixKind != MX_SQ) mixBase = keepBase; mixCut = keepCut; }
+      keepCut = 0;
     }
     if (mixKind != MX_X32 && mixKind != MX_XAIR && !c.connected()) { drop(); continue; }
     // keepalive + spotting the engineer moving the fader
@@ -6955,7 +7022,7 @@ void mixTask(void*) {
     }
     if (mixTestReq) { mixTestReq = false; if (mixKind != MX_SQ) { int lv = readLevel(); if (lv != MIX_NOLEVEL && mixCut == 0) { mixBase = lv; lastSet = lv; } } }
     if (mixKind != MX_SQ && mixBase <= -9000) { mixSetMsg(String("Connected. ") + mixWhat() + " is all the way down, nothing to turn down"); continue; }
-    int st = limState;
+    int st = plugLimState();
     if (st == 2) underSince = 0; else if (st == 0 && !underSince) underSince = now; else if (st == 1) underSince = 0;
     int target = mixCut;
     if (st == 2 && now - lastStep >= 5000 && mixCut < mixMaxCutDb * 100) target = min(mixCut + mixStepDb * 100, mixMaxCutDb * 100);
@@ -6972,13 +7039,14 @@ void mixTask(void*) {
     mixSetMsg(String(b));
   }
 }
-String mixJson() {
-  String s = "\"mix\":{\"on\":"; s += mixOn ? "true" : "false";
-  s += ",\"kind\":" + String(mixKind) + ",\"ip\":\"" + jsonEsc(mixIp) + "\",\"tgt\":" + String(mixTgt) + ",\"idx\":" + String(mixIdx);
-  s += ",\"step\":" + String(mixStepDb) + ",\"max\":" + String(mixMaxCutDb) + ",\"rec\":" + String(mixRecMin) + ",\"ch\":" + String(mixMidiCh);
-  s += ",\"name\":\"" + jsonEsc(mixName) + "\",\"user\":\"" + jsonEsc(mixUser) + "\",\"adr\":\"" + jsonEsc(mixAdr) + "\",\"conn\":" + String((int)mixConn);
+String mixJson() {                            // called from pluginsJson, which holds plugMux
+  MixCfg t = mixPendSet ? mixPend : mixCfgNow();
+  String s = "\"mix\":{\"on\":"; s += t.on ? "true" : "false";
+  s += ",\"kind\":" + String(t.kind) + ",\"ip\":\"" + jsonEsc(t.ip) + "\",\"tgt\":" + String(t.tgt) + ",\"idx\":" + String(t.idx);
+  s += ",\"step\":" + String(t.step) + ",\"max\":" + String(t.max) + ",\"rec\":" + String(t.rec) + ",\"ch\":" + String(t.ch);
+  s += ",\"name\":\"" + jsonEsc(t.name) + "\",\"user\":\"" + jsonEsc(t.user) + "\",\"adr\":\"" + jsonEsc(t.adr) + "\",\"conn\":" + String((int)mixConn);
   s += ",\"cut\":" + String(mixCut / 100.0f, 1) + ",\"msg\":\"" + jsonEsc(String(mixMsg)) + "\",\"n\":[";
-  for (int t = 0; t < 4; t++) { if (t) s += ","; s += String(mixTgtCount(mixKind, t)); }
+  for (int k = 0; k < 4; k++) { if (k) s += ","; s += String(mixTgtCount(t.kind, k)); }
   s += "]},";
   return s;
 }
@@ -6989,6 +7057,12 @@ void mtxLoad() {
   mtxStepDb = prefs.getUChar("mtxStep", 1); mtxMaxCutDb = prefs.getUChar("mtxMax", 6); mtxRecMin = prefs.getUChar("mtxRec", 2);
   mtxAddrCustom = prefs.getString("mtxAdr", "");
 }
+void mtxSaveCfg(const MtxCfg& c) {
+  prefs.putBool("mtxOn", c.on); prefs.putString("mtxIp", c.ip); prefs.putUChar("mtxMod", c.model);
+  prefs.putUChar("mtxTgt", c.tgt); prefs.putUChar("mtxIdx", c.idx);
+  prefs.putUChar("mtxStep", c.step); prefs.putUChar("mtxMax", c.max); prefs.putUChar("mtxRec", c.rec);
+  prefs.putString("mtxAdr", c.adr);
+}
 void mtxSave() {
   prefs.putBool("mtxOn", mtxOn); prefs.putString("mtxIp", mtxIp); prefs.putUChar("mtxMod", mtxModel);
   prefs.putUChar("mtxTgt", mtxTarget); prefs.putUChar("mtxIdx", mtxIdx);
@@ -6996,12 +7070,14 @@ void mtxSave() {
   prefs.putString("mtxAdr", mtxAddrCustom);
 }
 String pluginsJson() {
+  MuxLock g(plugMux);
+  MtxCfg t = mtxPendSet ? mtxPend : mtxCfgNow();
   String s = "\"lid\":\"" + licenceId() + "\",\"plg\":{";
   for (int i = 0; i < NUM_PLUGINS; i++) { if (i) s += ","; s += "\""; s += PLUGINS[i].id; s += "\":"; s += plugOn[i] ? "true" : "false"; }
-  s += "},\"mtx\":{\"on\":"; s += mtxOn ? "true" : "false";
-  s += ",\"ip\":\"" + jsonEsc(mtxIp) + "\",\"model\":" + String(mtxModel) + ",\"tgt\":" + String(mtxTarget) + ",\"idx\":" + String(mtxIdx);
-  s += ",\"step\":" + String(mtxStepDb) + ",\"max\":" + String(mtxMaxCutDb) + ",\"rec\":" + String(mtxRecMin);
-  s += ",\"adr\":\"" + jsonEsc(mtxAddrCustom) + "\",\"conn\":" + String((int)mtxConn) + ",\"cut\":" + String(mtxCut / 100.0f, 1);
+  s += "},\"mtx\":{\"on\":"; s += t.on ? "true" : "false";
+  s += ",\"ip\":\"" + jsonEsc(t.ip) + "\",\"model\":" + String(t.model) + ",\"tgt\":" + String(t.tgt) + ",\"idx\":" + String(t.idx);
+  s += ",\"step\":" + String(t.step) + ",\"max\":" + String(t.max) + ",\"rec\":" + String(t.rec);
+  s += ",\"adr\":\"" + jsonEsc(t.adr) + "\",\"conn\":" + String((int)mtxConn) + ",\"cut\":" + String(mtxCut / 100.0f, 1);
   s += ",\"msg\":\"" + jsonEsc(mtxMsg) + "\"},";
   s += mixJson();
   return s;
@@ -7261,12 +7337,18 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
   if (now - last < 1000) return;
   last = now;
   ntpPoll();
+  if (clockSet) {                           // the log's start time from the meter's clock when no phone has set it
+    portENTER_CRITICAL(&audioLock);
+    if (logStartEpochMs == 0) logStartEpochMs = clockNowMs() - (int64_t)logSecs * 1000;
+    portEXIT_CRITICAL(&audioLock);
+  }
   long T = localMinNow();
   bool want = scheduleActive() && T >= 0 && !inSchedule(T);     // no clock = stay on
   int ev = (scheduleActive() && T >= 0) ? activeEvent(T) : -1;
-  if (ev != curEvent) {                     // a new event started (or the last one finished)
-    curEvent = ev; applyEventLimit(ev);
-    if (ev >= 0 && schName[ev][0]) { strlcpy(pendingMark, schName[ev], SCH_NAME); pendingMarkSet = true; }
+  if (ev != curEvent) {                     // a new event started (or the last one finished, or the schedule was edited)
+    bool edited = curEvent == -2;
+    curEvent = ev; applyEventLimit(-1); applyEventLimit(ev);
+    if (!edited && ev >= 0 && schName[ev][0]) { strlcpy(pendingMark, schName[ev], sizeof(pendingMark)); pendingMarkSet = true; }
   }
   if (want && !standby) {
     Serial.println("Schedule: standby (session saved)");
@@ -7281,9 +7363,10 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
 
 void handleTime() {                        // the phone tells the meter the time (it has no clock of its own)
   int64_t t = atoll(server.arg("t").c_str());
-  tzOffsetMin = server.arg("tz").toInt();
+  bool tzOk = pinOk();                     // locked meter: a phone can set the time, but not move the time zone
+  if (tzOk && server.hasArg("tz")) tzOffsetMin = server.arg("tz").toInt();
   if (t > 1600000000000LL) setClockMs(t);
-  if (server.hasArg("tzp")) {
+  if (tzOk && server.hasArg("tzp")) {
     String z = server.arg("tzp");
     if (validTz(z) && z != tzPosix) { tzPosix = z; prefs.putString("tzp", tzPosix); applyTz(); }
   }
@@ -8143,8 +8226,9 @@ void factoryReset() {
   if (fsOk) {
     uint32_t ids[40]; int n = listLogs(ids, 40);
     char p[24];
-    for (int i = 0; i < n; i++) { snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)ids[i]); LittleFS.remove(p); }
-    LittleFS.remove("/cur.bin"); LittleFS.remove("/cur.tmp");
+    for (int i = 0; i < n; i++) { snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)ids[i]); LittleFS.remove(p);
+                                  snprintf(p, sizeof(p), "/log%lu.nm", (unsigned long)ids[i]); LittleFS.remove(p); }
+    LittleFS.remove("/cur.bin"); LittleFS.remove("/cur.tmp"); LittleFS.remove("/cur.nm");
   }
   fsOk = false;                             // nothing more gets saved before the restart
   drawUpdateScreen("Reset", "Restarting", -1, C_ACCENT);
@@ -10427,7 +10511,8 @@ void clGig(uint32_t now) {
   uint16_t col = !have ? CL_TEXT3 : limOn ? (limState == 2 ? CL_OVER : limState == 1 ? CL_CAUTION : CL_SAFE) : levelColourSmooth(v);
   canvas.fillScreen(C_BG);
   clHeader(now);
-  if (limOn && venAct >= 0 && venAct < venCount) {   // a venue is picked: its name, cut to fit
+  if (limOn && !limOverride && venAct >= 0 && venAct < venCount && venues[venAct].db == limDb && venues[venAct].win == limWin
+      && venues[venAct].w == limW && venues[venAct].gap == limGap) {   // a venue is in use as saved: its name, cut to fit
     char vn[12]; strlcpy(vn, venues[venAct].name, sizeof(vn));
     for (char* c = vn; *c; c++) *c = toupper((unsigned char)*c);
     textAA(FT9, vn, 12, 34, CL_TEXT2);
@@ -10559,6 +10644,7 @@ void powerOff(const char* l1, const char* l2, const char* hint) {
     canvas.setFont(L.small); canvas.setTextColor(C_DIM);
     textCentered(hint, 64, 100);
   }
+  saveCurrentLog(true);                     // keep the last few seconds and any new marker
   pushCanvas(); delay(3000);
   oled.enableDisplay(false);
   if (wifiOn) wifiStop();
@@ -10798,7 +10884,7 @@ void productionCheck() {
   struct Res { const char* name; bool pass; String note; } res[8];
   int n = 0;
   Serial.println("\n=== PocketSPL production check ===");
-  Serial.printf("Model %s, software %s, serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
+  Serial.printf("Unit: %s, software %s, serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
   setBrightness(15);
   // 1. Screen: look for clean red, green, blue and white with no dead lines
   const uint16_t cols[4] = {C_RED, C_GREEN, rgb(0, 0, 255), rgb(255, 255, 255)};
@@ -10862,8 +10948,8 @@ void productionCheck() {
   textCentered(all ? "All pass" : "Check the fails", 64, 124);
   canvas.setFont(L.small);
   pushCanvas();
+  delay(8000);                              // results stay on the screen
   Serial.println(all ? "=== ALL PASS ===" : "=== SOMETHING FAILED (see above) ===");
-  delay(8000);
   setBrightness(brightness);
   lastActivity = millis();
 }
@@ -10901,8 +10987,12 @@ void handleSerial() {
   if (s.startsWith("sn ")) {
     String v = s.substring(3); v.trim();
     if (v == "auto") prefs.putString("sn", "");
-    else if (v.length() >= 1 && v.length() <= 8) prefs.putString("sn", "PSPL-" + v);
-    else { Serial.println("Use 1 to 8 characters, e.g. sn 0007"); return; }
+    else {
+      bool okc = v.length() >= 1 && v.length() <= 8;
+      for (unsigned i = 0; okc && i < v.length(); i++) if (!(isalnum((unsigned char)v[i]) || v[i] == '-')) okc = false;
+      if (!okc) { Serial.println("Use 1 to 8 letters, digits or dashes, e.g. sn 0007"); return; }
+      prefs.putString("sn", "PSPL-" + v);
+    }
     serialNo = makeSerial();
     Serial.println("Serial number: " + serialNo);
     return;
@@ -10935,7 +11025,9 @@ void handleSerial() {
     return;
   }
   if (s.startsWith("cal ")) {
-    calOffset = s.substring(4).toFloat(); savePrefs();
+    float v = s.substring(4).toFloat();
+    if (!isfinite(v) || v < -20 || v > 20) { Serial.println("Use an offset from -20 to +20 dB, e.g. cal 1.5"); return; }
+    calOffset = v; savePrefs();
     Serial.printf("Offset set to %+.2f dB\n", calOffset);
     return;
   }
@@ -11293,6 +11385,7 @@ void setup() {
   wMode = constrain(prefs.getUChar("w", W_A), 0, 2);
   rMode = constrain(prefs.getUChar("r", R_FAST), 0, NUM_R - 1);
   calOffset = prefs.getFloat("cal", DEFAULT_CAL_OFFSET);
+  if (!isfinite(calOffset) || fabsf(calOffset) > 20) calOffset = DEFAULT_CAL_OFFSET;   // never start from a broken value
   amberFrom = prefs.getUChar("amb", DEFAULT_AMBER);
   redFrom = prefs.getUChar("red", DEFAULT_RED);
   if (redFrom <= amberFrom) { amberFrom = DEFAULT_AMBER; redFrom = DEFAULT_RED; }
@@ -11326,6 +11419,7 @@ void setup() {
   if (!validVersion(latestFw)) latestFw = "";
   lockPin = prefs.getString("pin", "");
   termsOk = prefs.getUChar("tcv", 0);
+  plugMux = xSemaphoreCreateMutex();
   pluginsLoad(); mtxLoad(); mixLoad();
   if (lockPin.length() && !validPin(lockPin)) lockPin = "";
   factoryCalSet = prefs.getBool("fcalok", false);

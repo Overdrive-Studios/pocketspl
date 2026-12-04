@@ -339,6 +339,10 @@ esp-web-install-button button{font:inherit}
       <button class="b ic" type="button" id="btnCsv" title="Export as CSV for Excel (not encrypted)"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M8 11V7M6 8.5l2-1.5 2 1.5"/></svg></button>
     </div>
     <div class="canvas">
+      <div class="notice" id="oldReg" hidden style="flex-direction:column;align-items:stretch;gap:8px">
+        <div><b style="color:var(--ink)">There's an older register on this computer with a different password.</b> Its meters aren't in this list yet. Type that password to add them, or discard it.</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap"><input type="password" id="oldPw" placeholder="The older register's password" aria-label="The older register's password" autocomplete="off" style="width:220px">
+          <button class="b pri" type="button" id="btnOldMerge">Add its meters</button><button class="b ghost" type="button" id="btnOldDrop">Discard it</button></div></div>
       <div class="notice" id="webSync" hidden style="flex-direction:column;align-items:stretch;gap:8px">
         <div><b style="color:var(--ink)">Sync with the Mac app.</b> Connect this page to the same register on GitHub, so a change here shows in the app and a change in the app shows here. You do this once per browser.</div>
         <div>1. <button class="b" type="button" id="btnMakeTok">Make a token on GitHub</button> On that page set <b>Repository access</b> to <b>Only select repositories</b> and pick <b>pocketspl-workshop-data</b>. Contents is already set to Read and write. Press Generate token and copy it.</div>
@@ -459,7 +463,9 @@ let opening=false,loopDone=null;
 async function connect(p,quiet){                // p = a port already allowed (auto-connect); none = ask
   if(port||opening)return;opening=true;
   try{
-    try{const np=p||await navigator.serial.requestPort();clearMeter();await np.open({baudRate:115200});port=np;}
+    try{const np=p||await navigator.serial.requestPort();clearMeter();await np.open({baudRate:115200,bufferSize:4096});
+      if(fwOpen()){await np.close().catch(()=>{});return;}   // the Firmware page opened meanwhile: it needs the port
+      port=np;}
     catch(e){if(e.name!=="NotFoundError"&&!quiet)toast(/already open/i.test(e.message)?"That port is busy. Close the firmware loader or the browser tab using it, then try again":"Couldn't open the port: "+e.message);port=null;return;}
     writer=port.writable.getWriter();alive=true;setConnected(true);loopDone=readLoop();
     setTimeout(readInfo,600);
@@ -471,8 +477,8 @@ async function disconnect(){
   try{w&&w.releaseLock();}catch(e){}
   for(let i=0;i<5&&p;i++){try{await p.close();break;}catch(e){await new Promise(r=>setTimeout(r,150));}}
   reader=null;setConnected(false);clearMeter();}
-function lostMeter(){if(!port&&!alive)return;alive=false;const p=port;port=null;writer=null;reader=null;
-  try{p&&p.close().catch(()=>{});}catch(e){}stopLive();setConnected(false);clearMeter();toast("Meter unplugged");}
+function lostMeter(){if(!port&&!alive)return;alive=false;const p=port,w=writer;port=null;writer=null;reader=null;
+  try{w&&w.releaseLock();}catch(e){}try{p&&p.close().catch(()=>{});}catch(e){}stopLive();setConnected(false);clearMeter();toast("Meter unplugged");}
 async function readLoop(){
   const dec=new TextDecoder();let buf="";const p=port;
   while(p&&p.readable&&alive&&port===p){
@@ -480,7 +486,8 @@ async function readLoop(){
     try{for(;;){const {value,done:d}=await reader.read();if(d)break;buf+=dec.decode(value,{stream:true});
       let i;while((i=buf.indexOf("\n"))>=0){const line=buf.slice(0,i).replace(/\r$/,"");buf=buf.slice(i+1);
         if(!/^Level /.test(line))logLine(line);lineSubs.slice().forEach(f=>f(line));}}}
-    catch(e){break;}
+    catch(e){if(!alive||port!==p||e.name==="NetworkError")break;   // unplugged; other read errors (buffer overrun etc.) just carry on
+      await new Promise(r=>setTimeout(r,50));}
     finally{try{reader.releaseLock();}catch(e){}}
   }
   if(alive)lostMeter();}
@@ -572,8 +579,8 @@ $("btnSend").onclick=()=>{const c=$("cmd").value.trim();if(c){send(c).catch(e=>t
 $("cmd").addEventListener("keydown",e=>{if(e.key==="Enter")$("btnSend").click();});
 $("btnClear").onclick=()=>$("log").textContent="";
 
-/* ---------- firmware loader: built into the Mac app, from unpkg on the website ---------- */
-(function(){const base=window.workshopApp?"./ewt/":"https://unpkg.com/esp-web-tools@10.1.1/dist/web/";
+/* ---------- firmware loader: esp-web-tools, bundled in the app and on the website ---------- */
+(function(){const base="./ewt/";   // bundled with the app, and served from the same site on the web (no third-party code)
   import(base+"install-button.js").catch(e=>{fwMsg("Couldn't start the firmware loader ("+e.message+"). Use Open in browser.");});})();
 function fwMsg(t){const e=$("fwMsg");if(e){e.textContent=t;e.hidden=!t;}}
 addEventListener("unhandledrejection",e=>{if(!$("fwMsg"))return;const page=document.querySelector('[data-page="firmware"]');if(page&&!page.hidden)fwMsg("Firmware loader error: "+((e.reason&&e.reason.message)||e.reason||"unknown"));});
@@ -598,12 +605,12 @@ async function loadKeyText(txt,remember){
     const j=await crypto.subtle.exportKey("jwk",k);const pub=[4,...fromB64u(j.x),...fromB64u(j.y)].map(x=>x.toString(16).padStart(2,"0")).join("");
     if(pub!==PUB_HEX){keyState("This key doesn't match the meters. Wrong file?","bad");return false;}
     signKey=await crypto.subtle.importKey("pkcs8",raw,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
-    if(remember)V.set("key",b);
+    if(remember){V.set("key",b);V.set("keyAt",Date.now());}
     keyState(remember?"Key loaded and remembered on this computer":"Key loaded (until you close this page)","ok");$("btnForget").hidden=!remember;return true;}
   catch(e){keyState("Couldn't read the key: "+e.message,"bad");return false;}}
 function keyState(t,c){const e=$("keyState");e.textContent=t;e.className="pill "+(c||"");}
 $("keyFile").onchange=async e=>{const f=e.target.files[0];if(!f)return;loadKeyText(await f.text(),$("keyRemember").checked);e.target.value="";};
-$("btnForget").onclick=()=>{V.del("key");signKey=null;$("btnForget").hidden=true;keyState("No key loaded","");toast("Key removed from this computer");};
+$("btnForget").onclick=()=>{V.del("key");V.set("keyGoneAt",Date.now());signKey=null;$("btnForget").hidden=true;keyState("No key loaded","");toast("Key removed from this computer");};
 
 $("btnUseMeter").onclick=()=>{if(meter.lid){$("lid").value=meter.lid;}else toast("Read the meter first (needs firmware 1.1.68+)");};
 $("btnMake").onclick=async()=>{const msg=$("codeMsg");
@@ -673,7 +680,7 @@ async function webTokenCheck(token){
   if(!(await r.json()).private)return {ok:false,error:"The repo "+GH_REPO+" is public. Make it private on GitHub first."};
   return {ok:true,login};}
 function updWebSyncUi(){if(APP)return;$("webSync").hidden=!!SYNC||!vault;$("ghLine").hidden=!SYNC;if(SYNC){$("ghLogin").textContent=SYNC.login;$("ghSignOut").textContent="Stop syncing";}}
-let remote=null, remoteSha=null, pushT=0, pullTimer=0, pushing=false;
+let remote=null, remoteSha=null, pushT=0, pullTimer=0, pushing=false, dirty=false;
 function setSync(t,c,why){const e=$("syncPill");if(!e)return;e.hidden=!SYNC;e.textContent=t;e.className="pill"+(c?" "+c:"");
   e.title=why?why+"\nClick to try again now.":"Register sync through your GitHub account";e.style.cursor=SYNC?"pointer":"";}
 function syncFail(r){if(r.error==="signedOut"&&SYNC&&SYNC.web){      // the website's token was revoked or expired
@@ -688,27 +695,46 @@ $("syncPill")&&($("syncPill").onclick=async()=>{if(!SYNC||!vault||pushing)return
 function saveVault(noPush){clearTimeout(saveT);saveT=setTimeout(async()=>{if(!vault||!vkey)return;
   try{localStorage.setItem("pspl_vault",JSON.stringify(await sealWith(vkey,vsalt,vault)));}catch(e){toast("Couldn't save: "+e.message);}
   if(SYNC&&!noPush)schedulePush();},150);}
-function schedulePush(){clearTimeout(pushT);setSync("Saving…","warn");pushT=setTimeout(pushNow,1200);}
-async function pushNow(retry){if(!SYNC||!vault||pushing)return;pushing=true;
-  try{const r=await SYNC.vaultPush(localStorage.getItem("pspl_vault"),remoteSha);
-    if(r.ok){remoteSha=r.sha;setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
-    else if(r.conflict&&!retry){pushing=false;await pullMerge(true);return pushNow(true);}
-    else{syncFail(r);if(r.error!=="signedOut"){clearTimeout(pushT);pushT=setTimeout(pushNow,60000);}}}
-  finally{pushing=false;}}
+function schedulePush(){dirty=true;clearTimeout(pushT);setSync("Saving…","warn");pushT=setTimeout(pushNow,1200);}
+async function pushNow(retry){                   // encrypts what's in memory now (never a half-saved copy) and uploads it
+  if(!SYNC||!vault||!vkey)return;if(pushing){dirty=true;return;}
+  clearTimeout(pushT);pushing=true;dirty=false;let conflict=false;const V0=vault;
+  try{const content=JSON.stringify(await sealWith(vkey,vsalt,vault));
+    if(vault!==V0||!vault)return;                 // locked or replaced meanwhile
+    try{localStorage.setItem("pspl_vault",content);}catch(e){}
+    const r=await SYNC.vaultPush(content,remoteSha);
+    if(r.ok)remoteSha=r.sha;
+    else if(r.conflict&&!retry)conflict=true;
+    else{syncFail(r);if(r.error!=="signedOut"){clearTimeout(pushT);pushT=setTimeout(pushNow,60000);}return;}}
+  catch(e){setSync("Not synced","bad",e.message);return;}
+  finally{pushing=false;}
+  if(conflict){await pullMerge(true);return pushNow(true);}   // someone else saved first: merge theirs, then send both
+  if(dirty){dirty=false;return pushNow();}                      // changed again while uploading
+  if(vault)setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
+function vaultSig(v){return JSON.stringify([(v.meters||[]).map(m=>m.id+":"+(m.updated||0)).sort(),(v.deleted||[]).map(d=>d.id).sort(),
+  (v.codes||[]).map(c=>c.code).sort(),!!v.key,v.keyGoneAt||0]);}
 function mergeVault(a,b){const out=Object.assign({},b,a);
   const del={};[...(a.deleted||[]),...(b.deleted||[])].forEach(d=>{if(!del[d.id]||del[d.id]<d.at)del[d.id]=d.at;});
   const M={};[...(b.meters||[]),...(a.meters||[])].forEach(m=>{const o=M[m.id];if(!o||(m.updated||0)>=(o.updated||0))M[m.id]=m;});
   out.meters=Object.values(M).filter(m=>!(del[m.id]&&del[m.id]>=(m.updated||0)));
   out.deleted=Object.entries(del).map(([id,at])=>({id,at})).filter(d=>Date.now()-d.at<365*864e5);
   const C={};[...(a.codes||[]),...(b.codes||[])].forEach(c=>{C[c.code]=C[c.code]||c;});out.codes=Object.values(C).sort((x,y)=>(y.d||"").localeCompare(x.d||""));
-  out.key=a.key||b.key;["lastBackup","changedSince"].forEach(k=>out[k]=Math.max(a[k]||0,b[k]||0));return out;}
+  const ka=Math.max(a.keyAt||0,a.keyGoneAt||0),kb=Math.max(b.keyAt||0,b.keyGoneAt||0),kw=ka>=kb?a:b;   // newest key change wins
+  out.key=kw.key||(ka===kb&&!(a.keyGoneAt||b.keyGoneAt)?(a.key||b.key):undefined);if(!out.key)delete out.key;
+  out.keyAt=Math.max(a.keyAt||0,b.keyAt||0);out.keyGoneAt=Math.max(a.keyGoneAt||0,b.keyGoneAt||0);
+  ["lastBackup","changedSince"].forEach(k=>out[k]=Math.max(a[k]||0,b[k]||0));return out;}
 async function pullMerge(quiet){if(!SYNC||!vault)return;const r=await SYNC.vaultPull();
   if(!r.ok){syncFail(r);return;}
-  if(!r.exists){if(!remoteSha)schedulePush();return;}
+  if(!r.exists){remoteSha=null;schedulePush();return;}       // no file on GitHub (new, or deleted there): put ours up
   if(r.sha===remoteSha)return;
   try{const box=JSON.parse(r.content);if(box.salt!==b64(vsalt)){setSync("The register on GitHub has a different password","bad");return;}
-    const before=JSON.stringify(vault);vault=mergeVault(vault,await openWith(vkey,box));remoteSha=r.sha;
-    saveVault(true);if(JSON.stringify(vault)!==before){renderReg();renderCodes();if(editId&&!$("regEdit").hidden)openEdit(editId);}
+    const theirs=await openWith(vkey,box);if(!vault)return;
+    const before=JSON.stringify(vault),edBefore=editId&&JSON.stringify((vault.meters||[]).find(m=>m.id===editId)||null);
+    vault=mergeVault(vault,theirs);remoteSha=r.sha;
+    saveVault(true);if(JSON.stringify(vault)!==before){renderReg();renderCodes();
+      if(editId&&!$("regEdit").hidden&&JSON.stringify((vault.meters||[]).find(m=>m.id===editId)||null)!==edBefore){
+        if(edDirty)toast("This meter was changed on another device. Save to keep your changes, or close to see theirs.");else openEdit(editId);}}
+    if(vaultSig(vault)!==vaultSig(theirs)){schedulePush();return;}  // we have changes GitHub doesn't: send them
     if(!quiet)setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
   catch(e){setSync("Couldn't read the register on GitHub","bad");}}
 function lock(){if(!APP)SYNC=null;vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
@@ -741,7 +767,8 @@ $("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)ret
       const k=await deriveKey(pw,ub64(box.salt));let data;try{data=await openWith(k,box);}catch(x){err.textContent="That password isn't right.";return;}
       vsalt=ub64(box.salt);vkey=k;vault=data;remoteSha=remote.sha;
       if(raw){try{const lb=JSON.parse(raw);if(lb.salt===box.salt)vault=mergeVault(await openWith(k,lb),vault);
-        else{const lk=await deriveKey(pw,ub64(lb.salt));vault=mergeVault(await openWith(lk,lb),vault);}}catch(x){}}
+        else{const lk=await deriveKey(pw,ub64(lb.salt));vault=mergeVault(await openWith(lk,lb),vault);}}
+        catch(x){localStorage.setItem("pspl_vault_old",raw);}}   // a copy under another password: keep it aside, don't lose it
       saveVault();afterUnlock();return;}
     if(!raw){ if(pw.length<8){err.textContent="Use at least 8 characters.";return;} if(pw!==$("lkPw2").value){err.textContent="The two passwords don't match.";return;}
       vsalt=crypto.getRandomValues(new Uint8Array(16));vkey=await deriveKey(pw,vsalt);
@@ -760,8 +787,16 @@ function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){
   renderCodes();renderReg();bump();
   if(SYNC){setSync(remoteSha?"Synced":"Saving…",remoteSha?"ok":"warn");clearInterval(pullTimer);pullTimer=setInterval(()=>pullMerge(),60000);
     SYNC.ghStatus().then(st=>{$("ghLine").hidden=false;$("ghLogin").textContent=st.login;});if(!remoteSha)pullMerge();}
-  updWebSyncUi();
+  updWebSyncUi();$("oldReg").hidden=!localStorage.getItem("pspl_vault_old");
+  if(!$("oldReg").hidden)toast("An older register with a different password was kept aside: see Register");
   if(APP)checkForUpdate();}
+$("btnOldMerge").onclick=async()=>{const raw=localStorage.getItem("pspl_vault_old");if(!raw||!vault)return;
+  try{const b=JSON.parse(raw);const d=await openWith(await deriveKey($("oldPw").value,ub64(b.salt)),b);
+    (d.meters||[]).forEach(m=>m.updated=Math.max(m.updated||0,1));vault=mergeVault(vault,d);localStorage.removeItem("pspl_vault_old");
+    $("oldPw").value="";$("oldReg").hidden=true;renderReg();renderCodes();saveVault();toast("Added the older register's meters");}
+  catch(e){toast("That isn't the older register's password");}};
+let oldArm=0;$("btnOldDrop").onclick=()=>{if(Date.now()-oldArm>4000){oldArm=Date.now();toast("Press Discard again to delete the older register for good");return;}
+  localStorage.removeItem("pspl_vault_old");$("oldReg").hidden=true;toast("Discarded");};
 /* app updates: checked when the app opens and every 6 hours */
 let updInfo=null;
 async function checkForUpdate(){if(!APP||!APP.checkUpdate)return;const u=await APP.checkUpdate();updInfo=u;if(!u||!u.newer)return;
@@ -828,8 +863,9 @@ function renderReg(){if(!vault)return;const L=V.get("meters",[]),q=$("regSearch"
   const lb=V.get("lastBackup",0),dirty=V.get("changedSince",0)>lb;$("bkState").textContent=!L.length?"":!lb?"Not backed up yet.":"Last backup "+fmtD(localISO(new Date(lb)))+(dirty?", with changes since.":".");
   $("bkState").style.color=L.length&&(!lb||(dirty&&Date.now()-lb>7*864e5))?"var(--bad)":"";}
 $("regSearch").oninput=renderReg;$("regFilter").onchange=renderReg;
-let editId=null;
-function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return;editId=id;$("regEdit").hidden=false;$("edTitle").textContent=m.serial||"New meter";
+let editId=null,edDirty=false;
+$("regEdit").addEventListener("input",()=>{edDirty=true;});$("regEdit").addEventListener("change",()=>{edDirty=true;});
+function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return;editId=id;edDirty=false;$("regEdit").hidden=false;$("edTitle").textContent=m.serial||"New meter";
   $("edSerial").value=m.serial;$("edLid").value=m.lid;$("edModel").value=m.model;$("edBoard").value=m.board;$("edFw").value=m.fw;$("edBuilt").value=m.built||"";$("edCal").value=m.cal;
   $("edStatus").value=m.status;$("edCust").value=m.customer;$("edCompany").value=m.company||"";$("edPlace").value=m.place||"";$("edContact").value=m.contact;$("edSold").value=m.sold||"";$("edWarr").value=fmtD(warrantyEnd(m.sold));$("edNotes").value=m.notes;
   $("edPlugins").querySelectorAll("input").forEach(c=>c.checked=m.plugins.includes(c.value));
@@ -853,7 +889,11 @@ let delArm=0;$("edDelete").onclick=()=>{if(Date.now()-delArm>4000){delArm=Date.n
 $("edMakeCode").onclick=()=>{const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid.length!==12)return toast("Add its Licence ID first");$("lid").value=lid;show("licences");};
 $("btnAddNew").onclick=()=>{const m=newMeter();V.get("meters",[]).push(m);V.set("changedSince",Date.now());saveMeters();openEdit(m.id);$("edSerial").focus();};
 $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter first");const L=V.get("meters",[]);
-  let m=L.find(x=>x.serial===meter.serial)||(meter.lid&&L.find(x=>x.lid===meter.lid));const isNew=!m;if(!m){m=newMeter();L.push(m);}
+  let m=meter.lid&&L.find(x=>x.lid===meter.lid);
+  if(!m){const same=L.find(x=>x.serial===meter.serial);
+    if(same&&same.lid&&meter.lid&&same.lid!==meter.lid)return toast(meter.serial+" is already another board in the register ("+(same.customer||same.place||"different Licence ID")+"). Give this one a new serial number first.");
+    m=same;}
+  const isNew=!m;if(!m){m=newMeter();L.push(m);}
   Object.assign(m,{serial:meter.serial,lid:meter.lid||m.lid,model:meter.model==="PS-1W"?"PS-1W":"PS-1",board:meter.board&&meter.board!=="?"?meter.board:m.board,fw:meter.fw,cal:meter.fcal==="not saved"?m.cal:(+meter.fcal).toFixed(2),updated:Date.now()});
   V.set("changedSince",Date.now());saveMeters();tick("reg");openEdit(m.id);toast(isNew?"Added "+m.serial:"Updated "+m.serial);};
 function renderRegRow(){$("btnAddConn").disabled=!meter.serial;}
@@ -889,7 +929,12 @@ $("restoreFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";
       if(pw){try{data=await openWith(await deriveKey(pw,ub64(box.salt)),box);}catch(y){}}}
     if(!data){$("rsPw").hidden=false;$("rsPw").focus();toast("That backup has a different password. Type it in the box, then restore again");return;}
     $("rsPw").value="";$("rsPw").hidden=true;
-    const L=V.get("meters",[]);let added=0,upd=0;(data.meters||[]).forEach(m=>{const i=L.findIndex(x=>x.serial===m.serial);if(i<0){L.push(m);added++;}else if((m.updated||0)>(L[i].updated||0)){L[i]=m;upd++;}});
+    const L=V.get("meters",[]),D=V.get("deleted",[]),back=new Set();let added=0,upd=0;
+    (data.meters||[]).forEach(m=>{let i=L.findIndex(x=>x.id===m.id);if(i<0)i=L.findIndex(x=>x.serial&&x.serial===m.serial);
+      const was=D.some(d=>d.id===m.id);
+      if(i<0){L.push(Object.assign({},m,{updated:Date.now()}));back.add(m.id);added++;}
+      else if(was||(m.updated||0)>(L[i].updated||0)){L[i]=Object.assign({},m,{id:L[i].id,updated:Date.now()});back.add(L[i].id);upd++;}});
+    V.set("deleted",D.filter(d=>!back.has(d.id)));               // restored meters stay restored on every device
     const C=V.get("codes",[]);(data.codes||[]).forEach(c=>{if(!C.some(x=>x.code===c.code))C.push(c);});V.set("codes",C);if(data.key&&!V.get("key",null))V.set("key",data.key);
     saveMeters();renderCodes();toast("Restored: "+added+" added, "+upd+" updated");}
   catch(x){toast("That file isn't a Workshop backup");}};

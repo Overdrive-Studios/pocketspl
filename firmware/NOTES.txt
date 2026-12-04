@@ -1,3 +1,4 @@
+v1.1.76 - Fixes from a full review: the settings PIN now covers the mixer/MTX settings and slows down guessing; changing mixer/MTX settings or a dropped connection no longer leaves the desk turned down; limit changes and new venues during a scheduled event stick; scheduled logs get real times; the venue name only shows while its settings are in use; calibration can't be set to an invalid value; factory reset clears gig names; the log is saved before a flat-battery shutdown.
 v1.1.75 - Limit alarm: set where it turns amber as well as red (the limit), and both are saved per venue. Moving the limit moves amber with it.
 v1.1.74 - Venues: save limit settings per venue (up to 8) and pick one on the phone; the venue name shows on the meter and goes in the log. Clip warning only when clipping is frequent enough to matter (over 0.2% of samples), not for the odd peak.
 v1.1.73 - The 10-hour level graph is now on every meter, 4MB and 8MB.

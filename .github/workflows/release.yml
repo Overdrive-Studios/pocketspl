@@ -76,6 +76,9 @@ jobs:
           cat site/latest.json
           sed "s/__VERSION__/$VER/g" web/index.html > site/index.html          # the help page
           cp web/workshop.html site/workshop.html                              # the Workshop app (no secrets in it)
+          # the Workshop's firmware loader, served from this site instead of a third-party CDN (pinned version)
+          (cd /tmp && npm pack esp-web-tools@10.1.1 >/dev/null && tar xzf esp-web-tools-10.1.1.tgz) && cp -r /tmp/package/dist/web site/ewt
+          test -f site/ewt/install-button.js
           # USB repair (ESP Web Tools): whole-flash images, one per board
           for B in 8 4; do
             M=out$B/PocketSPL.ino.merged.bin
