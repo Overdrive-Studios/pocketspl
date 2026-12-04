@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.76"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.77"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3680,10 +3680,11 @@ String venueName(const String& raw) {          // tidy a name typed on the phone
 }
 void venueUse(int i) {                         // the alarm takes this venue's settings (and keeps them after an event ends)
   if (i < 0 || i >= venCount) return;
-  limOn = true; limDb = venues[i].db; limWin = venues[i].win; limW = venues[i].w; limGap = venues[i].gap; limState = 0;
-  if (limOverride) { baseLimOn = true; baseLimDb = venues[i].db; }
+  limWin = venues[i].win; limW = venues[i].w; limGap = venues[i].gap; limState = 0;
+  if (limOverride) { baseLimOn = true; baseLimDb = venues[i].db; }   // an event's own limit stays until the event ends
+  else { limOn = true; limDb = venues[i].db; }
   venAct = i; venuesSave(); savePrefs();
-  String mk = String("Venue: ") + venues[i].name; strlcpy(pendingMark, mk.c_str(), sizeof(pendingMark)); pendingMarkSet = true;
+  strlcpy(pendingMark, venues[i].name, sizeof(pendingMark)); pendingMarkSet = true;   // the venue's name goes in the log (fits the 24 characters)
 }
 
 void savePrefs() {
@@ -5305,7 +5306,7 @@ const char PAGE[] PROGMEM =
 "function savePin(v){ try{ if(v) sessionStorage.setItem(\"pocketspl-pin\",v); else sessionStorage.removeItem(\"pocketspl-pin\"); }catch(e){} window.__pin=v; }\n"
 "function pinQ(){ const v=getPin(); return v?\"&pin=\"+encodeURIComponent(v):\"\"; }\n"
 "async function set(q, msg){ const good=await call(\"/api/set?\"+q+pinQ()); render();\n"
-"  if(good && st.denied){ toast(\"Locked: enter the PIN in Settings → General → Lock\"); return false; }\n"
+"  if(good && st.denied){ if(getPin()) savePin(\"\"); pinVerified=false; toast(st.pinwait?\"Too many wrong PINs: wait \"+st.pinwait+\" s\":\"Locked: enter the PIN in Settings → General → Lock\"); return false; }\n"
 "  toast(good?(msg||\"Saved\"):\"Not connected\"); return good; }\n"
 "\n"
 "document.querySelectorAll(\"#segW button\").forEach(b=>b.onclick=()=>set(\"w=\"+b.dataset.v, W[b.dataset.v]));\n"
@@ -5698,7 +5699,7 @@ const char PAGE[] PROGMEM =
 "  if(await set(\"lockset=\"+v,\"Settings locked\")){ savePin(v); pinVerified=true; $(\"pinNew\").value=\"\"; } renderLock(); };\n"
 "$(\"unlockBtn\").onclick=async()=>{ const v=$(\"pinIn\").value.trim(); if(!v) return;\n"
 "  const good=await call(\"/api/set?pincheck=1&pin=\"+encodeURIComponent(v));\n"
-"  if(good && st.pinok){ savePin(v); pinVerified=true; $(\"pinIn\").value=\"\"; toast(\"Unlocked on this phone\"); } else toast(\"Wrong PIN\");\n"
+"  if(good && st.pinok){ savePin(v); pinVerified=true; $(\"pinIn\").value=\"\"; toast(\"Unlocked on this phone\"); } else toast(st&&st.pinwait?\"Too many wrong PINs: wait \"+st.pinwait+\" s, then try again\":\"Wrong PIN\");\n"
 "  renderLock(); };\n"
 "$(\"relockBtn\").onclick=()=>{ savePin(\"\"); pinVerified=false; renderLock(); toast(\"Locked again\"); };\n"
 "$(\"lockRemove\").onclick=async()=>{ if(!confirm(\"Remove the lock? Anyone on the meter's WiFi can then change the settings.\")) return;\n"
@@ -6237,8 +6238,8 @@ static void jnum(String& s, const char* key, bool valid, float v) {
 }
 
 // plugins (defined further down)
-extern MtxCfg mtxPend; extern volatile bool mtxPendSet; MtxCfg mtxCfgNow(); void mtxSaveCfg(const MtxCfg& c);
-extern MixCfg mixPend; extern volatile bool mixPendSet; MixCfg mixCfgNow(); void mixSaveCfg(const MixCfg& c);
+extern MtxCfg mtxPend; extern volatile bool mtxPendSet; extern volatile uint32_t mtxPendSeq; MtxCfg mtxCfgNow(); void mtxSaveCfg(const MtxCfg& c);
+extern MixCfg mixPend; extern volatile bool mixPendSet; extern volatile uint32_t mixPendSeq; MixCfg mixCfgNow(); void mixSaveCfg(const MixCfg& c);
 String pluginsJson(); bool licenceValid(const char* plugId, const String& code); int pluginIndex(const String& id);
 void pluginsLoad(); void mtxSave(); extern bool mtxOn; extern String mtxIp; extern uint8_t mtxModel, mtxTarget, mtxIdx, mtxStepDb, mtxMaxCutDb, mtxRecMin;
 extern String mtxAddrCustom; extern volatile bool mtxTestReq, mtxReconnect; extern bool plugOn[8];
@@ -6316,6 +6317,7 @@ void sendState() {
   s += "\"allast\":\""; s += jsonEsc(alLast); s += "\",\"online\":"; s += netOnline() ? "true," : "false,";
   if (lastDenied) s += "\"denied\":true,";
   if (lastPinOk) s += "\"pinok\":true,";
+  { uint32_t w = pinWaitMs(); if (w) { s += "\"pinwait\":"; s += String((w + 999) / 1000); s += ","; } }
   s += "\"tc\":"; s += termsOk >= TERMS_VERSION ? "true," : "false,";
   s += pluginsJson();
   lastDenied = false; lastPinOk = false;
@@ -6385,13 +6387,14 @@ bool validVersion(const String& v) {
 bool updateWaiting() { return latestFw.length() && verCmp(latestFw, FW_VERSION) > 0; }
 // A wrong PIN 3 times in a row makes the meter ignore PINs for 1 s, then 2, 4 ... up to 32 s, so all 10,000
 // can't be tried in a few minutes. Requests without a PIN don't count.
-uint32_t pinBlockUntil = 0; uint8_t pinFails = 0;
+uint32_t pinBlockAt = 0, pinBlockMs = 0; uint8_t pinFails = 0;
+uint32_t pinWaitMs() { if (!pinBlockMs) return 0; uint32_t e = millis() - pinBlockAt; if (e >= pinBlockMs) { pinBlockMs = 0; return 0; } return pinBlockMs - e; }
 bool pinOk() {
   if (lockPin.length() == 0) return true;
-  if ((int32_t)(millis() - pinBlockUntil) < 0) return false;
+  if (pinWaitMs()) return false;
   String p = server.arg("pin");
   if (p == lockPin) { pinFails = 0; return true; }
-  if (p.length()) { if (pinFails < 10) pinFails++; if (pinFails >= 3) pinBlockUntil = millis() + (1000UL << min((int)pinFails - 3, 5)); }
+  if (p.length()) { if (pinFails < 10) pinFails++; if (pinFails >= 3) { pinBlockAt = millis(); pinBlockMs = 1000UL << min((int)pinFails - 3, 5); } }
   return false;
 }
 bool validPin(const String& p) {
@@ -6446,7 +6449,7 @@ void handleSet() {
     if (server.hasArg("mtxmax")) { n.max = constrain(server.arg("mtxmax").toInt(), 3, 20); ch = true; }
     if (server.hasArg("mtxrec")) { n.rec = constrain(server.arg("mtxrec").toInt(), 1, 15); ch = true; }
     if (server.hasArg("mtxadr")) { String v = server.arg("mtxadr"); v.trim(); if (v.length() > 80 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "That address doesn't look right"); return; } n.adr = v; ch = true; }
-    if (ch) { mtxPend = n; mtxPendSet = true; mtxSaveCfg(n); }
+    if (ch) { mtxPend = n; mtxPendSet = true; mtxPendSeq++; mtxSaveCfg(n); }
     if (server.hasArg("mtxtest")) mtxTestReq = true;
   }
   {                                          // mixer control plugins (one set of settings, whichever desk is chosen)
@@ -6464,7 +6467,7 @@ void handleSet() {
     if (server.hasArg("mixuser")) { String v = server.arg("mixuser"); v.trim(); if (v.length() > 32 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "No spaces in the user name"); return; } n.user = v; ch = true; }
     if (server.hasArg("mixpin")) { String v = server.arg("mixpin"); v.trim(); if (v.length() > 16 || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "That PIN doesn't look right"); return; } n.pin = v; ch = true; }
     if (server.hasArg("mixadr")) { String v = server.arg("mixadr"); v.trim(); if (v.length() > 48 || (v.length() && v[0] != '/') || v.indexOf(' ') >= 0) { server.send(400, "text/plain", "OSC addresses start with / (like /main/st/mix/fader)"); return; } n.adr = v; ch = true; }
-    if (ch) { mixPend = n; mixPendSet = true; mixSaveCfg(n); }
+    if (ch) { mixPend = n; mixPendSet = true; mixPendSeq++; mixSaveCfg(n); }
     if (server.hasArg("mixtest")) mixTestReq = true;
   }
   if (server.hasArg("tcok")) {               // terms of use accepted on the phone (first time the app is opened)
@@ -6702,7 +6705,7 @@ volatile int mtxBase = -32768, mtxCut = 0;   // starting level (dB x100) and how
 volatile int mtxLast = -32768;               // last level the meter set or read
 char mtxMsg[140] = "Off";
 void mtxSetMsg(const String& m) { strlcpy(mtxMsg, m.c_str(), sizeof(mtxMsg)); }
-MtxCfg mtxPend; volatile bool mtxPendSet = false;
+MtxCfg mtxPend; volatile bool mtxPendSet = false; volatile uint32_t mtxPendSeq = 0;
 MtxCfg mtxCfgNow() { MtxCfg c; c.on = mtxOn; c.model = mtxModel; c.tgt = mtxTarget; c.idx = mtxIdx; c.step = mtxStepDb; c.max = mtxMaxCutDb; c.rec = mtxRecMin; c.ip = mtxIp; c.adr = mtxAddrCustom; return c; }
 void mtxCfgApply(const MtxCfg& c) { mtxOn = c.on; mtxModel = c.model; mtxTarget = c.tgt; mtxIdx = c.idx; mtxStepDb = c.step; mtxMaxCutDb = c.max; mtxRecMin = c.rec; mtxIp = c.ip; mtxAddrCustom = c.adr; }
 bool mtxSameZone(const MtxCfg& a, const MtxCfg& b) { return a.on == b.on && a.model == b.model && a.tgt == b.tgt && a.idx == b.idx && a.ip == b.ip && a.adr == b.adr; }
@@ -6754,12 +6757,12 @@ void mtxTask(void*) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(200));
     if (mtxPendSet) {                          // new settings from the phone
-      MtxCfg n; { MuxLock g(plugMux); n = mtxPend; mtxPendSet = false; }
+      MtxCfg n; uint32_t seq; { MuxLock g(plugMux); n = mtxPend; seq = mtxPendSeq; }   // stays pending (and shown) until applied
       if (!mtxSameZone(mtxCfgNow(), n)) {      // a different MTX, zone or output: put this one back where it was first
         if (c.connected() && mtxConn == 2 && mtxCut > 0 && mtxBase > -13800) { String r; mtxCmd(c, "set " + mtxAddr() + " 0 0 " + String(mtxBase), r, "set"); }
         c.stop(); mtxCut = 0; mtxBase = -32768; mtxConn = 0; keepCut = 0;
       }
-      { MuxLock g(plugMux); mtxCfgApply(n); }
+      { MuxLock g(plugMux); mtxCfgApply(n); if (mtxPendSeq == seq) mtxPendSet = false; }   // a newer change waits for the next round
     }
     bool want = pluginActive("mtx") && mtxOn && mtxIp.length() && netOnline();
     if (!want) {
@@ -6821,7 +6824,7 @@ void mixSetMsg(const String& m) { strlcpy(mixMsg, m.c_str(), sizeof(mixMsg)); }
 const int MIX_NOLEVEL = -32768;
 // Settings changed on the phone wait here until the plugin task takes them, so it can first put the desk back to
 // where it was (with the old settings) before switching. The phone sees the new settings straight away.
-MixCfg mixPend; volatile bool mixPendSet = false;
+MixCfg mixPend; volatile bool mixPendSet = false; volatile uint32_t mixPendSeq = 0;
 MixCfg mixCfgNow() { MixCfg c; c.on = mixOn; c.kind = mixKind; c.tgt = mixTgt; c.idx = mixIdx; c.step = mixStepDb; c.max = mixMaxCutDb; c.rec = mixRecMin; c.ch = mixMidiCh;
   c.ip = mixIp; c.name = mixName; c.user = mixUser; c.pin = mixPin; c.adr = mixAdr; return c; }
 void mixCfgApply(const MixCfg& c) { mixOn = c.on; mixKind = c.kind; mixTgt = c.tgt; mixIdx = c.idx; mixStepDb = c.step; mixMaxCutDb = c.max; mixRecMin = c.rec; mixMidiCh = c.ch;
@@ -6973,12 +6976,12 @@ void mixTask(void*) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(200));
     if (mixPendSet) {                          // new settings from the phone
-      MixCfg n; { MuxLock g(plugMux); n = mixPend; mixPendSet = false; }
+      MixCfg n; uint32_t seq; { MuxLock g(plugMux); n = mixPend; seq = mixPendSeq; }   // stays pending (and shown) until applied
       if (!mixSameDesk(mixCfgNow(), n)) {      // a different desk or fader: put this one back where it was first
         if (linked && mixCut > 0) { if (mixKind == MX_SQ) sqStep(false, mixCut / 100); else if (mixBase > -9000) setLevel(mixBase); delay(150); }
         mixCut = 0; drop(); keepCut = 0;
       }
-      { MuxLock g(plugMux); mixCfgApply(n); }
+      { MuxLock g(plugMux); mixCfgApply(n); if (mixPendSeq == seq) mixPendSet = false; }   // a newer change waits for the next round
     }
     bool licensed = pluginActive(MIX_PLUG[mixKind]);
     bool want = licensed && mixOn && mixIp.length() && netOnline();

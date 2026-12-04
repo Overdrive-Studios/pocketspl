@@ -464,7 +464,7 @@ async function connect(p,quiet){                // p = a port already allowed (a
   if(port||opening)return;opening=true;
   try{
     try{const np=p||await navigator.serial.requestPort();clearMeter();await np.open({baudRate:115200,bufferSize:4096});
-      if(fwOpen()){await np.close().catch(()=>{});return;}   // the Firmware page opened meanwhile: it needs the port
+      if(fwOpen()){await np.close().catch(()=>{});if(!quiet)toast("The firmware loader uses the meter on this page. Press Done first.");return;}   // the Firmware page needs the port
       port=np;}
     catch(e){if(e.name!=="NotFoundError"&&!quiet)toast(/already open/i.test(e.message)?"That port is busy. Close the firmware loader or the browser tab using it, then try again":"Couldn't open the port: "+e.message);port=null;return;}
     writer=port.writable.getWriter();alive=true;setConnected(true);loopDone=readLoop();
@@ -708,7 +708,7 @@ async function pushNow(retry){                   // encrypts what's in memory no
     else{syncFail(r);if(r.error!=="signedOut"){clearTimeout(pushT);pushT=setTimeout(pushNow,60000);}return;}}
   catch(e){setSync("Not synced","bad",e.message);return;}
   finally{pushing=false;}
-  if(conflict){await pullMerge(true);return pushNow(true);}   // someone else saved first: merge theirs, then send both
+  if(conflict){try{await pullMerge(true);}catch(e){setSync("Not synced","bad",e.message);return;}return pushNow(true);}   // someone else saved first: merge theirs, then send both
   if(dirty){dirty=false;return pushNow();}                      // changed again while uploading
   if(vault)setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
 function vaultSig(v){return JSON.stringify([(v.meters||[]).map(m=>m.id+":"+(m.updated||0)).sort(),(v.deleted||[]).map(d=>d.id).sort(),
@@ -719,8 +719,8 @@ function mergeVault(a,b){const out=Object.assign({},b,a);
   out.meters=Object.values(M).filter(m=>!(del[m.id]&&del[m.id]>=(m.updated||0)));
   out.deleted=Object.entries(del).map(([id,at])=>({id,at})).filter(d=>Date.now()-d.at<365*864e5);
   const C={};[...(a.codes||[]),...(b.codes||[])].forEach(c=>{C[c.code]=C[c.code]||c;});out.codes=Object.values(C).sort((x,y)=>(y.d||"").localeCompare(x.d||""));
-  const ka=Math.max(a.keyAt||0,a.keyGoneAt||0),kb=Math.max(b.keyAt||0,b.keyGoneAt||0),kw=ka>=kb?a:b;   // newest key change wins
-  out.key=kw.key||(ka===kb&&!(a.keyGoneAt||b.keyGoneAt)?(a.key||b.key):undefined);if(!out.key)delete out.key;
+  const ka=Math.max(a.keyAt||0,a.keyGoneAt||0),kb=Math.max(b.keyAt||0,b.keyGoneAt||0);   // newest key change wins
+  out.key=ka>kb?a.key:kb>ka?b.key:(a.key||b.key);if(!out.key)delete out.key;          // a tie: having the key wins, on every device
   out.keyAt=Math.max(a.keyAt||0,b.keyAt||0);out.keyGoneAt=Math.max(a.keyGoneAt||0,b.keyGoneAt||0);
   ["lastBackup","changedSince"].forEach(k=>out[k]=Math.max(a[k]||0,b[k]||0));return out;}
 async function pullMerge(quiet){if(!SYNC||!vault)return;const r=await SYNC.vaultPull();
@@ -876,7 +876,7 @@ function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return
 addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("regEdit").hidden){$("regEdit").hidden=true;editId=null;renderReg();}});
 $("edSold").onchange=()=>{$("edWarr").value=fmtD(warrantyEnd($("edSold").value));if($("edSold").value&&$("edStatus").value==="In stock")$("edStatus").value="Sold";};
 $("edClose").onclick=()=>{$("regEdit").hidden=true;editId=null;renderReg();};
-$("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);if(!m)return;
+$("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);if(!m)return;edDirty=false;
   const serial=$("edSerial").value.trim();if(!serial)return toast("Give it a serial number");
   if(L.some(x=>x.id!==m.id&&x.serial.toUpperCase()===serial.toUpperCase()))return toast("Another meter already has that serial");
   const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid&&lid.length!==12)return toast("The Licence ID is 12 characters, 0 to 9 and A to F");
@@ -935,7 +935,7 @@ $("restoreFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";
       if(i<0){L.push(Object.assign({},m,{updated:Date.now()}));back.add(m.id);added++;}
       else if(was||(m.updated||0)>(L[i].updated||0)){L[i]=Object.assign({},m,{id:L[i].id,updated:Date.now()});back.add(L[i].id);upd++;}});
     V.set("deleted",D.filter(d=>!back.has(d.id)));               // restored meters stay restored on every device
-    const C=V.get("codes",[]);(data.codes||[]).forEach(c=>{if(!C.some(x=>x.code===c.code))C.push(c);});V.set("codes",C);if(data.key&&!V.get("key",null))V.set("key",data.key);
+    const C=V.get("codes",[]);(data.codes||[]).forEach(c=>{if(!C.some(x=>x.code===c.code))C.push(c);});V.set("codes",C);if(data.key&&!V.get("key",null)){V.set("key",data.key);V.set("keyAt",Date.now());}
     saveMeters();renderCodes();toast("Restored: "+added+" added, "+upd+" updated");}
   catch(x){toast("That file isn't a Workshop backup");}};
 /* CSV */
