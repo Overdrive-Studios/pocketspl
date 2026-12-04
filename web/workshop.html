@@ -622,9 +622,10 @@ const APP=window.workshopApp||null;
 let remote=null, remoteSha=null, pushT=0, pullTimer=0, pushing=false;
 function setSync(t,c,why){const e=$("syncPill");if(!e)return;e.hidden=!APP;e.textContent=t;e.className="pill"+(c?" "+c:"");
   e.title=why?why+"\nClick to try again now.":"Register sync through your GitHub account";e.style.cursor=APP?"pointer":"";}
-function syncFail(r){if(r.error==="signedOut"){setSync("Signed out of GitHub","bad","Lock the app and sign in again.");return;}
+function syncFail(r){if(r.error==="signedOut"){setSync("Signed out of GitHub","bad","Click to sign in again.");return;}
   setSync(r.net?"Offline, will sync":"Not synced",r.net?"warn":"bad",r.error||"Unknown error");}
 $("syncPill")&&($("syncPill").onclick=async()=>{if(!APP||!vault||pushing)return;const e=$("syncPill");
+  if(e.textContent==="Signed out of GitHub"){lock();return;}
   if(/try again/.test(e.title))toast(e.title.split("\n")[0]);setSync("Syncing…","warn");
   await pullMerge(true);if(e.textContent==="Syncing…")pushNow();});
 function saveVault(noPush){clearTimeout(saveT);saveT=setTimeout(async()=>{if(!vault||!vkey)return;

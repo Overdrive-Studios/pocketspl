@@ -75,7 +75,8 @@ async function ensureRepo() {
     if (!r.json.private) throw new Error(`The repo ${login}/${DATA_REPO} is public. Make it private on GitHub first.`);
     return login;
   }
-  if (r.status !== 404) throw new Error("GitHub: " + (r.json && r.json.message || r.status));
+  if (r.status === 401) { setToken(""); throw new Error("signedOut"); }   // token revoked or expired: sign in again
+  if (r.status !== 404) throw new Error(ghErr(r));
   const c = await gh("POST", "/user/repos", { name: DATA_REPO, private: true, auto_init: true,
     description: "PocketSPL Workshop register (encrypted with your Workshop password)" });
   if (c.status !== 201) throw new Error("Couldn't make the private repo: " + (c.json && c.json.message || c.status));
@@ -143,6 +144,7 @@ ipcMain.handle("vault:pull", async () => {
     const login = await ensureRepo();
     const r = await gh("GET", `/repos/${login}/${DATA_REPO}/contents/${VAULT_FILE}`);
     if (r.status === 404) return { ok: true, exists: false };
+    if (r.status === 401) setToken("");
     if (r.status !== 200) return { ok: false, error: ghErr(r) };
     let content = r.json.content ? Buffer.from(r.json.content, "base64").toString("utf8") : "";
     if (!content && r.json.download_url) content = await (await gfetch(r.json.download_url, { headers: { Authorization: "Bearer " + getToken(), "User-Agent": UA } })).text();
@@ -157,6 +159,7 @@ ipcMain.handle("vault:push", async (e, content, sha) => {
     const r = await gh("PUT", `/repos/${login}/${DATA_REPO}/contents/${VAULT_FILE}`, body);
     if (r.status === 200 || r.status === 201) return { ok: true, sha: r.json.content.sha };
     if (r.status === 409 || r.status === 422) return { ok: false, conflict: true };
+    if (r.status === 401) setToken("");
     return { ok: false, error: ghErr(r) };
   } catch (e) { return { ok: false, error: e.message || "offline", net: !!e.net }; }
 });
