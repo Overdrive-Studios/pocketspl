@@ -339,6 +339,8 @@ esp-web-install-button button{font:inherit}
       <button class="b ic" type="button" id="btnCsv" title="Export as CSV for Excel (not encrypted)"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M8 11V7M6 8.5l2-1.5 2 1.5"/></svg></button>
     </div>
     <div class="canvas">
+      <div class="notice" id="webOnly" hidden>This register is only saved in this browser and doesn't sync. The Mac app's register syncs through GitHub.
+        To move these meters into the app: <button class="b" type="button" id="btnBackupForApp">Download backup</button> here, then in the app open Register and press Restore (the up arrow) and pick that file. It adds them to what's already there.</div>
       <div class="row" style="justify-content:space-between"><span class="hint" id="bkState"></span>
         <span class="hint" id="ghLine" hidden>Synced as <b id="ghLogin" style="color:var(--ink2)"></b> <button class="b ghost" type="button" id="ghSignOut">Sign out</button></span>
         <input type="password" id="rsPw" placeholder="Backup's password" aria-label="The backup's password" hidden autocomplete="off" style="width:180px"></div>
@@ -739,7 +741,7 @@ if(APP){addEventListener("focus",()=>{if(vault)pullMerge(true);});
     const w=await APP.ghWaitSignIn();if(!w.ok){$("lkErr").textContent=w.error;$("ghSignIn").hidden=false;$("ghCode").hidden=true;return;}showLock();};
   $("ghCancel").onclick=()=>{APP.ghCancelSignIn();};
   $("ghCopy").onclick=()=>copy($("ghCodeTxt").textContent);
-  $("ghSignOut").onclick=async()=>{await APP.ghSignOut();localStorage.removeItem("pspl_vault");lock();};}
+  $("ghSignOut").onclick=async()=>{await APP.ghSignOut();lock();};}   // keeps this Mac's copy of the register
 $("btnLock").onclick=lock;
 let idleT=0;function bump(){clearTimeout(idleT);idleT=setTimeout(()=>{if(vault)lock();},20*60000);}
 ["pointerdown","keydown"].forEach(ev=>addEventListener(ev,()=>{if(vault)bump();},{passive:true}));
@@ -803,6 +805,7 @@ $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter firs
   V.set("changedSince",Date.now());saveMeters();tick("reg");openEdit(m.id);toast(isNew?"Added "+m.serial:"Updated "+m.serial);};
 function renderRegRow(){$("btnAddConn").disabled=!meter.serial;}
 /* backup / restore */
+if(!window.workshopApp){$("webOnly").hidden=false;$("btnBackupForApp").onclick=()=>$("btnBackup").click();}
 function download(name,text,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
 $("btnBackup").onclick=async()=>{if(!vault)return;V.set("lastBackup",Date.now());const box=await sealWith(vkey,vsalt,vault);
   download("PocketSPL-register-"+localISO()+".pocketspl",JSON.stringify(box),"application/json");renderReg();toast("Backup saved to your Downloads");};
