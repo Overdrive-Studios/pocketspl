@@ -432,7 +432,7 @@ let port=null,writer=null,reader=null,alive=false,lineSubs=[],meter={};
 if(!("serial" in navigator)){$("noSerial").hidden=false;$("btnConnect").disabled=true;}
 function logLine(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.length>60000)l.textContent=l.textContent.slice(-40000);l.scrollTop=l.scrollHeight;}
 function onLine(f){lineSubs.push(f);return()=>{lineSubs=lineSubs.filter(x=>x!==f);};}
-async function send(cmd){if(!writer)throw new Error("Not connected");logLine("> "+cmd);await writer.write(new TextEncoder().encode(cmd+"\n"));}
+async function send(cmd){if(!writer)throw new Error("Connect the meter first");logLine("> "+cmd);await writer.write(new TextEncoder().encode(cmd+"\n"));}
 function waitFor(test,ms){return new Promise((res,rej)=>{const off=onLine(l=>{const m=test(l);if(m){off();clearTimeout(t);res(m);}});const t=setTimeout(()=>{off();rej(new Error("No answer from the meter"));},ms);});}
 function setConnected(on){
   $("dot").classList.toggle("on",on);$("connTxt").textContent=on?(meter.serial||"Connected"):"Not connected";
@@ -445,7 +445,8 @@ function clearMeter(){                 // forget everything about the last meter
   $("mBat").setAttribute("aria-pressed","false");$("mWired").setAttribute("aria-pressed","false");
   ["model","sn","cal","test","reg"].forEach(k=>tick(k,false));
   $("lvl").textContent="--.-";$("lvlBar").style.width="0%";$("micState").textContent="Mic";$("micState").className="pill";
-  $("calMsg").textContent="";$("calMsg").className="pill";$("snIn").value="";renderRegRow();}
+  $("calMsg").textContent="";$("calMsg").className="pill";$("snIn").value="";
+  $("testRes").innerHTML="";$("testMsg").textContent="";$("testMsg").className="pill";renderRegRow();}
 let opening=false;
 async function connect(p,quiet){                // p = a port already allowed (auto-connect); none = ask
   if(port||opening)return;opening=true;
@@ -486,12 +487,20 @@ function autoConnect(){if(!("serial" in navigator)||port||opening||fwOpen())retu
 setTimeout(autoConnect,1200);
 
 /* ---------- info ---------- */
+let infoBusy=false;
 async function readInfo(){
-  const got={};
-  const off=onLine(l=>{const m=/^(Model|Software|Serial|Factory cal|Board|Licence ID|Offset) (.+)$/.exec(l);if(m)got[m[1]]=m[2].trim().replace(/^v/,"");});
-  try{await send("info");await waitFor(l=>/^Offset /.test(l),2500);}catch(e){}
-  off();
-  if(!got.Model){toast("The meter didn't answer. Older firmware? Load the latest first.");return;}
+  if(!port||infoBusy)return;infoBusy=true;const p0=port;
+  const got={};let done=false;$("connTxt").textContent="Reading meter…";
+  const off=onLine(l=>{const m=/^(Model|Software|Serial|Factory cal|Board|Licence ID|Offset) (.+)$/.exec(l);if(m)got[m[1]]=m[2].trim().replace(/^v/,"");if(/^Offset /.test(l))done=true;});
+  try{
+    for(let i=0;i<6&&!done&&port===p0;i++){        // ask again every 2 s for up to 12 s while it starts up
+      try{await send("info");}catch(e){break;}
+      const t0=Date.now();while(!done&&port===p0&&Date.now()-t0<2000)await new Promise(r=>setTimeout(r,100));
+      if(got.Model&&!done){await new Promise(r=>setTimeout(r,400));break;}   // older firmware: no Offset line
+    }
+  }finally{off();infoBusy=false;}
+  if(port!==p0)return;
+  if(!got.Model){$("connTxt").textContent="Connected";toast("The meter didn't answer. Press Read details, or load the latest firmware");return;}
   meter={model:got.Model,fw:got.Software,serial:got.Serial,fcal:got["Factory cal"],board:got.Board||"?",lid:got["Licence ID"]||"",offset:got.Offset};
   $("iSerial").textContent=meter.serial;$("iModel").textContent=meter.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)";
   $("iBoard").textContent=meter.board;$("iFw").textContent="v"+meter.fw;$("iLid").textContent=meter.lid||"needs firmware 1.1.68+";
@@ -503,12 +512,12 @@ async function readInfo(){
 $("btnInfo").onclick=readInfo;
 
 /* ---------- model / serial ---------- */
-async function setModel(w){if(!port)return toast("Connect the meter first");await send(w?"model wired":"model battery");
+async function setModel(w){if(!port)return toast("Connect the meter first");try{await send(w?"model wired":"model battery");}catch(e){return toast(e.message);}
   try{await waitFor(l=>/^Model set to/.test(l),2000);toast(w?"Set to PS-1W wired":"Set to PS-1 battery");}catch(e){toast(e.message);}readInfo();}
 $("mBat").onclick=()=>setModel(false);$("mWired").onclick=()=>setModel(true);
 $("btnSn").onclick=async()=>{const v=$("snIn").value.trim();if(!/^[A-Za-z0-9-]{1,8}$/.test(v))return toast("Use 1 to 8 letters or numbers, e.g. 0007");
-  await send("sn "+v);try{await waitFor(l=>/^Serial number:/.test(l),2000);}catch(e){}readInfo();};
-$("btnSnAuto").onclick=async()=>{await send("sn auto");try{await waitFor(l=>/^Serial number:/.test(l),2000);}catch(e){}readInfo();};
+  try{await send("sn "+v);}catch(e){return toast(e.message);}try{await waitFor(l=>/^Serial number:/.test(l),2000);}catch(e){}readInfo();};
+$("btnSnAuto").onclick=async()=>{try{await send("sn auto");}catch(e){return toast(e.message);}try{await waitFor(l=>/^Serial number:/.test(l),2000);}catch(e){}readInfo();};
 
 /* ---------- live level ---------- */
 let liveT=0;
@@ -527,7 +536,7 @@ $("btnCal").onclick=async()=>{stopLive();const cm=$("calMsg");cm.textContent="Ca
     else{const v=/([+-]?[\d.]+) dB/.exec(l);cm.textContent="Offset "+(v?v[1]:"?")+" dB. Save it as factory cal.";cm.className="pill ok";}}
   catch(e){cm.textContent=e.message;cm.className="pill bad";}
   $("btnCal").disabled=!port;};
-$("btnFcal").onclick=async()=>{await send("factory cal");try{await waitFor(l=>/^Factory calibration saved/.test(l),2000);toast("Factory calibration saved");}catch(e){toast(e.message);}readInfo();};
+$("btnFcal").onclick=async()=>{try{await send("factory cal");}catch(e){return toast(e.message);}try{await waitFor(l=>/^Factory calibration saved/.test(l),2000);toast("Factory calibration saved");}catch(e){toast(e.message);}readInfo();};
 
 /* ---------- production test ---------- */
 $("btnTest").onclick=async()=>{stopLive();const box=$("testRes"),tm=$("testMsg");box.innerHTML="";tm.textContent="Running… watch the meter";tm.className="pill warn";$("btnTest").disabled=true;
@@ -546,11 +555,11 @@ let wrArm=0;
 $("btnWifiReset").onclick=async()=>{const b=$("btnWifiReset"),m=$("wrMsg");
   if(Date.now()-wrArm>4000){wrArm=Date.now();b.textContent="Press again to reset";setTimeout(()=>{b.textContent="Reset WiFi and lock";},4000);return;}
   wrArm=0;b.textContent="Reset WiFi and lock";
-  await send("wifi reset");try{await waitFor(l=>/^WiFi reset to/.test(l),2500);m.hidden=false;m.className="pill ok";m.textContent="Done. The meter is restarting";}
+  try{await send("wifi reset");}catch(e){return toast(e.message);}try{await waitFor(l=>/^WiFi reset to/.test(l),2500);m.hidden=false;m.className="pill ok";m.textContent="Done. The meter is restarting";}
   catch(e){m.hidden=false;m.className="pill bad";m.textContent="Update the meter's firmware first (1.1.69+)";}};
 
 /* ---------- console ---------- */
-$("btnSend").onclick=()=>{const c=$("cmd").value.trim();if(c){send(c);$("cmd").value="";}};
+$("btnSend").onclick=()=>{const c=$("cmd").value.trim();if(c){send(c).catch(e=>toast(e.message));$("cmd").value="";}};
 $("cmd").addEventListener("keydown",e=>{if(e.key==="Enter")$("btnSend").click();});
 $("btnClear").onclick=()=>$("log").textContent="";
 
@@ -600,7 +609,7 @@ $("btnMake").onclick=async()=>{const msg=$("codeMsg");
 $("btnCopyCode").onclick=()=>{const v=$("code").value;if(v)copy(v,$("code"));};
 $("btnUnlock").onclick=async()=>{const code=$("code").value.trim(),p=$("plg").value;if(!code)return toast("Make a code first");
   if(meter.lid&&$("lid").value!==meter.lid)return toast("That code is for "+$("lid").value+", not the connected meter ("+meter.lid+")");
-  await send("lic "+p+" "+code);try{const l=await waitFor(l=>/^(Plugin unlocked|Licence not valid|Unknown command)/.test(l)&&l,2500);
+  try{await send("lic "+p+" "+code);}catch(e){return toast(e.message);}try{const l=await waitFor(l=>/^(Plugin unlocked|Licence not valid|Unknown command)/.test(l)&&l,2500);
     toast(/unlocked/.test(l)?"Unlocked on the meter":/Unknown/.test(l)?"Update the meter's firmware first (1.1.68+)":"The meter says that code isn't valid for it");}catch(e){toast(e.message);}};
 function renderCodes(){const tb=$("codeLog");tb.innerHTML="";const names={};document.querySelectorAll("#plg option").forEach(o=>names[o.value]=o.textContent);
   V.get("codes",[]).slice(0,50).forEach(c=>{const tr=document.createElement("tr");[c.d,c.lid,names[c.p]||c.p,c.code.slice(0,16)+"…"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
