@@ -1,0 +1,40 @@
+/home/runner/work/pocketspl/pocketspl/firmware/PocketSPL/PocketSPL.ino:6706:24: error: 'MtxCfg' does not name a type
+ 6706 | void mtxCfgApply(const MtxCfg& c) { mtxOn = c.on; mtxModel = c.model; mtxTarget = c.tgt; mtxIdx = c.idx; mtxStepDb = c.step; mtxMaxCutDb = c.max; mtxRecMin = c.rec; mtxIp = c.ip; mtxAddrCustom = c.adr; }
+      |                        ^~~~~~
+/home/runner/work/pocketspl/pocketspl/firmware/PocketSPL/PocketSPL.ino:6707:24: error: 'MtxCfg' does not name a type
+ 6707 | bool mtxSameZone(const MtxCfg& a, const MtxCfg& b) { return a.on == b.on && a.model == b.model && a.tgt == b.tgt && a.idx == b.idx && a.ip == b.ip && a.adr == b.adr; }
+      |                        ^~~~~~
+/home/runner/work/pocketspl/pocketspl/firmware/PocketSPL/PocketSPL.ino:6707:41: error: 'MtxCfg' does not name a type
+ 6707 | bool mtxSameZone(const MtxCfg& a, const MtxCfg& b) { return a.on == b.on && a.model == b.model && a.tgt == b.tgt && a.idx == b.idx && a.ip == b.ip && a.adr == b.adr; }
+      |                                         ^~~~~~
+/home/runner/work/pocketspl/pocketspl/firmware/PocketSPL/PocketSPL.ino:6826:24: error: 'MixCfg' does not name a type
+ 6826 | void mixCfgApply(const MixCfg& c) { mixOn = c.on; mixKind = c.kind; mixTgt = c.tgt; mixIdx = c.idx; mixStepDb = c.step; mixMaxCutDb = c.max; mixRecMin = c.rec; mixMidiCh = c.ch;
+      |                        ^~~~~~
+/home/runner/work/pocketspl/pocketspl/firmware/PocketSPL/PocketSPL.ino:6828:24: error: 'MixCfg' does not name a type
+ 6828 | bool mixSameDesk(const MixCfg& a, const MixCfg& b) { return a.on == b.on && a.kind == b.kind && a.tgt == b.tgt && a.idx == b.idx && a.ch == b.ch &&
+      |                        ^~~~~~
+/home/runner/work/pocketspl/pocketspl/firmware/PocketSPL/PocketSPL.ino:6828:41: error: 'MixCfg' does not name a type
+ 6828 | bool mixSameDesk(const MixCfg& a, const MixCfg& b) { return a.on == b.on && a.kind == b.kind && a.tgt == b.tgt && a.idx == b.idx && a.ch == b.ch &&
+      |                                         ^~~~~~
+
+[92mUsed library[0m             [92mVersion[0m [90mPath[0m
+[93mSPI[0m                      3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/SPI[0m
+[93mWire[0m                     3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/Wire[0m
+[93mWiFi[0m                     3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/WiFi[0m
+[93mNetworking[0m               3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/Network[0m
+[93mWebServer[0m                3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/WebServer[0m
+[93mFS[0m                       3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/FS[0m
+[93mESPmDNS[0m                  3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/ESPmDNS[0m
+[93mPreferences[0m              3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/Preferences[0m
+[93mUpdate[0m                   3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/Update[0m
+[93mLittleFS[0m                 3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/LittleFS[0m
+[93mAdafruit GFX Library[0m     2.0.0   [90m/home/runner/Arduino/libraries/Adafruit_GFX_Library[0m
+[93mAdafruit BusIO[0m           1.17.4  [90m/home/runner/Arduino/libraries/Adafruit_BusIO[0m
+[93mAdafruit SSD1351 library[0m 1.3.4   [90m/home/runner/Arduino/libraries/Adafruit_SSD1351_library[0m
+[93mNetworkClientSecure[0m      3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/NetworkClientSecure[0m
+[93mHTTPClient[0m               3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/HTTPClient[0m
+[93mHash[0m                     3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13/libraries/Hash[0m
+
+[92mUsed platform[0m [92mVersion[0m [90mPath[0m
+[93mesp32:esp32[0m   3.3.13  [90m/home/runner/.arduino15/packages/esp32/hardware/esp32/3.3.13[0m
+Error during build: exit status 1
