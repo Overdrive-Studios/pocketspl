@@ -291,7 +291,7 @@ esp-web-install-button button{font:inherit}
       <button class="b" type="button" id="btnFlashDone" title="Mark the firmware step done">Done</button></div>
     <div class="canvas">
       <div class="notice bad" id="fwMsg" hidden></div>
-      <div class="notice">Disconnect the meter here first. New board: choose <b>Erase</b>. A meter that's already set up: don't erase.</div>
+      <div class="notice">The Workshop lets go of the meter by itself when you press Load firmware. New board: choose <b>Erase</b>. A meter that's already set up: don't erase.</div>
       <div class="cols">
         <div class="blk"><div class="bh">8MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5323</span></div><div class="bb"><esp-web-install-button manifest="manifest-8mb.json" data-m="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
         <div class="blk"><div class="bh">4MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5477</span></div><div class="bb"><esp-web-install-button manifest="manifest-4mb.json" data-m="manifest-4mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
@@ -416,7 +416,8 @@ async function copy(text,el){try{await navigator.clipboard.writeText(text);toast
 /* ---------- tabs ---------- */
 function show(tab){document.querySelectorAll("[data-page]").forEach(p=>p.hidden=p.dataset.page!==tab);
   document.querySelectorAll("nav.rail button").forEach(b=>b.setAttribute("aria-current",b.dataset.tab===tab?"true":"false"));
-  if(location.hash!=="#"+tab) history.replaceState(null,"","#"+tab);}
+  if(location.hash!=="#"+tab) history.replaceState(null,"","#"+tab);
+  if(tab!=="firmware")setTimeout(()=>{try{autoConnect();}catch(e){}},1500);}
 document.querySelectorAll("nav.rail button").forEach(b=>b.onclick=()=>show(b.dataset.tab));
 document.querySelectorAll("[data-go]").forEach(b=>b.onclick=()=>show(b.dataset.go));
 const startTab=(location.hash||"").slice(1); if(["setup","firmware","licences","register","console"].includes(startTab)) show(startTab);
@@ -439,17 +440,29 @@ function setConnected(on){
   ["btnInfo","btnLive","btnSn","btnSnAuto","btnCal","btnFcal","btnTest","cmd","btnSend","btnUseMeter","btnWifiReset"].forEach(id=>$(id).disabled=!on);
   $("btnUnlock").disabled=!on;
   tick("conn",on);}
-async function connect(){
-  try{port=await navigator.serial.requestPort();await port.open({baudRate:115200});}
-  catch(e){if(e.name!=="NotFoundError")toast("Couldn't open the port: "+e.message);port=null;return;}
-  writer=port.writable.getWriter();alive=true;setConnected(true);readLoop();
-  setTimeout(readInfo,600);}
+function clearMeter(){                 // forget everything about the last meter, so a new one starts clean
+  meter={};["iSerial","iModel","iBoard","iFw","iLid","iFcal"].forEach(id=>$(id).textContent="--");
+  $("mBat").setAttribute("aria-pressed","false");$("mWired").setAttribute("aria-pressed","false");
+  ["model","sn","cal","test","reg"].forEach(k=>tick(k,false));
+  $("lvl").textContent="--.-";$("lvlBar").style.width="0%";$("micState").textContent="Mic";$("micState").className="pill";
+  $("calMsg").textContent="";$("calMsg").className="pill";$("snIn").value="";renderRegRow();}
+let opening=false;
+async function connect(p,quiet){                // p = a port already allowed (auto-connect); none = ask
+  if(port||opening)return;opening=true;
+  try{
+    try{const np=p||await navigator.serial.requestPort();clearMeter();await np.open({baudRate:115200});port=np;}
+    catch(e){if(e.name!=="NotFoundError"&&!quiet)toast(/already open/i.test(e.message)?"That port is busy. Close the firmware loader or the browser tab using it, then try again":"Couldn't open the port: "+e.message);port=null;return;}
+    writer=port.writable.getWriter();alive=true;setConnected(true);readLoop();
+    setTimeout(readInfo,600);
+  }finally{opening=false;}}
 async function disconnect(){
-  alive=false;stopLive();
+  alive=false;stopLive();const p=port;
   try{if(reader){await reader.cancel();}}catch(e){}
   try{writer&&writer.releaseLock();}catch(e){}
-  try{await port.close();}catch(e){}
-  port=null;writer=null;reader=null;setConnected(false);}
+  try{p&&await p.close();}catch(e){}
+  port=null;writer=null;reader=null;setConnected(false);clearMeter();}
+function lostMeter(){if(!port&&!alive)return;alive=false;const p=port;port=null;writer=null;reader=null;
+  try{p&&p.close().catch(()=>{});}catch(e){}stopLive();setConnected(false);clearMeter();toast("Meter unplugged");}
 async function readLoop(){
   const dec=new TextDecoder();let buf="";
   while(port&&port.readable&&alive){
@@ -457,13 +470,20 @@ async function readLoop(){
     try{for(;;){const {value,done:d}=await reader.read();if(d)break;buf+=dec.decode(value,{stream:true});
       let i;while((i=buf.indexOf("\n"))>=0){const line=buf.slice(0,i).replace(/\r$/,"");buf=buf.slice(i+1);
         if(!/^Level /.test(line))logLine(line);lineSubs.slice().forEach(f=>f(line));}}}
-    catch(e){if(alive){toast("Meter unplugged");}break;}
+    catch(e){break;}
     finally{try{reader.releaseLock();}catch(e){}}
   }
-  if(alive){alive=false;port=null;writer=null;setConnected(false);}}
+  if(alive)lostMeter();}
 $("btnConnect").onclick=()=>port?disconnect():connect();
+const fwOpen=()=>{const pg=document.querySelector('[data-page="firmware"]');return pg&&!pg.hidden;};
 document.querySelector('[data-act="connect"]').onclick=()=>port?toast("Already connected"):connect();
-if("serial" in navigator) navigator.serial.addEventListener("disconnect",()=>{if(port){alive=false;port=null;writer=null;setConnected(false);stopLive();toast("Meter unplugged");}});
+if("serial" in navigator){
+  navigator.serial.addEventListener("disconnect",e=>{if(port&&(!e.target||e.target===port))lostMeter();});
+  // plug in a meter and it connects by itself (not while the firmware loader is open: it needs the port)
+  navigator.serial.addEventListener("connect",e=>{if(!port&&!fwOpen())setTimeout(()=>{if(!port&&!fwOpen())connect(e.target,true);},800);});}
+function autoConnect(){if(!("serial" in navigator)||port||opening||fwOpen())return;
+  navigator.serial.getPorts().then(ps=>{if(ps.length===1&&!port&&!fwOpen())connect(ps[0],true);}).catch(()=>{});}
+setTimeout(autoConnect,1200);
 
 /* ---------- info ---------- */
 async function readInfo(){
@@ -541,6 +561,9 @@ function fwMsg(t){const e=$("fwMsg");if(e){e.textContent=t;e.hidden=!t;}}
 addEventListener("unhandledrejection",e=>{if(!$("fwMsg"))return;const page=document.querySelector('[data-page="firmware"]');if(page&&!page.hidden)fwMsg("Firmware loader error: "+((e.reason&&e.reason.message)||e.reason||"unknown"));});
 if(window.workshopApp){$("fwBrowser").hidden=false;$("fwBrowser").onclick=()=>window.workshopApp.openExternal("https://overdrive-studios.github.io/pocketspl/workshop.html#firmware");}
 /* ---------- firmware version ---------- */
+document.querySelectorAll("esp-web-install-button").forEach(b=>b.addEventListener("click",async e=>{
+  if(!port&&!opening)return;e.stopImmediatePropagation();e.preventDefault();      // our connection has the port: close it first
+  fwMsg("");await disconnect();setTimeout(()=>b.querySelector('[slot="activate"]').click(),400);},true));
 if(window.workshopApp)document.querySelectorAll("esp-web-install-button[data-m]").forEach(b=>b.setAttribute("manifest","https://overdrive-studios.github.io/pocketspl/"+b.dataset.m));
 fetch((window.workshopApp?"https://overdrive-studios.github.io/pocketspl/":"")+"latest.json",{cache:"no-store"}).then(r=>r.json()).then(j=>$("latestVer").textContent="v"+j.version).catch(()=>$("latestVer").textContent="unknown (offline?)");
 
