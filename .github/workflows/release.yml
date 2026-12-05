@@ -59,8 +59,10 @@ jobs:
 
       - name: Make the update site
         run: |
+          set -e
           VER=$(grep -oP '#define FW_VERSION "\K[^"]+' firmware/PocketSPL/PocketSPL.ino)
           echo "Version $VER"
+          head -1 firmware/NOTES.txt | grep -q "^v$VER " || { echo "::error::NOTES.txt doesn't start with v$VER: bump FW_VERSION and add a note"; exit 1; }
           mkdir -p site/fw
           cp out8/PocketSPL.ino.bin "site/fw/PocketSPL-$VER.bin"
           cp out4/PocketSPL.ino.bin "site/fw/PocketSPL-$VER-4mb.bin"
@@ -79,17 +81,31 @@ jobs:
           # the Workshop's firmware loader, served from this site instead of a third-party CDN (pinned version)
           (cd /tmp && npm pack esp-web-tools@10.1.1 >/dev/null && tar xzf esp-web-tools-10.1.1.tgz) && cp -r /tmp/package/dist/web site/ewt
           test -f site/ewt/install-button.js
-          # USB repair (ESP Web Tools): whole-flash images, one per board
+          # USB repair and the Workshop loader (ESP Web Tools): the four pieces at their own addresses, NOT a whole-flash
+          # image, so the settings area (calibration, licences, WiFi) and the logs are left alone unless Erase is chosen.
+          BOOT0=$(find ~/.arduino15/packages/esp32/hardware/esp32 -name boot_app0.bin | head -1)
+          test -f "$BOOT0" || { echo "::error::boot_app0.bin not found"; exit 1; }
+          cp "$BOOT0" site/fw/boot_app0.bin
           for B in 8 4; do
-            M=out$B/PocketSPL.ino.merged.bin
-            if [ -f "$M" ]; then
-              cp "$M" "site/fw/PocketSPL-$VER-${B}mb-full.bin"
-              jq -n --arg v "$VER" --arg p "fw/PocketSPL-$VER-${B}mb-full.bin" \
-                '{name:"PocketSPL", version:$v, new_install_prompt_erase:true, builds:[{chipFamily:"ESP32-S3", parts:[{path:$p, offset:0}]}]}' > "site/manifest-${B}mb.json"
-            else
-              echo "::warning::No merged image for the ${B}MB board, USB repair button won't work"
-            fi
+            for P in bootloader partitions; do
+              test -f "out$B/PocketSPL.ino.$P.bin" || { echo "::error::No $P image for the ${B}MB board"; exit 1; }
+              cp "out$B/PocketSPL.ino.$P.bin" "site/fw/PocketSPL-$VER-${B}mb-$P.bin"
+            done
+            APPB=$([ $B = 8 ] && echo "fw/PocketSPL-$VER.bin" || echo "fw/PocketSPL-$VER-4mb.bin")
+            jq -n --arg v "$VER" --arg bl "fw/PocketSPL-$VER-${B}mb-bootloader.bin" --arg pt "fw/PocketSPL-$VER-${B}mb-partitions.bin" --arg app "$APPB" \
+              '{name:"PocketSPL", version:$v, new_install_prompt_erase:true, builds:[{chipFamily:"ESP32-S3", parts:[
+                 {path:$bl, offset:0}, {path:$pt, offset:32768}, {path:"fw/boot_app0.bin", offset:57344}, {path:$app, offset:65536}]}]}' > "site/manifest-${B}mb.json"
           done
+          # keep the previous version's files too, so a phone or browser holding a cached latest.json or manifest
+          # for a few minutes after this release still finds what it points at
+          PREV=$(curl -fsS "https://overdrive-studios.github.io/pocketspl/latest.json?r=$GITHUB_RUN_ID" | jq -r '.version // empty' || true)
+          if [ -n "$PREV" ] && [ "$PREV" != "$VER" ]; then
+            for F in "PocketSPL-$PREV.bin" "PocketSPL-$PREV-4mb.bin" "PocketSPL-$PREV-8mb-bootloader.bin" "PocketSPL-$PREV-8mb-partitions.bin" \
+                     "PocketSPL-$PREV-4mb-bootloader.bin" "PocketSPL-$PREV-4mb-partitions.bin" "PocketSPL-$PREV-8mb-full.bin" "PocketSPL-$PREV-4mb-full.bin"; do
+              curl -fsS -o "site/fw/$F" "https://overdrive-studios.github.io/pocketspl/fw/$F" || rm -f "site/fw/$F"
+            done
+          fi
+          ls -la site site/fw
 
       - name: Save the build log (only when something failed)
         if: failure()

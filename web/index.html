@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<script type="module" src="https://unpkg.com/esp-web-tools@10.1.1/dist/web/install-button.js?module"></script>
+<script type="module" src="ewt/install-button.js?v=__VERSION__" onerror="document.querySelectorAll('.flash').forEach(f=>f.insertAdjacentHTML('afterend','<p class=&quot;note&quot;>The USB repair tool didn\'t load. Refresh the page, or check the internet connection.</p>'))"></script>
 <style>
   :root{
     --bg:#000; --card:#1c1c1e; --raised:#2c2c2e; --rule:#2f2f33;
@@ -154,22 +154,24 @@
     <p>If the meter won't start properly or an update was interrupted, you can reload its software from a computer.</p>
     <ol>
       <li>Use <b>Chrome</b> or <b>Edge</b> on a Mac or Windows computer.</li>
-      <li>Plug the meter in with a USB-C data cable and switch it on.</li>
+      <li>Plug the meter in with a USB-C data cable. A battery meter: switch it on.</li>
       <li>Press the button for your meter below, pick the port that appears, and follow the steps.</li>
+      <li>If no port appears, or it fails to connect: open the case, hold the <b>BOOT</b> button on the board, tap <b>RESET</b>, let go of BOOT, and try again. When it's finished, tap RESET once more.</li>
     </ol>
     <div class="flash">
-      <esp-web-install-button manifest="manifest-8mb.json">
+      <esp-web-install-button manifest="manifest-8mb.json?v=__VERSION__">
         <button slot="activate">Repair PocketSPL (8MB board)</button>
         <span slot="unsupported" class="unsup">This browser can't do USB repair. Use Chrome or Edge on a computer.</span>
         <span slot="not-allowed" class="unsup">USB repair needs the page opened over https.</span>
       </esp-web-install-button>
-      <esp-web-install-button manifest="manifest-4mb.json" class="alt">
+      <esp-web-install-button manifest="manifest-4mb.json?v=__VERSION__" class="alt">
         <button slot="activate">Repair PocketSPL (4MB board)</button>
         <span slot="unsupported"></span>
         <span slot="not-allowed"></span>
       </esp-web-install-button>
     </div>
-    <p class="note">Not sure which board you have? Contact us with the serial number from Settings → General. If it asks to erase the meter, choose not to, so your settings and calibration are kept.</p>
+    <p class="note">When it asks whether to erase the meter, <b>don't erase</b>: that keeps its calibration, licences, WiFi and saved logs. Erasing deletes all of them.</p>
+    <p class="note">Not sure which board you have? The 8MB board is the usual one. If you pick the wrong one the meter won't start, and you can simply repair it again with the other button. Or contact us with the serial number from Settings → General.</p>
   </section>
 
   <section>
