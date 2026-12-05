@@ -21,7 +21,7 @@ const UA = "PocketSPL-Workshop";
 // (Node's own fetch doesn't, which is what made sync say "offline" on some networks.)
 async function gfetch(url, opts, tries = 2) {
   for (let i = 0; ; i++) {
-    try { return await net.fetch(url, opts); }
+    try { return await net.fetch(url, Object.assign({ signal: AbortSignal.timeout(opts && opts.long ? 900000 : 20000) }, opts)); }   // never hang forever
     catch (e) { if (i + 1 >= tries) throw netErr(e); await new Promise((r) => setTimeout(r, 1500)); }
   }
 }
@@ -197,7 +197,7 @@ ipcMain.handle("app:installUpdate", async (e) => {
     work = fs.mkdtempSync(path.join(os.tmpdir(), "pspl-upd-"));
     const zipPath = path.join(work, "update.zip");
     send("Downloading…");
-    const r = await gfetch(latestRel.zip, { headers: { "User-Agent": UA } });
+    const r = await gfetch(latestRel.zip, { headers: { "User-Agent": UA }, long: true });
     if (!r.ok || !r.body) return { ok: false, error: "Download failed (" + r.status + ")." };
     const total = +r.headers.get("content-length") || 0; let got = 0;
     const out = fs.createWriteStream(zipPath);

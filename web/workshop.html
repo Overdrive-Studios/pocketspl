@@ -446,7 +446,7 @@ function logLine(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.leng
 function onLine(f){lineSubs.push(f);return()=>{lineSubs=lineSubs.filter(x=>x!==f);};}
 async function send(cmd){if(!writer)throw new Error("Connect the meter first");logLine("> "+cmd);await writer.write(new TextEncoder().encode(cmd+"\n"));}
 function waitFor(test,ms){return new Promise((res,rej)=>{const off=onLine(l=>{const m=test(l);if(m){off();clearTimeout(t);res(m);}});const t=setTimeout(()=>{off();rej(new Error("No answer from the meter"));},ms);});}
-let busy="";                              // a meter job in progress (test, calibrate): its buttons stay off until done
+let busy="",jobGen=0;                    // jobGen: a job's result is dropped if the meter changed meanwhile                              // a meter job in progress (test, calibrate): its buttons stay off until done
 function setBusy(b){busy=b;setConnected(!!port);}
 function setConnected(on){
   $("dot").classList.toggle("on",on);$("connTxt").textContent=on?(meter.serial||"Connected"):"Not connected";
@@ -475,14 +475,16 @@ async function connect(p,quiet){                // p = a port already allowed (a
     setTimeout(readInfo,600);
   }finally{opening=false;}}
 async function disconnect(){
+  if(busy){busy="";jobGen++;}
   alive=false;stopLive();const p=port,w=writer;port=null;writer=null;
   try{if(reader){await reader.cancel();}}catch(e){}
   try{await loopDone;}catch(e){}                 // the read loop has to let go of the stream before the port can close
   try{w&&w.releaseLock();}catch(e){}
   for(let i=0;i<5&&p;i++){try{await p.close();break;}catch(e){await new Promise(r=>setTimeout(r,150));}}
   reader=null;setConnected(false);clearMeter();}
-function lostMeter(){if(!port&&!alive)return;alive=false;const p=port,w=writer;port=null;writer=null;reader=null;
-  try{w&&w.releaseLock();}catch(e){}try{p&&p.close().catch(()=>{});}catch(e){}stopLive();setConnected(false);clearMeter();toast("Meter unplugged");}
+function lostMeter(){if(!port&&!alive)return;if(busy){busy="";jobGen++;}alive=false;const p=port,w=writer;port=null;writer=null;reader=null;
+  try{w&&w.releaseLock();}catch(e){}try{p&&p.close().catch(()=>{});}catch(e){}
+  setTimeout(()=>{try{autoConnect();}catch(e){}},1500);stopLive();setConnected(false);clearMeter();toast("Meter unplugged");}
 async function readLoop(){
   const dec=new TextDecoder();let buf="";const p=port;
   while(p&&p.readable&&alive&&port===p){
@@ -511,12 +513,14 @@ let infoBusy=false;
 async function readInfo(){
   if(!port||infoBusy)return;infoBusy=true;const p0=port;
   const got={};let done=false;$("connTxt").textContent="Reading meter…";
-  const off=onLine(l=>{const m=/^(Model|Software|Serial|Factory cal|Board|Licence ID|Offset) (.+)$/.exec(l);if(m)got[m[1]]=m[2].trim().replace(/^v/,"");if(/^Offset /.test(l))done=true;});
+  const INFO=[["Model",/^Model (PS-1W?)$/],["Software",/^Software v?(\d[\w.]*)$/],["Serial",/^Serial (\S+)$/],["Factory cal",/^Factory cal (not saved|[+-]?\d+(?:\.\d+)?)$/],
+    ["Board",/^Board (\S+)$/],["Licence ID",/^Licence ID ([0-9A-Fa-f]{12})$/],["Offset",/^Offset ([+-]\d+\.\d+)$/]];   // only the info reply's own lines
+  const off=onLine(l=>{for(const [k,re] of INFO){const m=re.exec(l.trim());if(m){got[k]=m[1];if(k==="Offset")done=true;}}});
   try{
     for(let i=0;i<6&&!done&&port===p0;i++){        // ask again every 2 s for up to 12 s while it starts up
       try{await send("info");}catch(e){break;}
       const t0=Date.now();while(!done&&port===p0&&Date.now()-t0<2000)await new Promise(r=>setTimeout(r,100));
-      if(got.Model&&!done){await new Promise(r=>setTimeout(r,400));break;}   // older firmware: no Offset line
+      if(got.Model&&got.Serial&&!done){await new Promise(r=>setTimeout(r,1200));break;}   // older firmware: no Offset line
     }
   }finally{off();infoBusy=false;}
   if(port!==p0)return;
@@ -550,25 +554,26 @@ onLine(l=>{const m=/^Level (-?[\d.]+) A (-?[\d.]+) Z clip (yes|no) mic (ok|fault
   else if(m[3]==="yes"){ms.textContent="Mic: clipping";ms.className="pill bad";}else{ms.textContent="Mic: OK";ms.className="pill ok";}});
 
 /* ---------- calibration ---------- */
-$("btnCal").onclick=async()=>{if(busy)return;stopLive();const cm=$("calMsg");cm.textContent="Calibrating… keep the calibrator on";cm.className="pill warn";setBusy("cal");
-  try{await send("cal94");const l=await waitFor(l=>/^Calibration (offset|failed)/.test(l)&&l,15000);
-    if(/failed/.test(l)){cm.textContent="No 94 dB tone found";cm.className="pill bad";}
+$("btnCal").onclick=async()=>{if(busy)return;const gen=++jobGen;stopLive();const cm=$("calMsg");cm.textContent="Calibrating… keep the calibrator on";cm.className="pill warn";setBusy("cal");
+  try{await send("cal94");const l=await waitFor(l=>/^Calibration (offset|failed)/.test(l)&&l,15000);if(gen!==jobGen)return;
+    if(/already running/.test(l)){cm.textContent="A calibration is already running on the meter";cm.className="pill warn";}
+    else if(/failed/.test(l)){cm.textContent="No 94 dB tone found";cm.className="pill bad";}
     else{const v=/([+-]?[\d.]+) dB/.exec(l);cm.textContent="Offset "+(v?v[1]:"?")+" dB. Save it as factory cal.";cm.className="pill ok";}}
-  catch(e){cm.textContent=e.message;cm.className="pill bad";}
-  setBusy("");};
+  catch(e){if(gen!==jobGen)return;cm.textContent=e.message;cm.className="pill bad";}
+  finally{if(gen===jobGen)setBusy("");}};
 $("btnFcal").onclick=async()=>{try{await send("factory cal");}catch(e){return toast(e.message);}try{await waitFor(l=>/^Factory calibration saved/.test(l),2000);toast("Factory calibration saved");}catch(e){toast(e.message);}readInfo();};
 
 /* ---------- production test ---------- */
-$("btnTest").onclick=async()=>{if(busy)return;stopLive();const box=$("testRes"),tm=$("testMsg");box.innerHTML="";tm.textContent="Running… watch the meter";tm.className="pill warn";setBusy("test");
+$("btnTest").onclick=async()=>{if(busy)return;const gen=++jobGen;stopLive();const box=$("testRes"),tm=$("testMsg");box.innerHTML="";tm.textContent="Running… watch the meter";tm.className="pill warn";setBusy("test");
   const off=onLine(l=>{const m=/^\s{2}(.{13}) (PASS|FAIL)\s*(.*)$/.exec(l);if(m){const d=document.createElement("div");
       const n=document.createElement("span");n.textContent=m[1].trim();const p=document.createElement("span");p.className="pill "+(m[2]==="PASS"?"ok":"bad");p.textContent=m[2]==="PASS"?"Pass":"Fail";
       const note=document.createElement("span");note.style.color="var(--mute)";note.textContent=m[3];d.append(n,p,note);box.appendChild(d);}
     if(/^Button: press/.test(l)){tm.textContent="Press the meter's button";}
     if(/^Mic: clap/.test(l)){tm.textContent="Clap near the mic";}});
-  try{await send("test");const l=await waitFor(l=>/^=== (ALL PASS|SOMETHING FAILED)/.test(l)&&l,45000);
+  try{await send("test");const l=await waitFor(l=>/^=== (ALL PASS|SOMETHING FAILED)/.test(l)&&l,45000);if(gen!==jobGen)return;
     const ok=/ALL PASS/.test(l);tm.textContent=ok?"All pass":"Something failed, see below";tm.className="pill "+(ok?"ok":"bad");tick("test",ok);}
-  catch(e){tm.textContent=e.message;tm.className="pill bad";}
-  off();setBusy("");};
+  catch(e){if(gen===jobGen){tm.textContent=e.message;tm.className="pill bad";}}
+  finally{off();if(gen===jobGen)setBusy("");}};
 
 /* ---------- WiFi reset ---------- */
 let wrArm=0;
@@ -626,7 +631,7 @@ $("btnMake").onclick=async()=>{const msg=$("codeMsg");
   const sig=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},signKey,new TextEncoder().encode("PocketSPL|"+lid+"|"+p));
   const code=b64u(sig);$("code").value=code;msg.textContent="Done. Send it to the customer, or unlock the connected meter.";
   const log=V.get("codes",[]);log.unshift({d:localISO(),lid,p,code});V.set("codes",log.slice(0,500));renderCodes();
-  const m=V.get("meters",[]).find(x=>x.lid===lid);if(m){if(!m.plugins.includes(p))m.plugins.push(p);m.codes=m.codes||[];m.codes.unshift({d:log[0].d,p,code});m.updated=Date.now();saveMeters();msg.textContent+=" Added to "+m.serial+" in the register.";}};
+  const m=V.get("meters",[]).find(x=>x.lid===lid);if(m){const old=JSON.parse(JSON.stringify(m));if(!m.plugins.includes(p))m.plugins.push(p);m.codes=m.codes||[];m.codes.unshift({d:log[0].d,p,code});m.updated=Date.now();stamp(m,old);saveMeters();msg.textContent+=" Added to "+m.serial+" in the register.";}};
 $("btnCopyCode").onclick=()=>{const v=$("code").value;if(v)copy(v,$("code"));};
 $("btnUnlock").onclick=async()=>{const code=$("code").value.trim(),p=$("plg").value;if(!code)return toast("Make a code first");
   if(meter.lid&&$("lid").value!==meter.lid)return toast("That code is for "+$("lid").value+", not the connected meter ("+meter.lid+")");
@@ -641,7 +646,7 @@ function renderCodes(){const tb=$("codeLog");tb.innerHTML="";const names={};docu
 let vault=null, vkey=null, vsalt=null, saveT=0;
 const V={get:(k,d)=>vault&&k in vault?vault[k]:d,set:(k,v)=>{vault[k]=v;saveVault();},del:k=>{delete vault[k];saveVault();}};
 const enc=new TextEncoder(),dec=new TextDecoder();
-const b64=a=>btoa(String.fromCharCode(...new Uint8Array(a)));const ub64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const b64=a=>{const u=new Uint8Array(a);let o="";for(let i=0;i<u.length;i+=32768)o+=String.fromCharCode(...u.subarray(i,i+32768));return btoa(o);};const ub64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 async function deriveKey(pw,salt){const base=await crypto.subtle.importKey("raw",enc.encode(pw),"PBKDF2",false,["deriveKey"]);
   return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:310000,hash:"SHA-256"},base,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);}
 async function sealWith(key,salt,obj){const iv=crypto.getRandomValues(new Uint8Array(12));
@@ -658,7 +663,7 @@ function strB64(str){const b=new TextEncoder().encode(str);let o="";for(let i=0;
 function b64Str(b){const bin=atob(String(b).replace(/\s/g,""));const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return dec.decode(u);}
 function makeWebSync(token,login){
   const H=x=>Object.assign({Authorization:"Bearer "+token,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},x||{});
-  async function gh(method,path,body){let r;try{r=await fetch("https://api.github.com"+path,{method,cache:"no-store",headers:H(body?{"Content-Type":"application/json"}:null),body:body?JSON.stringify(body):undefined});}
+  async function gh(method,path,body){let r;try{r=await fetch("https://api.github.com"+path,{method,cache:"no-store",signal:AbortSignal.timeout(20000),headers:H(body?{"Content-Type":"application/json"}:null),body:body?JSON.stringify(body):undefined});}
     catch(e){return {net:true};}let j=null;try{j=await r.json();}catch(e){}return {status:r.status,json:j};}
   const fail=r=>r.net?{ok:false,net:true,error:"No internet, or GitHub can't be reached"}:r.status===401?{ok:false,error:"signedOut"}
     :{ok:false,error:(r.status===403||r.status===404)?"This page's token can't see "+login+"/"+GH_REPO:"GitHub: "+((r.json&&r.json.message)||r.status)};
@@ -697,9 +702,14 @@ $("syncPill")&&($("syncPill").onclick=async()=>{if(!SYNC||!vault||pushing)return
   if(e.textContent==="Signed out of GitHub"){lock();return;}
   if(/try again/.test(e.title))toast(e.title.split("\n")[0]);setSync("Syncing…","warn");
   await pullMerge(true);if(e.textContent==="Syncing…")pushNow();});
-function saveVault(noPush){clearTimeout(saveT);saveT=setTimeout(async()=>{if(!vault||!vkey)return;
-  try{localStorage.setItem("pspl_vault",JSON.stringify(await sealWith(vkey,vsalt,vault)));}catch(e){toast("Couldn't save: "+e.message);}
-  if(SYNC&&!noPush)schedulePush();},150);}
+let saveP=null;
+function saveVault(noPush){clearTimeout(saveT);const V0=vault,K0=vkey,S0=vsalt;
+  saveP=async()=>{saveP=null;if(!V0||!K0)return;
+    try{localStorage.setItem("pspl_vault",JSON.stringify(await sealWith(K0,S0,V0)));}catch(e){toast("Couldn't save: "+e.message);}
+    if(SYNC&&!noPush&&vault)schedulePush();};
+  saveT=setTimeout(()=>saveP&&saveP(),150);}
+async function flushSave(){clearTimeout(saveT);if(saveP)await saveP();}
+addEventListener("pagehide",()=>{flushSave();});
 function schedulePush(){dirty=true;clearTimeout(pushT);setSync("Saving…","warn");pushT=setTimeout(pushNow,1200);}
 async function pushNow(retry){                   // encrypts what's in memory now (never a half-saved copy) and uploads it
   if(!SYNC||!vault||!vkey)return;if(pushing){dirty=true;return;}
@@ -710,6 +720,7 @@ async function pushNow(retry){                   // encrypts what's in memory no
     const r=await SYNC.vaultPush(content,remoteSha);
     if(r.ok)remoteSha=r.sha;
     else if(r.conflict&&!retry)conflict=true;
+    else if(r.conflict){setSync("Saving…","warn","Another device saved at the same moment");clearTimeout(pushT);pushT=setTimeout(pushNow,5000);return;}
     else{syncFail(r);if(r.error!=="signedOut"){clearTimeout(pushT);pushT=setTimeout(pushNow,60000);}return;}}
   catch(e){setSync("Not synced","bad",e.message);return;}
   finally{pushing=false;}
@@ -726,6 +737,8 @@ function mergeMeter(x,y){                   // the same meter changed on two dev
   const fts=(m,k)=>m.ft?(m.ft[k]||0):(m.updated||0);   // a stamped record: an unstamped field hasn't changed since
   MFIELDS.forEach(k=>{const tn=fts(n,k),to=fts(o,k);
     if(to>tn&&k in o){r[k]=o[k];ft[k]=to;}else ft[k]=tn;});
+  const C={};[...(n.codes||[]),...(o.codes||[])].forEach(c=>{if(c&&c.code&&!C[c.code])C[c.code]=c;});   // licence codes are only ever added: keep both sides'
+  r.codes=Object.values(C).sort((x,y)=>(y.d||"").localeCompare(x.d||""));
   r.ft=ft;r.updated=Math.max(n.updated||0,o.updated||0);return r;}
 function mergeVault(a,b){const out=Object.assign({},b,a);
   const del={};[...(a.deleted||[]),...(b.deleted||[])].forEach(d=>{if(!del[d.id]||del[d.id]<d.at)del[d.id]=d.at;});
@@ -751,7 +764,7 @@ async function pullMerge(quiet){if(!SYNC||!vault)return;const r=await SYNC.vault
     if(vaultSig(vault)!==vaultSig(theirs)){schedulePush();return;}  // we have changes GitHub doesn't: send them
     if(!quiet)setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
   catch(e){setSync("Couldn't read the register on GitHub","bad");}}
-function lock(){if(!APP)SYNC=null;vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
+async function lock(){await flushSave();if(!APP)SYNC=null;vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
   keyState("No key loaded","");$("code").value="";$("regBody").innerHTML="";$("regEdit").hidden=true;setSync("Locked","");showLock();}
 function lockStep(which){["lkCid","lkGh","lockPwBox"].forEach(id=>$(id).hidden=id!==which);}
 async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";["lkPw","lkPw2"].forEach(id=>$(id).type="password");$("pwEye").setAttribute("aria-pressed","false");$("lkErr").textContent="";
@@ -796,7 +809,8 @@ $("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)ret
 $("pwEye").onclick=()=>{const show=$("lkPw").type==="password";["lkPw","lkPw2"].forEach(id=>$(id).type=show?"text":"password");
   const e=$("pwEye");e.setAttribute("aria-pressed",show);e.title=e.ariaLabel=show?"Hide password":"Show password";$("lkPw").focus();};
 let resetArm=0;$("lkReset").onclick=()=>{if(Date.now()-resetArm>4000){resetArm=Date.now();$("lkErr").textContent="Press again to delete the register, codes and key on this computer. A backup can be restored afterwards.";return;}
-  localStorage.removeItem("pspl_vault");showLock();};
+  localStorage.removeItem("pspl_vault");localStorage.removeItem("pspl_gh");showLock();
+  if(!APP)setTimeout(()=>{$("lkErr").textContent="Started again. Choose a password; to sync with the app again, connect GitHub on the Register page.";},50);};
 function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}
   renderCodes();renderReg();bump();
   if(SYNC){setSync(remoteSha?"Synced":"Saving…",remoteSha?"ok":"warn");clearInterval(pullTimer);pullTimer=setInterval(()=>pullMerge(),60000);
@@ -889,8 +903,11 @@ function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return
   $("edDelete").textContent="Delete";renderReg();}
 addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("regEdit").hidden){$("regEdit").hidden=true;editId=null;renderReg();}});
 $("edSold").onchange=()=>{$("edWarr").value=fmtD(warrantyEnd($("edSold").value));if($("edSold").value&&$("edStatus").value==="In stock")$("edStatus").value="Sold";};
-$("edClose").onclick=()=>{$("regEdit").hidden=true;editId=null;renderReg();};
-$("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);if(!m)return;edDirty=false;
+$("edClose").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);
+  if(m&&m.blank&&!edDirty){V.set("meters",L.filter(x=>x.id!==editId));const D=V.get("deleted",[]);D.push({id:editId,at:Date.now()+1});V.set("deleted",D);saveMeters();}   // pressed Add, then closed without entering anything
+  else if(m&&m.blank){delete m.blank;}
+  $("regEdit").hidden=true;editId=null;renderReg();};
+$("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);if(!m)return;edDirty=false;delete m.blank;
   const serial=$("edSerial").value.trim();if(!serial)return toast("Give it a serial number");
   if(L.some(x=>x.id!==m.id&&x.serial.toUpperCase()===serial.toUpperCase()))return toast("Another meter already has that serial");
   const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid&&lid.length!==12)return toast("The Licence ID is 12 characters, 0 to 9 and A to F");
@@ -902,7 +919,7 @@ $("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);i
 let delArm=0;$("edDelete").onclick=()=>{if(Date.now()-delArm>4000){delArm=Date.now();$("edDelete").textContent="Press again to delete";return;}
   V.set("meters",V.get("meters",[]).filter(x=>x.id!==editId));const D=V.get("deleted",[]);D.push({id:editId,at:Date.now()});V.set("deleted",D);V.set("changedSince",Date.now());$("regEdit").hidden=true;editId=null;renderReg();toast("Deleted");};
 $("edMakeCode").onclick=()=>{const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid.length!==12)return toast("Add its Licence ID first");$("lid").value=lid;show("licences");};
-$("btnAddNew").onclick=()=>{const m=newMeter();V.get("meters",[]).push(m);V.set("changedSince",Date.now());saveMeters();openEdit(m.id);$("edSerial").focus();};
+$("btnAddNew").onclick=()=>{const m=newMeter({blank:true});V.get("meters",[]).push(m);V.set("changedSince",Date.now());saveMeters();openEdit(m.id);$("edSerial").focus();};
 $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter first");const L=V.get("meters",[]);
   let m=meter.lid&&L.find(x=>x.lid===meter.lid);
   if(!m){const same=L.find(x=>x.serial===meter.serial);
@@ -948,8 +965,10 @@ $("restoreFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";
     const L=V.get("meters",[]),D=V.get("deleted",[]),back=new Set();let added=0,upd=0;
     (data.meters||[]).forEach(m=>{let i=L.findIndex(x=>x.id===m.id);if(i<0)i=L.findIndex(x=>x.serial&&x.serial===m.serial);
       const was=D.some(d=>d.id===m.id);
-      if(i<0){L.push(Object.assign({},m,{updated:Date.now()}));back.add(m.id);added++;}
-      else if(was||(m.updated||0)>(L[i].updated||0)){L[i]=Object.assign({},m,{id:L[i].id,updated:Date.now()});back.add(L[i].id);upd++;}});
+      const fix=x=>{x=newMeter(x);x.plugins=Array.isArray(x.plugins)?x.plugins:[];x.codes=Array.isArray(x.codes)?x.codes:[];x.serial=String(x.serial||"");
+        x.updated=Date.now();x.ft={};MFIELDS.forEach(k=>x.ft[k]=x.updated);return x;};   // a restored meter counts as just edited, every field
+      if(i<0){L.push(fix(Object.assign({},m)));back.add(m.id);added++;}
+      else if(was||(m.updated||0)>(L[i].updated||0)){L[i]=fix(Object.assign({},m,{id:L[i].id}));back.add(L[i].id);upd++;}});
     V.set("deleted",D.filter(d=>!back.has(d.id)));               // restored meters stay restored on every device
     const C=V.get("codes",[]);(data.codes||[]).forEach(c=>{if(!C.some(x=>x.code===c.code))C.push(c);});V.set("codes",C);if(data.key&&!V.get("key",null)){V.set("key",data.key);V.set("keyAt",Date.now());}
     saveMeters();renderCodes();toast("Restored: "+added+" added, "+upd+" updated");}
@@ -966,17 +985,21 @@ const COLS=["Serial","Licence ID","Model","Board","Firmware","Built","Factory ca
 $("btnCsv").onclick=()=>{const L=V.get("meters",[]);const rows=[COLS,...L.map(m=>[m.serial,m.lid,m.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)",m.board,m.fw,m.built,m.cal,m.status,m.customer,m.company||"",m.place||"",m.contact,m.sold,warrantyEnd(m.sold),m.plugins.map(p=>PLG_NAMES[p]||p).join("; "),m.notes])];
   download("PocketSPL-register.csv",rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n"),"text/csv");};
 $("btnImportCsv").onclick=()=>$("importFile").click();
+function csvPlugins(cell){const short=id=>(PLG_NAMES[id]||id).replace(/ control| \(.*\)/g,"").trim().toLowerCase();
+  return cell.split(/[;,]/).map(x=>x.trim().toLowerCase()).filter(Boolean)
+    .map(x=>Object.keys(PLG_NAMES).find(id=>id.toLowerCase()===x||short(id)===x||(PLG_NAMES[id]||"").toLowerCase()===x)).filter((v,i,a)=>v&&a.indexOf(v)===i);}
 $("importFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";if(!f)return;const rows=csvRows(await f.text());
   const hi=rows.findIndex(r=>r.some(x=>/^serial$/i.test(x.trim())));if(hi<0)return toast("No Serial column found");
   const H=rows[hi].map(x=>x.trim().toLowerCase());const col=n=>H.findIndex(h=>h.startsWith(n));
   const L=V.get("meters",[]);let added=0,upd=0;
   rows.slice(hi+1).forEach(r=>{const g=n=>{const i=col(n);return i<0?"":(r[i]||"").trim();};const serial=g("serial");if(!serial)return;
     let m=L.find(x=>x.serial===serial);if(!m){m=newMeter({serial});L.push(m);added++;}else upd++;
+    const old=JSON.parse(JSON.stringify(m));
     const pl=g("plugins");const st=STATUSES.find(t=>t.toLowerCase()===g("status").toLowerCase());
     Object.assign(m,{lid:g("licence")||m.lid,model:/w/i.test(g("model"))?"PS-1W":g("model")?"PS-1":m.model,board:/4/.test(g("board"))?"4MB":/8/.test(g("board"))?"8MB":m.board,fw:g("firmware")||m.fw,
       built:isoFrom(g("built"))||m.built,cal:g("factory cal")||m.cal,status:st||m.status,customer:g("customer")&&col("customer contact")!==col("customer")?g("customer"):m.customer,
       contact:g("customer contact")||m.contact,company:g("company")||m.company||"",place:g("installed")||m.place||"",sold:isoFrom(g("sold"))||m.sold,notes:g("notes")||m.notes,
-      plugins:pl?Object.keys(PLG_NAMES).filter(id=>pl.toLowerCase().includes(PLG_NAMES[id].toLowerCase().split(" ")[0].toLowerCase())||pl.toLowerCase().includes(id)):m.plugins,updated:Date.now()});});
+      plugins:pl?csvPlugins(pl):m.plugins,updated:Date.now()});stamp(m,old);});
   V.set("changedSince",Date.now());saveMeters();toast("Imported: "+added+" added, "+upd+" updated");};
 showLock();
 </script>
