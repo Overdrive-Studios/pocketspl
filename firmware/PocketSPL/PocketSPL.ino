@@ -6448,7 +6448,7 @@ void handleSet() {
     portEXIT_CRITICAL(&audioLock);
     if (markOk) { char tt[25]; int c2 = min((int)t.length(), 23); while (c2 > 0 && ((uint8_t)t[c2] & 0xC0) == 0x80) c2--;
                   memcpy(tt, t.c_str(), c2); tt[c2] = 0; toast("Marker", c2 ? tt : "added", 1500); }
-    else { toast("Markers full", "40 per gig", 1500); markFull = true; }
+    else { toast("Markers full", "40 per gig", 1500); }
   }
   if (server.hasArg("latest")) {                                // the phone found this version online
     String v = server.arg("latest");
