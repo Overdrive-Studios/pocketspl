@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.80"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.81"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3371,6 +3371,8 @@ float  rollSec[ROLL_SECS][3];
 int    rollHead = 0; uint32_t rollCount = 0;
 double rollSum[3][3];                      // [window][weighting]
 double secSum[3] = {0, 0, 0}; uint32_t secN = 0;
+bool faultLogged = false; uint32_t faultN = 0, backAt = 0, goodN = 0;   // mic-fault bookkeeping for the log
+void micLogReset() { faultLogged = false; faultN = backAt = goodN = 0; }
 double minSum[3] = {0, 0, 0}; int minSecs = 0, minGood = 0; float minMaxFA = 0, minPeakC = 0;   // minGood: seconds with a working mic
 const int16_t LOG_NONE = INT16_MIN;        // a minute with no reading (the mic was out the whole minute)
 double doseE = 0; double doseSecs = 0;     // A-weighted energy (mean-square x seconds) since the log started
@@ -6437,7 +6439,6 @@ void handleSet() {
   if (server.hasArg("reset")) { resetRequested = true; toast("Reset", "Max and Leq", 900); }
   if (server.hasArg("mark")) {
     String t = server.arg("mark"); t.trim(); bool markOk = false;
-    if (t.length() && strchr("=+-@", t[0])) t = "'" + t;      // can't turn into a formula when the CSV opens in Excel
     portENTER_CRITICAL(&audioLock);
     if (markCount < MARK_MAX) {
       marks[markCount].sec = logSecs;
@@ -6511,7 +6512,7 @@ void handleSet() {
   if (server.hasArg("bright")) { brightness = constrain(server.arg("bright").toInt(), 1, 16); setBrightness(brightness); savePrefs(); }
   if (server.hasArg("amber")) { amberFrom = constrain(server.arg("amber").toInt(), 50, 120); if (redFrom <= amberFrom) redFrom = amberFrom + 1; savePrefs(); }
   if (server.hasArg("red"))   { redFrom = constrain(server.arg("red").toInt(), 51, 125); if (amberFrom >= redFrom) amberFrom = redFrom - 1; savePrefs(); }
-  if (server.hasArg("cal"))   { String cs = server.arg("cal"); float v = cs.toFloat(); if (isfinite(v) && cs.length() && strpbrk(cs.c_str(), "0123456789")) { calOffset = constrain(v, -20.0f, 20.0f); savePrefs(); } }
+  if (server.hasArg("cal"))   { float v; if (parseNum(server.arg("cal"), v)) { calOffset = constrain(v, -20.0f, 20.0f); savePrefs(); } }
   if (server.hasArg("fcalback") && factoryCalSet) { calOffset = factoryCal; savePrefs(); toast("Calibration", "Factory setting", 1500); }
   if (server.hasArg("cal94")) startCal94();
   if (server.hasArg("wifi") && server.arg("wifi").toInt() == 0 && !wiredModel) wifiOffAt = millis() + 600;   // after the reply goes out
@@ -6554,9 +6555,11 @@ void handleSet() {
   }
   // venue by position, checked against its name when the phone sends it (another phone may have changed the list)
   auto venIs = [](int i) { return i >= 0 && i < venCount && (!server.hasArg("venName") || server.arg("venName") == venues[i].name); };
-  if (server.hasArg("venUse"))  { int i = server.arg("venUse").toInt(); if (venIs(i)) { venueUse(i); toast("Venue", venues[i].name, 1500); } }
+  auto venNum = [](const char* k) { String v = server.arg(k); v.trim(); if (!v.length()) return -1;   // a plain number, or nothing
+    for (unsigned j = 0; j < v.length(); j++) if (!isdigit((unsigned char)v[j])) return -1; return (int)v.toInt(); };   // toInt() is long: one return type for the lambda
+  if (server.hasArg("venUse"))  { int i = venNum("venUse"); if (venIs(i)) { venueUse(i); toast("Venue", venues[i].name, 1500); } }
   if (server.hasArg("venOff"))  { venAct = -1; venuesSave(); }
-  if (server.hasArg("venDel"))  { int i = server.arg("venDel").toInt();
+  if (server.hasArg("venDel"))  { int i = venNum("venDel");
     if (venIs(i)) { for (int k = i; k < venCount - 1; k++) venues[k] = venues[k + 1]; venCount--;
       if (venAct == i) venAct = -1; else if (venAct > i) venAct--; venuesSave(); } }
   if (server.hasArg("ss"))     { ssOn = server.arg("ss").toInt() != 0; savePrefs(); }
@@ -6794,7 +6797,7 @@ void mtxTask(void*) {
   uint32_t lastBeat = 0, lastStep = 0, underSince = 0;
   int keepBase = 0, keepCut = 0;               // a cut that was in place when the connection dropped
   MtxCfg keepCfg = mtxCfgNow();                // ... and on which MTX zone/output, so it's only resumed there
-  MtxCfg owedCfg = keepCfg; String owed = "";                            // a zone we couldn't put back (unreachable when the settings changed)
+  MtxCfg owedCfg = keepCfg; String owed = ""; int owedBase = 0, owedCut = 0;                            // a zone we couldn't put back (unreachable when the settings changed)
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(200));
     if (mtxPendSet) {                          // new settings from the phone
@@ -6803,7 +6806,8 @@ void mtxTask(void*) {
         bool back = false;
         if (c.connected() && mtxConn == 2 && mtxCut > 0 && mtxBase > -13800) { String r; back = mtxCmd(c, "set " + mtxAddr() + " 0 0 " + String(mtxBase), r, "set"); }
         int cut = mtxCut > 0 ? mtxCut : keepCut;
-        if (cut > 0 && !back) { owed = mtxWhat() + " on " + mtxIp + " may still be " + String(cut / 100.0f, 1) + " dB down: check it"; owedCfg = mtxCfgNow(); }
+        if (cut > 0 && !back) { owed = mtxWhat() + " on " + mtxIp + " may still be " + String(cut / 100.0f, 1) + " dB down: check it";
+          owedCfg = mtxCfgNow(); owedCut = cut; owedBase = mtxCut > 0 ? mtxBase : keepBase; }
         c.stop(); mtxCut = 0; mtxBase = -32768; mtxConn = 0; keepCut = 0;
       }
       { MuxLock g(plugMux); mtxCfgApply(n); if (mtxPendSeq == seq) mtxPendSet = false; }   // a newer change waits for the next round
@@ -6826,7 +6830,9 @@ void mtxTask(void*) {
       if (!mtxCmd(c, "get " + mtxAddr() + " 0 0", r, "get")) { c.stop(); mtxConn = 3; mtxSetMsg("MTX didn't accept " + mtxWhat() + (r.length() ? " (" + r + ")" : "")); vTaskDelay(pdMS_TO_TICKS(5000)); continue; }
       int v = mtxParseLevel(r);
       mtxBase = v; mtxLast = v; mtxCut = 0; mtxConn = 2; lastBeat = millis(); underSince = 0;
-      if (owed.length() && mtxSameZone(owedCfg, mtxCfgNow())) owed = "";     // back on that zone: the level shown is the real one
+      if (owed.length() && mtxSameZone(owedCfg, mtxCfgNow())) {               // back on a zone we couldn't put back
+        if (v != -32768 && abs(v - (owedBase - owedCut)) <= 50) { mtxBase = owedBase; mtxCut = owedCut; }   // untouched: carry on
+        owed = ""; }
       if (keepCut && mtxSameZone(keepCfg, mtxCfgNow()) && v != -32768 && abs(v - (keepBase - keepCut)) <= 50) { mtxBase = keepBase; mtxCut = keepCut; }   // still where we left it
       keepCut = 0;
     }
@@ -6973,13 +6979,14 @@ void mixSave() {
 void mixTask(void*) {
   NetworkClient c; WiFiUDP udp; bool udpUp = false; MidiIn mi;
   uint32_t lastBeat = 0, lastStep = 0, underSince = 0, lastPoll = 0, lastSent = 0;
-  int lastSet = MIX_NOLEVEL; bool linked = false;
-  int keepBase = 0, keepCut = 0;               // a cut that was in place when the connection dropped
+  int lastSet = MIX_NOLEVEL; bool linked = false; uint32_t lastHeard = 0; int heardLv = MIX_NOLEVEL;
+  int keepBase = 0, keepCut = 0, keepLo = 0, sqOwed = 0;               // a cut that was in place when the connection dropped
   MixCfg keepCfg = mixCfgNow();                // ... and on which desk and fader, so it's only resumed there
-  MixCfg owedCfg = keepCfg; String owed = "";                            // a desk we couldn't put back (unreachable when the settings changed)
+  MixCfg owedCfg = keepCfg; String owed = ""; int owedBase = 0, owedCut = 0;                            // a desk we couldn't put back (unreachable when the settings changed)
   IPAddress deskIp; uint16_t deskPort = 0;     // X32 / X-Air: only packets from the desk itself count
   auto fromDesk = [&]() { return udp.remoteIP() == deskIp && udp.remotePort() == deskPort; };
-  auto drop = [&]() { if (linked && mixCut > 0) { keepBase = mixBase; keepCut = mixCut; keepCfg = mixCfgNow(); }
+  auto drop = [&]() { int hc = (mixKind <= MX_XAIR && heardLv != MIX_NOLEVEL) ? max(0, mixBase - heardLv) : (int)mixCut;   // X32: the cut the desk last confirmed
+    if (linked && (mixCut > 0 || hc > 50)) { keepBase = mixBase; keepCut = max((int)mixCut, hc); keepLo = min((int)mixCut, hc); keepCfg = mixCfgNow(); }   // commanded and confirmed can differ by the last step
     if (c.connected()) { uint32_t t0 = millis(); while (millis() - t0 < 300 && c.connected()) { while (c.available()) c.read(); delay(10); } c.stop(); }
     if (udpUp) while (udp.parsePacket() > 0) udp.flush();
     linked = false; mixBase = MIX_NOLEVEL; mixCut = 0; };
@@ -7036,17 +7043,19 @@ void mixTask(void*) {
       MixCfg n; uint32_t seq; { MuxLock g(plugMux); n = mixPend; seq = mixPendSeq; }   // stays pending (and shown) until applied
       if (!mixSameDesk(mixCfgNow(), n)) {      // a different desk or fader: put this one back where it was first
         bool back = false;
-        if (linked && mixCut > 0) { if (mixKind == MX_SQ) sqStep(false, mixCut / 100); else if (mixBase > -9000) setLevel(mixBase); back = true; delay(150); }
+        if (linked && mixCut > 0) { if (mixKind == MX_SQ) sqStep(false, mixCut / 100); else if (mixBase > -9000) setLevel(mixBase); delay(150);
+          back = mixKind <= MX_XAIR ? (int32_t)(millis() - lastHeard) < 10000 : c.connected(); }   // only counts as put back if the desk was still there
         int cut = mixCut > 0 ? mixCut : keepCut;
-        if (cut > 0 && !back) { owed = String(MIX_NAME[mixKind]) + " " + mixWhat() + " may still be " + String(cut / 100.0f, 1) + " dB down: check it"; owedCfg = mixCfgNow(); }
-        mixCut = 0; drop(); keepCut = 0;
+        if (cut > 0 && !back) { owed = String(MIX_NAME[mixKind]) + " " + mixWhat() + " may still be " + String(cut / 100.0f, 1) + " dB down: check it";
+          owedCfg = mixCfgNow(); owedCut = cut; owedBase = mixCut > 0 ? mixBase : keepBase; }
+        mixCut = 0; drop(); keepCut = 0; sqOwed = 0;
       }
       { MuxLock g(plugMux); mixCfgApply(n); if (mixPendSeq == seq) mixPendSet = false; }   // a newer change waits for the next round
     }
     bool licensed = pluginActive(MIX_PLUG[mixKind]);
     bool want = licensed && mixOn && mixIp.length() && netOnline();
     if (!want) { drop(); mixConn = 0;
-      mixSetMsg(!licensed ? String(MIX_NAME[mixKind]) + " control is locked" : !mixOn ? "Off" : !mixIp.length() ? "Enter the desk's IP address" : "Needs the meter on the venue's network (Settings → WiFi)");
+      { String m0 = !licensed ? String(MIX_NAME[mixKind]) + " control is locked" : !mixOn ? "Off" : !mixIp.length() ? "Enter the desk's IP address" : "Needs the meter on the venue's network (Settings → WiFi)"; mixSetMsg(owed.length() ? m0 + ". " + owed : m0); }
       continue; }
     uint32_t now = millis();
     if (!linked) {
@@ -7061,28 +7070,36 @@ void mixTask(void*) {
       }
       int lv = ok ? readLevel() : MIX_NOLEVEL;
       if (ok && mixKind != MX_SQ && lv == MIX_NOLEVEL) { ok = false; why = String("No answer for ") + mixWhat() + (mixKind == MX_QSYS ? " (check the named control)" : ""); }
-      if (!ok) { drop(); mixConn = 3; mixSetMsg(why + " (" + mixIp + ")"); vTaskDelay(pdMS_TO_TICKS(5000)); continue; }
-      mixBase = lv; lastSet = lv; mixCut = 0; linked = true; mixConn = 2; lastBeat = lastPoll = now; underSince = 0;
-      if (owed.length() && mixSameDesk(owedCfg, mixCfgNow())) owed = "";    // back on that desk: the level shown is the real one
+      if (!ok) { drop(); mixConn = 3; mixSetMsg(why + " (" + mixIp + ")" + (owed.length() ? ". " + owed : String(""))); vTaskDelay(pdMS_TO_TICKS(5000)); continue; }
+      mixBase = lv; lastSet = lv; mixCut = 0; linked = true; lastHeard = now; heardLv = lv; mixConn = 2; lastBeat = lastPoll = now; underSince = 0;
+      if (owed.length() && mixSameDesk(owedCfg, mixCfgNow()) && mixKind != MX_SQ) {     // back on a desk we couldn't put back
+        if (abs(lv - (owedBase - owedCut)) <= 50) { mixBase = owedBase; mixCut = owedCut; }   // untouched: carry on, it comes back up as usual
+        owed = "";                                                                       // moved by someone: their level stands
+      }
       // still where we left it: carry on. Not the SQ: it can't be read back, so a fader moved meanwhile can't be told apart
-      if (keepCut && mixKind != MX_SQ && mixSameDesk(keepCfg, mixCfgNow()) && abs(lv - (keepBase - keepCut)) <= 50) { mixBase = keepBase; mixCut = keepCut; }
+      if (keepCut && mixKind != MX_SQ && mixSameDesk(keepCfg, mixCfgNow()) && lv <= keepBase - keepLo + 50 && lv >= keepBase - keepCut - 50) { mixBase = keepBase; mixCut = max(0, keepBase - lv); }   // still where we left it (give or take the last step): carry on from the real level
+      if (keepCut && mixKind == MX_SQ) { owed = String("SQ ") + mixWhat() + " may still be " + String(keepCut / 100) + " dB down from before the connection dropped: check it"; sqOwed = keepCut; owedCfg = mixCfgNow(); }
       keepCut = 0;
     }
     if (mixKind != MX_X32 && mixKind != MX_XAIR && !c.connected()) { drop(); continue; }
     // keepalive + spotting the engineer moving the fader
     if (mixKind == MX_X32 || mixKind == MX_XAIR) {
-      if (now - lastBeat > 8000) { uint8_t b[16]; int n = oscMsg(b, "/xremote", false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(b, n); udp.endPacket(); lastBeat = now; }
+      if (now - lastBeat > 8000) { uint8_t b[16]; int n = oscMsg(b, "/xremote", false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(b, n); udp.endPacket();
+        uint8_t g[64]; n = oscMsg(g, x32Addr(), false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(g, n); udp.endPacket(); lastBeat = now; }   // also ask for the level: the answer shows the desk is there
       int len; uint8_t buf[256];
       while ((len = udp.parsePacket()) > 0) { bool ours = fromDesk(); len = udp.read(buf, sizeof(buf)); String a; float v;
-        if (!ours || now - lastSent < 1500) continue;            // another device, or our own change echoing back
-        if (oscParseFloat(buf, len, a, v) && a == x32Addr()) { int lv = (int)roundf(x32ToDb(v) * 100); if (lv > -9000 && abs(lv - lastSet) > 30) { mixBase = lv; lastSet = lv; mixCut = 0; } } }
+        if (!ours) continue;                                    // another device on the network
+        lastHeard = now;
+        if (oscParseFloat(buf, len, a, v) && a == x32Addr()) { int lv = (int)roundf(x32ToDb(v) * 100); heardLv = lv;
+          if (abs(lv - lastSet) > (lastSet < -6000 ? 60 : 30)) { mixBase = lv; lastSet = lv; mixCut = 0; } } }   // our own echo is within a fader step of what we sent
+      if (now - lastHeard > 20000) { drop(); mixConn = 3; mixSetMsg(String("No answer from the desk (") + mixIp + ")"); continue; }   // UDP has no connection: notice a desk that's gone
     } else if (mixKind == MX_QSYS) {
       if (now - lastPoll > 3000) { lastPoll = now; int lv = readLevel(); if (lv != MIX_NOLEVEL && abs(lv - lastSet) > 30) { mixBase = lv; lastSet = lv; mixCut = 0; } }
     } else {
       uint8_t pm = 0, pl = 0, qch = 0, off = 0; if (mixKind == MX_SQ) sqParam(pm, pl); else if (mixKind == MX_QU) quParam(qch); else dlParam(off, qch);
       while (c.available()) mi.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
-        if (now - lastSent < 1500) return;                 // our own change echoing back
-        if (mixKind == MX_SQ && M == pm && L == pl && vf == 0xFF) { mixCut = 0; }
+        if (mixKind == MX_SQ && now - lastSent < 1500) return;   // SQ can't be compared by value: short echo window (Qu/dLive: the value check below)
+        if (mixKind == MX_SQ && M == pm && L == pl && vf == 0xFF) { mixCut = 0; sqOwed = 0; }
         if (mixKind != MX_SQ && M == qch && L == 0x17 && vf == 0xFF) { int lv = (int)roundf((mixKind == MX_QU ? quToDb(vc) : dlToDb(vc)) * 100); if (abs(lv - lastSet) > 60) { mixBase = lv; lastSet = lv; mixCut = 0; } }
       });
       if (now - lastBeat > 20000) { lastBeat = now; }
@@ -7092,10 +7109,12 @@ void mixTask(void*) {
     int st = plugLimState();
     if (st == 2) underSince = 0; else if (st == 0 && !underSince) underSince = now; else if (st == 1) underSince = 0;
     int target = mixCut;
-    int maxCut = mixMaxCutDb * 100; if (mixKind != MX_SQ) maxCut = min(maxCut, mixBase + 8000);   // never below -80 dB (the bottom of the fader is "off")
+    int maxCut = mixMaxCutDb * 100; if (mixKind != MX_SQ) maxCut = min(maxCut, mixBase + 8000); else maxCut = max(0, maxCut - sqOwed);   // SQ: a cut we couldn't undo counts against the max   // never below -80 dB (the bottom of the fader is "off")
     if (mixCut > maxCut) target = max(0, maxCut);                                   // the most-cut setting was lowered
     else if (st == 2 && now - lastStep >= 5000 && mixCut < maxCut) target = min(mixCut + mixStepDb * 100, maxCut);
     if (st == 0 && mixCut > 0 && underSince && now - underSince >= (uint32_t)mixRecMin * 60000UL && now - lastStep >= 5000) target = max(0, mixCut - mixStepDb * 100);
+    if (target != mixCut && mixKind == MX_QSYS) { int lv = readLevel(); if (lv != MIX_NOLEVEL && abs(lv - lastSet) > 30) { mixBase = lv; lastSet = lv; mixCut = 0; target = 0; } }   // moved since the last poll: theirs stands
+    if (target != mixCut && mixKind <= MX_XAIR && (int32_t)(lastHeard - lastStep) <= 0) target = mixCut;   // X32: wait until the desk has answered since our last step (it may be gone)
     if (target != mixCut) {
       bool ok;
       if (mixKind == MX_SQ) { sqStep(target > mixCut, abs(target - mixCut) / 100); ok = true; }
@@ -7150,6 +7169,13 @@ String pluginsJson() {
   s += ",\"msg\":\"" + jsonEsc(mtxMsg) + "\"},";
   s += mixJson();
   return s;
+}
+bool parseNum(String t, float& v) {          // a plain decimal number and nothing else ("1,5", "2dB", "0x10" refused)
+  t.trim(); if (!t.length()) return false;
+  for (unsigned i = 0; i < t.length(); i++) { char c = t[i]; if (!(isdigit((unsigned char)c) || c == '.' || ((c == '-' || c == '+') && i == 0))) return false; }
+  if (!strpbrk(t.c_str(), "0123456789")) return false;
+  char* end; double d = strtod(t.c_str(), &end); if (*end || !isfinite(d)) return false;
+  v = (float)d; return true;
 }
 bool hasCtrlOrSpace(const String& v) {   // no spaces or control characters (a line break would add a command for the desk)
   for (unsigned i = 0; i < v.length(); i++) if ((uint8_t)v[i] <= 32 || v[i] == 127) return true;
@@ -7262,7 +7288,8 @@ void alertTick(uint32_t now) {              // once a second
 // long as it's powered (re-based every call, so millis() wrapping every 49.7 days doesn't matter).
 const char* const DAY_NAME[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
 
-void setClockMs(int64_t ms) { clockBaseMs = ms; clockBaseMillis = millis(); clockSet = true; }
+int64_t noPinDrift = 0;                     // corrections made without the PIN since the last trusted set
+void setClockMs(int64_t ms) { clockBaseMs = ms; clockBaseMillis = millis(); clockSet = true; noPinDrift = 0; }
 int64_t clockNowMs() {
   uint32_t m = millis();
   clockBaseMs += (int64_t)(uint32_t)(m - clockBaseMillis); clockBaseMillis = m;
@@ -7443,7 +7470,9 @@ void handleTime() {                        // the phone tells the meter the time
   if (t <= 1600000000000LL || t >= 4102444800000LL) t = 0;   // only 2020-2099
   bool tzOk = pinOk();                     // locked meter: a phone can set the time zone (and correct a set clock) only with the PIN
   if (tzOk && server.hasArg("tz")) tzOffsetMin = constrain(server.arg("tz").toInt(), -14 * 60, 14 * 60);
-  if (t && (!clockSet || tzOk || llabs(t - clockNowMs()) < 120000)) setClockMs(t);   // small drift fixes are fine either way
+  if (t && (!clockSet || tzOk)) setClockMs(t);
+  else if (t) { int64_t d = t - clockNowMs(), tot = noPinDrift + d;                  // locked, no PIN: small fixes, 2 min in total
+    if (llabs(tot) < 120000) { setClockMs(t); noPinDrift = tot; } }
   if (tzOk && server.hasArg("tzp")) {
     String z = server.arg("tzp");
     if (validTz(z) && z != tzPosix) { tzPosix = z; prefs.putString("tzp", tzPosix); applyTz(); }
@@ -7498,6 +7527,7 @@ void handleLogJson() {                     // for the chart on the phone
 
 static void csvField(String& o, const char* t) {   // quote text so commas can't break the columns
   o += '"';
+  if (*t && strchr("=+-@", *t)) o += '\'';     // can't turn into a formula when the CSV opens in Excel
   for (const char* p = t; *p; p++) { if (*p == '"') o += '"'; o += *p; }
   o += '"';
 }
@@ -8440,6 +8470,7 @@ void i2sInit() {
 
 // called by the audio task (inside audioLock) for every block after warm-up
 void gigReset() {
+  micLogReset();
   for (int k = 0; k < 3; k++) for (int w = 0; w < 3; w++) rollSum[k][w] = 0;
   rollHead = 0; rollCount = 0;
   for (int w = 0; w < 3; w++) { secSum[w] = 0; minSum[w] = 0; }
@@ -8487,7 +8518,7 @@ void logTick() {                            // one more second on the log's cloc
 void gigBlock(const float blockSum[3], int n, float peakC) {
   if (newLogRequested) { gigReset(); newLogRequested = false; }
   if (standby) return;                     // outside the on/off schedule: nothing is logged
-  static bool faultLogged = false; static uint32_t faultN = 0, backAt = 0, goodN = 0;
+
   if (micFaulty()) {                        // mic or wiring problem: its silence isn't sound, so it's left out of the
     if (!faultLogged && markCount < MARK_MAX - 1) {   // log, the averages and the limit (the log's clock keeps going)
       marks[markCount].sec = logSecs; strcpy(marks[markCount].text, "Mic fault"); markCount++; }
@@ -11130,8 +11161,8 @@ void handleSerial() {
     return;
   }
   if (s.startsWith("cal ")) {
-    float v = s.substring(4).toFloat();
-    if (!isfinite(v) || v < -20 || v > 20 || !strpbrk(s.c_str() + 4, "0123456789")) { Serial.println("Use an offset from -20 to +20 dB, e.g. cal 1.5"); return; }
+    float v;
+    if (!parseNum(s.substring(4), v) || v < -20 || v > 20) { Serial.println("Use an offset from -20 to +20 dB, e.g. cal 1.5"); return; }
     calOffset = v; savePrefs();
     Serial.printf("Offset set to %+.2f dB\n", calOffset);
     return;
