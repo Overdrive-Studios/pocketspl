@@ -509,9 +509,10 @@ function autoConnect(){if(!("serial" in navigator)||port||opening||fwOpen())retu
 setTimeout(autoConnect,1200);
 
 /* ---------- info ---------- */
-let infoBusy=false;
+let infoBusy=false,infoAgain=false;
 async function readInfo(){
-  if(!port||infoBusy)return;infoBusy=true;const p0=port;
+  if(!port)return;if(infoBusy){infoAgain=true;return;}   // asked while a read is running (e.g. just changed the serial): read again after
+  infoBusy=true;infoAgain=false;const p0=port;
   const got={};let done=false;$("connTxt").textContent="Reading meter…";
   const INFO=[["Model",/^Model (PS-1W?)$/],["Software",/^Software v?(\d[\w.]*)$/],["Serial",/^Serial (\S+)$/],["Factory cal",/^Factory cal (not saved|[+-]?\d+(?:\.\d+)?)$/],
     ["Board",/^Board (\S+)$/],["Licence ID",/^Licence ID ([0-9A-Fa-f]{12})$/],["Offset",/^Offset ([+-]\d+\.\d+)$/]];   // only the info reply's own lines
@@ -522,7 +523,7 @@ async function readInfo(){
       const t0=Date.now();while(!done&&port===p0&&Date.now()-t0<2000)await new Promise(r=>setTimeout(r,100));
       if(got.Model&&got.Serial&&!done){await new Promise(r=>setTimeout(r,1200));break;}   // older firmware: no Offset line
     }
-  }finally{off();infoBusy=false;}
+  }finally{off();infoBusy=false;if(infoAgain&&port===p0){infoAgain=false;setTimeout(readInfo,300);}}
   if(port!==p0)return;
   if(!got.Model){$("connTxt").textContent="Connected";toast("The meter didn't answer. Press Read details, or load the latest firmware");return;}
   meter={model:got.Model,fw:got.Software,serial:got.Serial,fcal:got["Factory cal"],board:got.Board||"?",lid:got["Licence ID"]||"",offset:got.Offset};
