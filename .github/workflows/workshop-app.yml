@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:                     # one build at a time; a newer push replaces an older build still running
+  group: workshop-release
+  cancel-in-progress: true
+
 jobs:
   mac:
     runs-on: macos-latest
@@ -28,7 +32,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           rm -rf app/ewt && cp -r node_modules/esp-web-tools/dist/web app/ewt      # firmware loader built in, no internet needed for it
           npm version "1.0.${{ github.run_number }}" --no-git-tag-version
           npx electron-builder --mac --universal --dir --publish never
@@ -43,8 +47,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete workshop-latest -y --cleanup-tag || true
-          gh release create workshop-latest workshop-app/dist/*.dmg workshop-app/dist/*-mac.zip \
-            --title "PocketSPL Workshop v1.0.${{ github.run_number }}" \
-            --notes "Mac app for building, setting up and licensing PocketSPL meters. First open: right-click the app and choose Open." \
-            --latest=false
+          # keep the release in place (the app's updater never sees it missing): upload the new files, then
+          # remove the older ones and point the release at this commit
+          T="PocketSPL Workshop v1.0.${{ github.run_number }}"
+          N="Mac app for building, setting up and licensing PocketSPL meters. First open: right-click the app and choose Open."
+          if gh release view workshop-latest >/dev/null 2>&1; then
+            gh release upload workshop-latest workshop-app/dist/*.dmg workshop-app/dist/*-mac.zip --clobber
+            NEW="$(cd workshop-app/dist && ls *.dmg *-mac.zip)"
+            for A in $(gh release view workshop-latest --json assets -q '.assets[].name'); do
+              echo "$NEW" | grep -qx "$A" || gh release delete-asset workshop-latest "$A" -y
+            done
+            git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}:refs/tags/workshop-latest"
+            gh release edit workshop-latest --title "$T" --notes "$N" --latest=false
+          else
+            gh release create workshop-latest workshop-app/dist/*.dmg workshop-app/dist/*-mac.zip --target "${GITHUB_SHA}" --title "$T" --notes "$N" --latest=false
+          fi

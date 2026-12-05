@@ -291,7 +291,7 @@ esp-web-install-button button{font:inherit}
       <button class="b" type="button" id="btnFlashDone" title="Mark the firmware step done">Done</button></div>
     <div class="canvas">
       <div class="notice bad" id="fwMsg" hidden></div>
-      <div class="notice">The Workshop lets go of the meter by itself when you press Load firmware. New board: choose <b>Erase</b>. A meter that's already set up: don't erase.</div>
+      <div class="notice">The Workshop lets go of the meter by itself when you press Load firmware. New board: choose <b>Erase</b>. A meter that's already set up: <b>don't erase</b>, which keeps its calibration, licences, WiFi and logs. Erase deletes them.</div>
       <div class="cols">
         <div class="blk"><div class="bh">8MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5323</span></div><div class="bb"><esp-web-install-button manifest="manifest-8mb.json" data-m="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
         <div class="blk"><div class="bh">4MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5477</span></div><div class="bb"><esp-web-install-button manifest="manifest-4mb.json" data-m="manifest-4mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
@@ -446,10 +446,14 @@ function logLine(t){const l=$("log");l.textContent+=t+"\n";if(l.textContent.leng
 function onLine(f){lineSubs.push(f);return()=>{lineSubs=lineSubs.filter(x=>x!==f);};}
 async function send(cmd){if(!writer)throw new Error("Connect the meter first");logLine("> "+cmd);await writer.write(new TextEncoder().encode(cmd+"\n"));}
 function waitFor(test,ms){return new Promise((res,rej)=>{const off=onLine(l=>{const m=test(l);if(m){off();clearTimeout(t);res(m);}});const t=setTimeout(()=>{off();rej(new Error("No answer from the meter"));},ms);});}
+let busy="";                              // a meter job in progress (test, calibrate): its buttons stay off until done
+function setBusy(b){busy=b;setConnected(!!port);}
 function setConnected(on){
   $("dot").classList.toggle("on",on);$("connTxt").textContent=on?(meter.serial||"Connected"):"Not connected";
   $("btnConnect").textContent=on?"Disconnect":"Connect meter";
   ["btnInfo","btnLive","btnSn","btnSnAuto","btnCal","btnFcal","btnTest","cmd","btnSend","btnUseMeter","btnWifiReset"].forEach(id=>$(id).disabled=!on);
+  if(busy)["btnSn","btnSnAuto","btnCal","btnFcal","btnTest","btnWifiReset","mBat","mWired"].forEach(id=>$(id).disabled=true);
+  else["mBat","mWired"].forEach(id=>$(id).disabled=false);
   $("btnUnlock").disabled=!on;
   tick("conn",on);}
 function clearMeter(){                 // forget everything about the last meter, so a new one starts clean
@@ -546,16 +550,16 @@ onLine(l=>{const m=/^Level (-?[\d.]+) A (-?[\d.]+) Z clip (yes|no) mic (ok|fault
   else if(m[3]==="yes"){ms.textContent="Mic: clipping";ms.className="pill bad";}else{ms.textContent="Mic: OK";ms.className="pill ok";}});
 
 /* ---------- calibration ---------- */
-$("btnCal").onclick=async()=>{stopLive();const cm=$("calMsg");cm.textContent="Calibrating… keep the calibrator on";cm.className="pill warn";$("btnCal").disabled=true;
+$("btnCal").onclick=async()=>{if(busy)return;stopLive();const cm=$("calMsg");cm.textContent="Calibrating… keep the calibrator on";cm.className="pill warn";setBusy("cal");
   try{await send("cal94");const l=await waitFor(l=>/^Calibration (offset|failed)/.test(l)&&l,15000);
     if(/failed/.test(l)){cm.textContent="No 94 dB tone found";cm.className="pill bad";}
     else{const v=/([+-]?[\d.]+) dB/.exec(l);cm.textContent="Offset "+(v?v[1]:"?")+" dB. Save it as factory cal.";cm.className="pill ok";}}
   catch(e){cm.textContent=e.message;cm.className="pill bad";}
-  $("btnCal").disabled=!port;};
+  setBusy("");};
 $("btnFcal").onclick=async()=>{try{await send("factory cal");}catch(e){return toast(e.message);}try{await waitFor(l=>/^Factory calibration saved/.test(l),2000);toast("Factory calibration saved");}catch(e){toast(e.message);}readInfo();};
 
 /* ---------- production test ---------- */
-$("btnTest").onclick=async()=>{stopLive();const box=$("testRes"),tm=$("testMsg");box.innerHTML="";tm.textContent="Running… watch the meter";tm.className="pill warn";$("btnTest").disabled=true;
+$("btnTest").onclick=async()=>{if(busy)return;stopLive();const box=$("testRes"),tm=$("testMsg");box.innerHTML="";tm.textContent="Running… watch the meter";tm.className="pill warn";setBusy("test");
   const off=onLine(l=>{const m=/^\s{2}(.{13}) (PASS|FAIL)\s*(.*)$/.exec(l);if(m){const d=document.createElement("div");
       const n=document.createElement("span");n.textContent=m[1].trim();const p=document.createElement("span");p.className="pill "+(m[2]==="PASS"?"ok":"bad");p.textContent=m[2]==="PASS"?"Pass":"Fail";
       const note=document.createElement("span");note.style.color="var(--mute)";note.textContent=m[3];d.append(n,p,note);box.appendChild(d);}
@@ -564,7 +568,7 @@ $("btnTest").onclick=async()=>{stopLive();const box=$("testRes"),tm=$("testMsg")
   try{await send("test");const l=await waitFor(l=>/^=== (ALL PASS|SOMETHING FAILED)/.test(l)&&l,45000);
     const ok=/ALL PASS/.test(l);tm.textContent=ok?"All pass":"Something failed, see below";tm.className="pill "+(ok?"ok":"bad");tick("test",ok);}
   catch(e){tm.textContent=e.message;tm.className="pill bad";}
-  off();$("btnTest").disabled=!port;};
+  off();setBusy("");};
 
 /* ---------- WiFi reset ---------- */
 let wrArm=0;
@@ -589,7 +593,8 @@ if(window.workshopApp){$("fwBrowser").hidden=false;$("fwBrowser").onclick=()=>wi
 document.querySelectorAll("esp-web-install-button").forEach(b=>b.addEventListener("click",async e=>{
   if(!port&&!opening)return;e.stopImmediatePropagation();e.preventDefault();      // still holding the port: let go, then a real click
   await disconnect();fwMsg("The meter was still connected here. It's free now: press Load firmware again.");},true));
-if(window.workshopApp)document.querySelectorAll("esp-web-install-button[data-m]").forEach(b=>b.setAttribute("manifest","https://overdrive-studios.github.io/pocketspl/"+b.dataset.m));
+document.querySelectorAll("esp-web-install-button[data-m]").forEach(b=>b.setAttribute("manifest",   // always the newest manifest, not a cached one
+  (window.workshopApp?"https://overdrive-studios.github.io/pocketspl/":"")+b.dataset.m+"?t="+Date.now()));
 fetch((window.workshopApp?"https://overdrive-studios.github.io/pocketspl/":"")+"latest.json",{cache:"no-store"}).then(r=>r.json()).then(j=>$("latestVer").textContent="v"+j.version).catch(()=>$("latestVer").textContent="unknown (offline?)");
 
 /* ---------- licences ---------- */
@@ -713,9 +718,18 @@ async function pushNow(retry){                   // encrypts what's in memory no
   if(vault)setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
 function vaultSig(v){return JSON.stringify([(v.meters||[]).map(m=>m.id+":"+(m.updated||0)).sort(),(v.deleted||[]).map(d=>d.id).sort(),
   (v.codes||[]).map(c=>c.code).sort(),!!v.key,v.keyGoneAt||0]);}
+const MFIELDS=["serial","lid","model","board","fw","built","cal","status","customer","company","place","contact","sold","plugins","codes","notes"];
+function stamp(m,old){const t=m.updated||Date.now();m.ft=Object.assign({},m.ft);   // remember when each field last changed
+  MFIELDS.forEach(k=>{if(JSON.stringify(m[k])!==JSON.stringify(old[k]))m.ft[k]=t;});}
+function mergeMeter(x,y){                   // the same meter changed on two devices: newest change wins field by field
+  const [n,o]=(x.updated||0)>=(y.updated||0)?[x,y]:[y,x];const r=Object.assign({},n),ft={};
+  const fts=(m,k)=>m.ft?(m.ft[k]||0):(m.updated||0);   // a stamped record: an unstamped field hasn't changed since
+  MFIELDS.forEach(k=>{const tn=fts(n,k),to=fts(o,k);
+    if(to>tn&&k in o){r[k]=o[k];ft[k]=to;}else ft[k]=tn;});
+  r.ft=ft;r.updated=Math.max(n.updated||0,o.updated||0);return r;}
 function mergeVault(a,b){const out=Object.assign({},b,a);
   const del={};[...(a.deleted||[]),...(b.deleted||[])].forEach(d=>{if(!del[d.id]||del[d.id]<d.at)del[d.id]=d.at;});
-  const M={};[...(b.meters||[]),...(a.meters||[])].forEach(m=>{const o=M[m.id];if(!o||(m.updated||0)>=(o.updated||0))M[m.id]=m;});
+  const M={};[...(b.meters||[]),...(a.meters||[])].forEach(m=>{const o=M[m.id];M[m.id]=!o?m:JSON.stringify(o)===JSON.stringify(m)?m:mergeMeter(m,o);});
   out.meters=Object.values(M).filter(m=>!(del[m.id]&&del[m.id]>=(m.updated||0)));
   out.deleted=Object.entries(del).map(([id,at])=>({id,at})).filter(d=>Date.now()-d.at<365*864e5);
   const C={};[...(a.codes||[]),...(b.codes||[])].forEach(c=>{C[c.code]=C[c.code]||c;});out.codes=Object.values(C).sort((x,y)=>(y.d||"").localeCompare(x.d||""));
@@ -880,10 +894,11 @@ $("edSave").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);i
   const serial=$("edSerial").value.trim();if(!serial)return toast("Give it a serial number");
   if(L.some(x=>x.id!==m.id&&x.serial.toUpperCase()===serial.toUpperCase()))return toast("Another meter already has that serial");
   const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid&&lid.length!==12)return toast("The Licence ID is 12 characters, 0 to 9 and A to F");
+  const old=JSON.parse(JSON.stringify(m));
   Object.assign(m,{serial,lid,model:$("edModel").value,board:$("edBoard").value,fw:$("edFw").value.trim().replace(/^v/,""),built:$("edBuilt").value,cal:$("edCal").value.trim(),
     status:$("edStatus").value,customer:$("edCust").value.trim(),company:$("edCompany").value.trim(),place:$("edPlace").value.trim(),contact:$("edContact").value.trim(),sold:$("edSold").value,notes:$("edNotes").value,
     plugins:[...$("edPlugins").querySelectorAll("input:checked")].map(c=>c.value),updated:Date.now()});
-  V.set("changedSince",Date.now());saveMeters();$("edTitle").textContent=m.serial;toast("Saved");};
+  stamp(m,old);V.set("changedSince",Date.now());saveMeters();$("edTitle").textContent=m.serial;toast("Saved");};
 let delArm=0;$("edDelete").onclick=()=>{if(Date.now()-delArm>4000){delArm=Date.now();$("edDelete").textContent="Press again to delete";return;}
   V.set("meters",V.get("meters",[]).filter(x=>x.id!==editId));const D=V.get("deleted",[]);D.push({id:editId,at:Date.now()});V.set("deleted",D);V.set("changedSince",Date.now());$("regEdit").hidden=true;editId=null;renderReg();toast("Deleted");};
 $("edMakeCode").onclick=()=>{const lid=$("edLid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();if(lid.length!==12)return toast("Add its Licence ID first");$("lid").value=lid;show("licences");};
@@ -894,8 +909,9 @@ $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter firs
     if(same&&same.lid&&meter.lid&&same.lid!==meter.lid)return toast(meter.serial+" is already another board in the register ("+(same.customer||same.place||"different Licence ID")+"). Give this one a new serial number first.");
     m=same;}
   const isNew=!m;if(!m){m=newMeter();L.push(m);}
+  const old=JSON.parse(JSON.stringify(m));
   Object.assign(m,{serial:meter.serial,lid:meter.lid||m.lid,model:meter.model==="PS-1W"?"PS-1W":"PS-1",board:meter.board&&meter.board!=="?"?meter.board:m.board,fw:meter.fw,cal:meter.fcal==="not saved"?m.cal:(+meter.fcal).toFixed(2),updated:Date.now()});
-  V.set("changedSince",Date.now());saveMeters();tick("reg");openEdit(m.id);toast(isNew?"Added "+m.serial:"Updated "+m.serial);};
+  stamp(m,old);V.set("changedSince",Date.now());saveMeters();tick("reg");openEdit(m.id);toast(isNew?"Added "+m.serial:"Updated "+m.serial);};
 function renderRegRow(){$("btnAddConn").disabled=!meter.serial;}
 /* backup / restore */
 if(!APP){

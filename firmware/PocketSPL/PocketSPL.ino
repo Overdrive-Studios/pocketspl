@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.77"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.78"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3648,7 +3648,8 @@ void readBattery() {
 // ---------------- Prefs ----------------
 // For the mixer plugins: "near" is always within 3 dB of the limit, whatever the amber setting,
 // so a fader that was turned down only comes back once the level is properly under the limit.
-int plugLimState() { if (limState == 2) return 2; return (limReady && limVal >= limDb - 3) ? 1 : 0; }
+int plugLimState() { if (limState == 2) return 2; if (micFaulty()) return 1;      // dead mic: hold the desk where it is
+  return (limReady && limVal >= limDb - 3) ? 1 : 0; }
 void venuesSave() {                           // stored as name<TAB>db<TAB>win<TAB>w, one venue per line
   String v;
   for (int i = 0; i < venCount; i++) { v += venues[i].name; v += '\t'; v += venues[i].db; v += '\t'; v += venues[i].win; v += '\t'; v += venues[i].w; v += '\t'; v += venues[i].gap; v += '\n'; }
@@ -5394,7 +5395,9 @@ const char PAGE[] PROGMEM =
 "async function netCall(q,msg){ await call(\"/api/net?\"+q+pinQ()); render(); toast(st&&st.denied?\"Locked: enter the PIN in Settings → General → Lock\":msg); }\n"
 "function pick(name){ $(\"joinForm\").hidden=false; $(\"ssid\").value=name; $(\"pass\").value=\"\"; $(\"pass\").focus(); }\n"
 "$(\"scanBtn\").onclick=async()=>{ const b=$(\"scanBtn\"); b.textContent=\"Looking…\"; b.disabled=true;\n"
-"  try{ const r=await fetch(\"/api/scan\",{cache:\"no-store\"}); const j=await r.json(); const L=$(\"scanList\"); L.innerHTML=\"\";\n"
+"  try{ let j={scanning:true}, q=\"?start=1\";\n"
+"    for(let i=0;i<20&&j.scanning;i++){ if(i) await new Promise(r=>setTimeout(r,700)); const r=await fetch(\"/api/scan\"+q,{cache:\"no-store\"}); j=await r.json(); q=\"\"; }\n"
+"    if(!j.nets) throw 0; const L=$(\"scanList\"); L.innerHTML=\"\";\n"
 "    if(!j.nets.length) L.innerHTML='<p class=\"note\">Nothing found. Move closer to the router and try again.</p>';\n"
 "    j.nets.forEach(x=>{ const it=document.createElement(\"button\"); it.className=\"item\"; const sp=document.createElement(\"span\"); sp.textContent=x.s;\n"
 "      const sm=document.createElement(\"small\"); sm.textContent=(x.l?\"🔒 \":\"\")+bars(x.r); it.append(sp,sm); it.onclick=()=>pick(x.s); L.append(it); });\n"
@@ -6174,10 +6177,13 @@ String joinWhy() {                         // the reason in plain words, for the
 }
 void tryJoin(const String& ss, const String& pw, const String& ip, const String& mask, const String& gw) {
   if (!staEvtOn) {                         // remember why a join fails, once
-    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { staReason = info.wifi_sta_disconnected.reason; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+      uint8_t r = info.wifi_sta_disconnected.reason;
+      if (r == 8 && millis() - joinT0 < 1500) return;   // "left the network": the meter's own disconnect before this try, not the answer
+      staReason = r; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     staEvtOn = true;
   }
-  staReason = 0;
+  joinT0 = millis(); staReason = 0;
   WiFi.setTxPower(WIFI_POWER_15dBm);       // reach the router from across the room
   if (ip.length()) {                        // fixed address for networks with no DHCP server
     IPAddress a, m, g((uint32_t)0);
@@ -6562,9 +6568,13 @@ void handleSet() {
   sendState();
 }
 
-void handleScan() {                        // list nearby networks for the phone
+void handleScan() {                        // list nearby networks for the phone, without freezing the meter
   if (!(WiFi.getMode() & WIFI_STA)) wifiMode(apOn ? WIFI_AP_STA : WIFI_STA);
-  int n = WiFi.scanNetworks();
+  server.sendHeader("Cache-Control", "no-store");
+  int n = WiFi.scanComplete();
+  if (server.hasArg("start") && n != WIFI_SCAN_RUNNING) { WiFi.scanDelete(); n = WIFI_SCAN_FAILED; }   // a fresh search
+  if (n == WIFI_SCAN_FAILED) { WiFi.scanNetworks(true); n = WIFI_SCAN_RUNNING; }
+  if (n == WIFI_SCAN_RUNNING) { server.send(200, "application/json", "{\"scanning\":true}"); return; }
   String o = "{\"nets\":[";
   int shown = 0;
   bool used[64] = {false};
@@ -6583,7 +6593,6 @@ void handleScan() {                        // list nearby networks for the phone
   }
   o += "]}";
   WiFi.scanDelete();
-  server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", o);
 }
 
@@ -7626,6 +7635,7 @@ bool readLogHdr(uint32_t id, LogFileHdr& h, bool loadData) {
 void handleHist() {
   uint32_t n, head, at;
   portENTER_CRITICAL(&audioLock); n = h1Count; head = h1Head; at = h1At; portEXIT_CRITICAL(&audioLock);
+  if (n > H1_N - 8) n = H1_N - 8;           // full: leave out the oldest few, which may be overwritten while sending
   uint32_t hdr[2] = { n, n ? millis() - at : 0 };
   server.sendHeader("Cache-Control", "no-store");
   server.setContentLength(8 + n * 4);
@@ -7643,6 +7653,7 @@ void handleHist() {
 void handleHist10() {                      // the 10-hour graph: same layout as /api/hist, one slot per 10 seconds
   uint32_t n, head, at;
   portENTER_CRITICAL(&audioLock); n = h10Count; head = h10Head; at = h10At; portEXIT_CRITICAL(&audioLock);
+  if (n > H10_N - 8) n = H10_N - 8;
   uint32_t hdr[2] = { n, n ? millis() - at : 0 };
   server.sendHeader("Cache-Control", "no-store");
   server.setContentLength(8 + n * 4);
@@ -8377,8 +8388,8 @@ void gigSecond(const float ms[3]) {        // one finished second
     }
   for (int w = 0; w < 3; w++) { rollSec[rollHead][w] = ms[w]; for (int k = 0; k < 3; k++) rollSum[k][w] += ms[w]; }
   rollHead = (rollHead + 1) % ROLL_SECS; rollCount++;
-  if (rollCount % 600 == 0)                 // every 10 min, re-add from scratch so rounding can't creep in
-    for (int k = 0; k < 3; k++) {
+  if (rollCount % 600 < 3)                  // every 10 min, re-add from scratch so rounding can't creep in
+    for (int k = rollCount % 600; k == (int)(rollCount % 600); k++) {   // one window per second, not all three at once
       uint32_t n = rollCount < (uint32_t)ROLL_W[k] ? rollCount : (uint32_t)ROLL_W[k];
       for (int w = 0; w < 3; w++) {
         double t = 0;
@@ -8401,8 +8412,18 @@ void gigSecond(const float ms[3]) {        // one finished second
 void gigBlock(const float blockSum[3], int n, float peakC) {
   if (newLogRequested) { gigReset(); newLogRequested = false; }
   if (standby) return;                     // outside the on/off schedule: nothing is logged
+  static bool faultLogged = false;
+  if (micFaulty()) {                        // mic or wiring problem: its silence isn't sound, so it's left out of the
+    if (!faultLogged && markCount < MARK_MAX) {   // log, the averages and the limit; a marker shows the gap
+      marks[markCount].sec = logSecs; strcpy(marks[markCount].text, "Mic fault"); markCount++; }
+    faultLogged = true; secN = 0; for (int w = 0; w < 3; w++) secSum[w] = 0;
+    return;
+  }
+  if (faultLogged && markCount < MARK_MAX) { marks[markCount].sec = logSecs; strcpy(marks[markCount].text, "Mic back"); markCount++; }
+  faultLogged = false;
   if (pendingMarkSet && markCount < MARK_MAX) {   // event name from the schedule goes in the log
-    marks[markCount].sec = logSecs; strncpy(marks[markCount].text, pendingMark, 24); marks[markCount].text[24] = 0; markCount++;
+    int cut = 24; while (cut > 0 && ((uint8_t)pendingMark[cut] & 0xC0) == 0x80) cut--;   // don't split a UTF-8 character
+    memcpy(marks[markCount].text, pendingMark, cut); marks[markCount].text[cut] = 0; markCount++;
     pendingMarkSet = false;
   }
   for (int w = 0; w < 3; w++) secSum[w] += blockSum[w];
