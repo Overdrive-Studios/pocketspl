@@ -7,7 +7,7 @@
 //   RESTART     the board's reset button
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
-#define SIGN_VERSION "1.0.1"
+#define SIGN_VERSION "1.0.2"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -220,6 +220,65 @@ void startSetup() {
   web.begin();
 }
 
+// ---------- USB commands (the PocketSPL Workshop) ----------
+String serialNo;
+String chipId() {                               // 12 hex characters from the chip's factory MAC: can't be changed
+  uint64_t mac = ESP.getEfuseMac(); char b[13];
+  for (int i = 0; i < 6; i++) snprintf(b + i * 2, 3, "%02X", (uint8_t)(mac >> (8 * i)));
+  return String(b);
+}
+String makeSerial() {                           // "sn 0003" sets SIGN-0003, otherwise from the chip
+  String s = prefs.getString("sn", "");
+  if (s.length()) return s;
+  uint64_t mac = ESP.getEfuseMac(); char b[16];
+  snprintf(b, sizeof(b), "SIGN-%06lX", (unsigned long)((mac >> 24) & 0xFFFFFF));
+  return String(b);
+}
+String cmdBuf;
+void command(String s) {
+  s.trim();
+  if (s == "info") {
+    Serial.printf("Model PS-SIGN\nSoftware v%s\nSerial %s\nBoard MPS3\nLicence ID %s\n", SIGN_VERSION, serialNo.c_str(), chipId().c_str());
+    return;
+  }
+  if (s.startsWith("sn ")) {
+    String v = s.substring(3); v.trim();
+    if (v == "auto") prefs.putString("sn", "");
+    else {
+      bool ok = v.length() >= 1 && v.length() <= 8;
+      for (unsigned i = 0; ok && i < v.length(); i++) if (!(isalnum((unsigned char)v[i]) || v[i] == '-')) ok = false;
+      if (!ok) { Serial.println("Use 1 to 8 letters, digits or dashes, e.g. sn 0003"); return; }
+      prefs.putString("sn", "SIGN-" + v);
+    }
+    serialNo = makeSerial();
+    Serial.println("Serial number: " + serialNo);
+    return;
+  }
+  if (s == "wifi reset") {                        // forget the venue WiFi and the meter address, then start WiFi setup
+    prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("meter"); prefs.putBool("setup", true);
+    Serial.println("WiFi reset to setup (PSPL-SIGN). Restarting.");
+    delay(300); ESP.restart();
+  }
+  if (s == "status") {
+    Serial.printf("Sign %s v%s\n", serialNo.c_str(), SIGN_VERSION);
+    if (setupMode) Serial.println("WiFi setup: join PSPL-SIGN on a phone");
+    else Serial.printf("WiFi %s: %s %s\n", wSsid.c_str(), WiFi.status() == WL_CONNECTED ? "connected" : "not connected",
+                       WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "");
+    Serial.printf("Meter %s\n", haveMeter ? meterIp.toString().c_str() : (meterSet.length() ? ("not found at " + meterSet).c_str() : "not found yet"));
+    if (show == S_LEVEL && haveLevel) Serial.printf("Level %.1f (amber %.0f, red %.0f)\n", level, ambAt, redAt);
+    Serial.printf("Brightness %d/4\n", bri + 1);
+    return;
+  }
+  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset");
+}
+void serialIn() {
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') { if (cmdBuf.length()) { command(cmdBuf); cmdBuf = ""; } }
+    else if (cmdBuf.length() < 80) cmdBuf += c;
+  }
+}
+
 // ---------- buttons ----------
 uint32_t upSince = 0; bool downWas = false;
 void buttons() {
@@ -240,6 +299,7 @@ void setup() {
   prefs.begin("sign", false);
   wSsid = prefs.getString("ssid", ""); wPass = prefs.getString("pass", ""); meterSet = prefs.getString("meter", "");
   bri = constrain(prefs.getUChar("bri", 2), 0, 3);
+  serialNo = makeSerial();
   if (matrix.begin() != PROTOMATTER_OK) { Serial.println("Panel didn't start"); }
   paint();
   Serial.println(FW_ID);
@@ -256,6 +316,7 @@ uint32_t lastPoll = 0, lastPaint = 0;
 void loop() {
   uint32_t now = millis();
   buttons();
+  serialIn();
   if (setupMode) {
     dns.processNextRequest(); web.handleClient();
     if (now - lastPaint > 500) { lastPaint = now; matrix.fillScreen(0); textLines("WIFI SETUP", "JOIN WIFI", AP_NAME, cWhite()); matrix.show(); }

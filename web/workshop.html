@@ -152,6 +152,8 @@ td.empty{font-family:var(--sans)!important;color:var(--mute)!important;height:12
 #regEdit .canvas{gap:10px}
 .g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .g2 .full{grid-column:1/-1}
+body.isSign #st-model,body.isSign #st-cal,body.isSign #st-test{display:none}
+#regEdit.isSign .meterOnly{display:none}
 #edPlugins{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .chk{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink2)}
 #edCodes>div{display:flex;align-items:center;gap:8px;justify-content:space-between;padding:6px 8px;border:1px solid var(--line);border-radius:5px;background:var(--well);font-size:11.5px}
@@ -271,7 +273,7 @@ esp-web-install-button button{font:inherit}
           <li id="st-flash"><b>Firmware<small>New boards only</small></b><div class="ctl"><button class="b" type="button" data-go="firmware">Open Firmware</button></div></li>
           <li id="st-conn"><b>Connect<small>USB</small></b><div class="ctl"><button class="b" type="button" data-act="connect">Connect</button><button class="b ghost" type="button" id="btnInfo" disabled title="Read the meter's details again">Read details</button></div></li>
           <li id="st-model"><b>Model</b><div class="ctl"><div class="seg" role="group" aria-label="Model"><button type="button" id="mBat" aria-pressed="false" title="Battery, button and switch">PS-1 Battery</button><button type="button" id="mWired" aria-pressed="false" title="Permanent install, no battery or button">PS-1W Wired</button></div></div></li>
-          <li id="st-sn"><b>Serial<small>Chip number by default</small></b><div class="ctl"><span class="lbl">PSPL-</span><input class="mono" id="snIn" placeholder="0007" maxlength="8" aria-label="Serial number" style="width:84px"><button class="b" type="button" id="btnSn" disabled>Set</button><button class="b ghost" type="button" id="btnSnAuto" disabled title="Go back to the number from the chip">Use chip number</button></div></li>
+          <li id="st-sn"><b>Serial<small>Chip number by default</small></b><div class="ctl"><span class="lbl" id="snPre">PSPL-</span><input class="mono" id="snIn" placeholder="0007" maxlength="8" aria-label="Serial number" style="width:84px"><button class="b" type="button" id="btnSn" disabled>Set</button><button class="b ghost" type="button" id="btnSnAuto" disabled title="Go back to the number from the chip">Use chip number</button></div></li>
           <li id="st-cal"><b>Calibrate<small>94 dB calibrator on the mic</small></b><div class="ctl"><button class="b pri" type="button" id="btnCal" disabled>Calibrate</button><button class="b" type="button" id="btnFcal" disabled title="Save as the factory calibration the customer can always go back to">Save as factory</button><span id="calMsg" class="pill"></span></div></li>
           <li id="st-test"><b>Production test<small>Screen, button, mic, power, WiFi</small></b><div class="ctl"><button class="b pri" type="button" id="btnTest" disabled title="Watch the screen, press the button and clap when asked. Wired meters skip the button.">Run test</button></div>
             <div class="results" id="testRes"></div></li>
@@ -329,9 +331,10 @@ esp-web-install-button button{font:inherit}
   <!-- REGISTER -->
   <section data-page="register" hidden>
     <div class="tb"><h1>Register</h1>
-      <div class="stats"><div><b id="cTotal">0</b><span>Meters</span></div><div><b id="cStock">0</b><span>In stock</span></div><div><b id="cSold">0</b><span>Sold</span></div><div><b id="cWarr">0</b><span>Warranty</span></div></div>
+      <div class="stats"><div><b id="cTotal">0</b><span>Meters</span></div><div><b id="cSigns">0</b><span>Signs</span></div><div><b id="cStock">0</b><span>In stock</span></div><div><b id="cSold">0</b><span>Sold</span></div><div><b id="cWarr">0</b><span>Warranty</span></div></div>
       <div class="sp"></div>
       <input id="regSearch" placeholder="Search" title="Serial, name, company, location, Licence ID, notes" aria-label="Search the register" style="width:200px">
+      <select id="regType" aria-label="Meters or signs"><option value="">Meters and signs</option><option value="m">Meters</option><option value="s">Signs</option></select>
       <select id="regFilter" aria-label="Filter by status"><option value="">All</option></select>
       <button class="b pri" type="button" id="btnAddNew"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>Add</button>
       <button class="b ic" type="button" id="btnBackup" title="Back up now (encrypted)"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 12.5h10"/></svg></button>
@@ -396,10 +399,10 @@ esp-web-install-button button{font:inherit}
     <div class="g2">
       <label class="f"><span>Serial</span><input class="mono" id="edSerial" autocomplete="off"></label>
       <label class="f"><span>Licence ID</span><input class="mono" id="edLid" autocomplete="off" maxlength="12"></label>
-      <label class="f"><span>Model</span><select id="edModel"><option value="PS-1">PS-1 Battery</option><option value="PS-1W">PS-1W Wired</option></select></label>
-      <label class="f"><span>Board</span><select id="edBoard"><option>8MB</option><option>4MB</option></select></label>
+      <label class="f"><span>Model</span><select id="edModel"><option value="PS-1">PS-1 Battery</option><option value="PS-1W">PS-1W Wired</option><option value="PS-SIGN">Stage sign</option></select></label>
+      <label class="f"><span>Board</span><select id="edBoard"><option>8MB</option><option>4MB</option><option value="MPS3">Matrix Portal S3</option></select></label>
       <label class="f"><span>Firmware</span><input class="mono" id="edFw" autocomplete="off"></label>
-      <label class="f"><span>Factory cal (dB)</span><input class="mono" id="edCal" inputmode="decimal" autocomplete="off"></label>
+      <label class="f meterOnly"><span>Factory cal (dB)</span><input class="mono" id="edCal" inputmode="decimal" autocomplete="off"></label>
       <label class="f"><span>Built</span><input type="date" id="edBuilt"></label>
       <label class="f"><span>Status</span><select id="edStatus"></select></label>
       <label class="f"><span>Bought by (name)</span><input id="edCust" autocomplete="off"></label>
@@ -409,11 +412,11 @@ esp-web-install-button button{font:inherit}
       <label class="f"><span>Sold</span><input type="date" id="edSold"></label>
       <label class="f"><span>Warranty ends</span><input id="edWarr" readonly tabindex="-1" style="border-style:dashed"></label>
     </div>
-    <div class="lbl">Plugins</div><div id="edPlugins"></div>
+    <div class="lbl meterOnly">Plugins</div><div id="edPlugins" class="meterOnly"></div>
     <label class="f"><span>Notes</span><textarea id="edNotes" rows="3" style="font-family:var(--sans)"></textarea></label>
-    <div id="edCodes" style="display:flex;flex-direction:column;gap:6px"></div>
+    <div id="edCodes" class="meterOnly" style="display:flex;flex-direction:column;gap:6px"></div>
   </div>
-  <div class="dfoot"><button class="b pri" type="button" id="edSave">Save</button><button class="b" type="button" id="edMakeCode">Make licence code</button><div style="flex:1"></div><button class="b ghost" type="button" id="edDelete" style="color:var(--bad)">Delete</button></div>
+  <div class="dfoot"><button class="b pri" type="button" id="edSave">Save</button><button class="b meterOnly" type="button" id="edMakeCode">Make licence code</button><div style="flex:1"></div><button class="b ghost" type="button" id="edDelete" style="color:var(--bad)">Delete</button></div>
 </div>
 <div class="toast" id="toast" role="status"></div>
 
@@ -459,6 +462,7 @@ function setConnected(on){
   tick("conn",on);}
 function clearMeter(){                 // forget everything about the last meter, so a new one starts clean
   meter={};["iSerial","iModel","iBoard","iFw","iLid","iFcal"].forEach(id=>$(id).textContent="--");
+  document.body.classList.remove("isSign");$("snPre").textContent="PSPL-";
   $("mBat").setAttribute("aria-pressed","false");$("mWired").setAttribute("aria-pressed","false");
   ["model","sn","cal","test","reg"].forEach(k=>tick(k,false));
   $("lvl").textContent="--.-";$("lvlBar").style.width="0%";$("micState").textContent="Mic";$("micState").className="pill";
@@ -515,7 +519,7 @@ async function readInfo(){
   if(!port)return;if(infoBusy){infoAgain=true;return;}   // asked while a read is running (e.g. just changed the serial): read again after
   infoBusy=true;infoAgain=false;const p0=port;
   const got={};let done=false;$("connTxt").textContent="Reading meter…";
-  const INFO=[["Model",/^Model (PS-1W?)$/],["Software",/^Software v?(\d[\w.]*)$/],["Serial",/^Serial (\S+)$/],["Factory cal",/^Factory cal (not saved|[+-]?\d+(?:\.\d+)?)$/],
+  const INFO=[["Model",/^Model (PS-1W?|PS-SIGN)$/],["Software",/^Software v?(\d[\w.]*)$/],["Serial",/^Serial (\S+)$/],["Factory cal",/^Factory cal (not saved|[+-]?\d+(?:\.\d+)?)$/],
     ["Board",/^Board (\S+)$/],["Licence ID",/^Licence ID ([0-9A-Fa-f]{12})$/],["Offset",/^Offset ([+-]\d+\.\d+)$/]];   // only the info reply's own lines
   const off=onLine(l=>{for(const [k,re] of INFO){const m=re.exec(l.trim());if(m){got[k]=m[1];if(k==="Offset")done=true;}}});
   try{
@@ -527,13 +531,15 @@ async function readInfo(){
   }finally{off();infoBusy=false;if(infoAgain&&port===p0){infoAgain=false;setTimeout(readInfo,300);}}
   if(port!==p0)return;
   if(!got.Model){$("connTxt").textContent="Connected";toast("The meter didn't answer. Press Read details, or load the latest firmware");return;}
-  meter={model:got.Model,fw:got.Software,serial:got.Serial,fcal:got["Factory cal"],board:got.Board||"?",lid:got["Licence ID"]||"",offset:got.Offset};
-  $("iSerial").textContent=meter.serial;$("iModel").textContent=meter.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)";
+  const sign=got.Model==="PS-SIGN";
+  meter={model:got.Model,fw:got.Software,serial:got.Serial,fcal:sign?"n/a":got["Factory cal"],board:got.Board||"?",lid:got["Licence ID"]||"",offset:got.Offset,sign};
+  document.body.classList.toggle("isSign",sign);$("snPre").textContent=sign?"SIGN-":"PSPL-";
+  $("iSerial").textContent=meter.serial;$("iModel").textContent=sign?"Stage sign":meter.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)";
   $("iBoard").textContent=meter.board;$("iFw").textContent="v"+meter.fw;$("iLid").textContent=meter.lid||"needs firmware 1.1.68+";
-  $("iFcal").textContent=meter.fcal==="not saved"?"not saved":(+meter.fcal>=0?"+":"")+(+meter.fcal).toFixed(2)+" dB";
+  $("iFcal").textContent=sign?"n/a (sign)":meter.fcal==="not saved"?"not saved":(+meter.fcal>=0?"+":"")+(+meter.fcal).toFixed(2)+" dB";
   $("mBat").setAttribute("aria-pressed",meter.model==="PS-1");$("mWired").setAttribute("aria-pressed",meter.model==="PS-1W");
   $("connTxt").textContent=meter.serial;
-  tick("sn",true);tick("model",true);tick("cal",meter.fcal!=="not saved");
+  tick("sn",true);tick("model",true);tick("cal",sign||meter.fcal!=="not saved");if(sign)tick("test",true);
   renderRegRow();}
 $("btnInfo").onclick=readInfo;
 
@@ -582,7 +588,7 @@ let wrArm=0;
 $("btnWifiReset").onclick=async()=>{const b=$("btnWifiReset"),m=$("wrMsg");
   if(Date.now()-wrArm>4000){wrArm=Date.now();b.textContent="Press again to reset";setTimeout(()=>{b.textContent="Reset WiFi and lock";},4000);return;}
   wrArm=0;b.textContent="Reset WiFi and lock";
-  try{await send("wifi reset");}catch(e){return toast(e.message);}try{await waitFor(l=>/^WiFi reset to/.test(l),2500);m.hidden=false;m.className="pill ok";m.textContent="Done. The meter is restarting";}
+  try{await send("wifi reset");}catch(e){return toast(e.message);}try{await waitFor(l=>/^WiFi reset to/.test(l),2500);m.hidden=false;m.className="pill ok";m.textContent="Done. It's restarting";}
   catch(e){m.hidden=false;m.className="pill bad";m.textContent="Update the meter's firmware first (1.1.69+)";}};
 
 /* ---------- console ---------- */
@@ -877,26 +883,27 @@ function renderReg(){if(!vault)return;const L=V.get("meters",[]),q=$("regSearch"
   const tb=$("regBody");tb.innerHTML="";
   L.slice().sort((a,b)=>(b.built||"").localeCompare(a.built||"")||a.serial.localeCompare(b.serial)).forEach(m=>{
     if(f&&m.status!==f)return;
-    if(q&&![m.serial,m.lid,m.customer,m.company,m.place,m.contact,m.notes,m.fw].join(" ").toLowerCase().includes(q))return;
+    const ty=$("regType").value;if(ty&&(ty==="s")!==(m.model==="PS-SIGN"))return;
+    if(q&&![m.serial,m.lid,m.customer,m.company,m.place,m.contact,m.notes,m.fw,m.model==="PS-SIGN"?"sign":"meter"].join(" ").toLowerCase().includes(q))return;
     const tr=document.createElement("tr");const we=warrantyEnd(m.sold);
     const cust=m.company&&m.customer?m.company+" · "+m.customer:(m.company||m.customer||"");
-    const cells=[m.serial||"--",m.model==="PS-1W"?"PS-1W":"PS-1",null,cust,m.place||"",fmtD(m.sold),null,m.fw?("v"+m.fw.replace(/^v/,"")):"",m.plugins.map(p=>(PLG_NAMES[p]||p).replace(/ control| \(.*\)/g,"")).join(", ")];
+    const cells=[m.serial||"--",m.model==="PS-SIGN"?"Sign":m.model==="PS-1W"?"PS-1W":"PS-1",null,cust,m.place||"",fmtD(m.sold),null,m.fw?("v"+m.fw.replace(/^v/,"")):"",m.plugins.map(p=>(PLG_NAMES[p]||p).replace(/ control| \(.*\)/g,"")).join(", ")];
     cells.forEach((v,i)=>{const td=document.createElement("td");
       if(i===2){const s=document.createElement("span");s.className="pill"+(m.status==="Sold"||m.status==="Installed"?" ok":m.status==="In repair"?" warn":m.status==="Returned"?" bad":"");s.textContent=m.status;td.appendChild(s);}
       else if(i===6){if(we){const s=document.createElement("span");const left=(new Date(we)-new Date(today))/864e5;s.className="pill"+(left<0?" bad":left<31?" warn":" ok");s.textContent=fmtD(we)+(left<0?" (ended)":"");td.appendChild(s);}}
       else td.textContent=v;tr.appendChild(td);});
     tr.onclick=()=>openEdit(m.id);if(m.id===editId)tr.className="sel";tb.appendChild(tr);});
-  if(!tb.children.length){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=9;td.className="empty";td.textContent=L.length?"No meters match.":"No meters yet. Connect one and press Add connected meter.";tr.appendChild(td);tb.appendChild(tr);}
+  if(!tb.children.length){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=9;td.className="empty";td.textContent=L.length?"Nothing matches.":"Nothing yet. Connect a meter or sign and press Add to register.";tr.appendChild(td);tb.appendChild(tr);}
   const inW=L.filter(m=>m.sold&&warrantyEnd(m.sold)>=today).length;
-  $("cTotal").textContent=L.length;$("cStock").textContent=L.filter(m=>m.status==="In stock").length;
+  $("cTotal").textContent=L.filter(m=>m.model!=="PS-SIGN").length;$("cSigns").textContent=L.filter(m=>m.model==="PS-SIGN").length;$("cStock").textContent=L.filter(m=>m.status==="In stock").length;
   $("cSold").textContent=L.filter(m=>m.status==="Sold"||m.status==="Installed").length;$("cWarr").textContent=inW;
   const lb=V.get("lastBackup",0),dirty=V.get("changedSince",0)>lb;$("bkState").textContent=!L.length?"":!lb?"Not backed up yet.":"Last backup "+fmtD(localISO(new Date(lb)))+(dirty?", with changes since.":".");
   $("bkState").style.color=L.length&&(!lb||(dirty&&Date.now()-lb>7*864e5))?"var(--bad)":"";}
-$("regSearch").oninput=renderReg;$("regFilter").onchange=renderReg;
+$("regSearch").oninput=renderReg;$("regFilter").onchange=renderReg;$("regType").onchange=renderReg;
 let editId=null,edDirty=false;
 $("regEdit").addEventListener("input",()=>{edDirty=true;});$("regEdit").addEventListener("change",()=>{edDirty=true;});
 function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return;editId=id;edDirty=false;$("regEdit").hidden=false;$("edTitle").textContent=m.serial||"New meter";
-  $("edSerial").value=m.serial;$("edLid").value=m.lid;$("edModel").value=m.model;$("edBoard").value=m.board;$("edFw").value=m.fw;$("edBuilt").value=m.built||"";$("edCal").value=m.cal;
+  $("regEdit").classList.toggle("isSign",m.model==="PS-SIGN");$("edSerial").value=m.serial;$("edLid").value=m.lid;$("edModel").value=m.model;$("edBoard").value=m.board;$("edFw").value=m.fw;$("edBuilt").value=m.built||"";$("edCal").value=m.cal;
   $("edStatus").value=m.status;$("edCust").value=m.customer;$("edCompany").value=m.company||"";$("edPlace").value=m.place||"";$("edContact").value=m.contact;$("edSold").value=m.sold||"";$("edWarr").value=fmtD(warrantyEnd(m.sold));$("edNotes").value=m.notes;
   $("edPlugins").querySelectorAll("input").forEach(c=>c.checked=m.plugins.includes(c.value));
   const cb=$("edCodes");cb.innerHTML="";(m.codes||[]).forEach(c=>{const d=document.createElement("div");d.className="row";d.style.cssText="gap:8px;font-size:13px";
@@ -904,6 +911,7 @@ function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return
     const b=document.createElement("button");b.className="b";b.type="button";b.textContent="Copy code";b.onclick=()=>copy(c.code);d.append(t,k,b);cb.appendChild(d);});
   $("edDelete").textContent="Delete";renderReg();}
 addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("regEdit").hidden){$("regEdit").hidden=true;editId=null;renderReg();}});
+$("edModel").addEventListener("change",()=>$("regEdit").classList.toggle("isSign",$("edModel").value==="PS-SIGN"));
 $("edSold").onchange=()=>{$("edWarr").value=fmtD(warrantyEnd($("edSold").value));if($("edSold").value&&$("edStatus").value==="In stock")$("edStatus").value="Sold";};
 $("edClose").onclick=()=>{const L=V.get("meters",[]),m=L.find(x=>x.id===editId);
   if(m&&m.blank&&!edDirty){V.set("meters",L.filter(x=>x.id!==editId));const D=V.get("deleted",[]);D.push({id:editId,at:Date.now()+1});V.set("deleted",D);saveMeters();}   // pressed Add, then closed without entering anything
@@ -929,7 +937,7 @@ $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter firs
     m=same;}
   const isNew=!m;if(!m){m=newMeter();L.push(m);}
   const old=JSON.parse(JSON.stringify(m));
-  Object.assign(m,{serial:meter.serial,lid:meter.lid||m.lid,model:meter.model==="PS-1W"?"PS-1W":"PS-1",board:meter.board&&meter.board!=="?"?meter.board:m.board,fw:meter.fw,cal:meter.fcal==="not saved"?m.cal:(+meter.fcal).toFixed(2),updated:Date.now()});
+  Object.assign(m,{serial:meter.serial,lid:meter.lid||m.lid,model:meter.sign?"PS-SIGN":meter.model==="PS-1W"?"PS-1W":"PS-1",board:meter.board&&meter.board!=="?"?meter.board:m.board,fw:meter.fw,cal:meter.sign||meter.fcal==="not saved"?m.cal:(+meter.fcal).toFixed(2),updated:Date.now()});
   stamp(m,old);V.set("changedSince",Date.now());saveMeters();tick("reg");openEdit(m.id);toast(isNew?"Added "+m.serial:"Updated "+m.serial);};
 function renderRegRow(){$("btnAddConn").disabled=!meter.serial;}
 /* backup / restore */
@@ -984,7 +992,7 @@ function isoFrom(v){v=(v||"").trim();if(!v)return "";let m=/^(\d{4})-(\d{2})-(\d
   m=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v);if(m)return m[3]+"-"+m[2].padStart(2,"0")+"-"+m[1].padStart(2,"0");
   const d=new Date(v);return isNaN(d)?"":new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);}
 const COLS=["Serial","Licence ID","Model","Board","Firmware","Built","Factory cal (dB)","Status","Customer","Company","Installed at","Customer contact","Sold","Warranty ends","Plugins","Notes"];
-$("btnCsv").onclick=()=>{const L=V.get("meters",[]);const rows=[COLS,...L.map(m=>[m.serial,m.lid,m.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)",m.board,m.fw,m.built,m.cal,m.status,m.customer,m.company||"",m.place||"",m.contact,m.sold,warrantyEnd(m.sold),m.plugins.map(p=>PLG_NAMES[p]||p).join("; "),m.notes])];
+$("btnCsv").onclick=()=>{const L=V.get("meters",[]);const rows=[COLS,...L.map(m=>[m.serial,m.lid,m.model==="PS-SIGN"?"Stage sign":m.model==="PS-1W"?"PS-1W (wired)":"PS-1 (battery)",m.board,m.fw,m.built,m.cal,m.status,m.customer,m.company||"",m.place||"",m.contact,m.sold,warrantyEnd(m.sold),m.plugins.map(p=>PLG_NAMES[p]||p).join("; "),m.notes])];
   download("PocketSPL-register.csv",rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n"),"text/csv");};
 $("btnImportCsv").onclick=()=>$("importFile").click();
 function csvPlugins(cell){const short=id=>(PLG_NAMES[id]||id).replace(/ control| \(.*\)/g,"").trim().toLowerCase();
@@ -998,7 +1006,7 @@ $("importFile").onchange=async e=>{const f=e.target.files[0];e.target.value="";i
     let m=L.find(x=>x.serial===serial);if(!m){m=newMeter({serial});L.push(m);added++;}else upd++;
     const old=JSON.parse(JSON.stringify(m));
     const pl=g("plugins");const st=STATUSES.find(t=>t.toLowerCase()===g("status").toLowerCase());
-    Object.assign(m,{lid:g("licence")||m.lid,model:/w/i.test(g("model"))?"PS-1W":g("model")?"PS-1":m.model,board:/4/.test(g("board"))?"4MB":/8/.test(g("board"))?"8MB":m.board,fw:g("firmware")||m.fw,
+    Object.assign(m,{lid:g("licence")||m.lid,model:/sign/i.test(g("model"))?"PS-SIGN":/w/i.test(g("model"))?"PS-1W":g("model")?"PS-1":m.model,board:/matrix|mps3/i.test(g("board"))?"MPS3":/4/.test(g("board"))?"4MB":/8/.test(g("board"))?"8MB":m.board,fw:g("firmware")||m.fw,
       built:isoFrom(g("built"))||m.built,cal:g("factory cal")||m.cal,status:st||m.status,customer:g("customer")&&col("customer contact")!==col("customer")?g("customer"):m.customer,
       contact:g("customer contact")||m.contact,company:g("company")||m.company||"",place:g("installed")||m.place||"",sold:isoFrom(g("sold"))||m.sold,notes:g("notes")||m.notes,
       plugins:pl?csvPlugins(pl):m.plugins,updated:Date.now()});stamp(m,old);});
