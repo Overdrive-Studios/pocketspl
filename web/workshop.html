@@ -548,6 +548,7 @@ async function readInfo(){
   $("mBat").setAttribute("aria-pressed",meter.model==="PS-1");$("mWired").setAttribute("aria-pressed",meter.model==="PS-1W");
   $("connTxt").textContent=meter.serial;
   tick("sn",true);tick("model",true);tick("cal",sign||meter.fcal!=="not saved");if(sign)tick("test",true);
+  try{syncConn();}catch(e){}
   renderRegRow();}
 $("btnInfo").onclick=readInfo;
 
@@ -995,6 +996,16 @@ $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter firs
 function connEntry(L){if(!meter.serial)return null;L=L||meters();
   return (meter.lid&&L.find(x=>x.lid===meter.lid))||L.find(x=>x.serial&&x.serial.toUpperCase()===meter.serial.toUpperCase())||null;}
 let connShownId=null;
+/* A plugged-in meter or sign that's already in the register keeps its entry up to date by itself:
+   firmware version, board, model, factory calibration, chip ID. Customer details are never touched. */
+function syncConn(){if(!vault||!meter.serial)return;const e=connEntry();if(!e)return;
+  const want={fw:meter.fw?String(meter.fw).replace(/^v/,""):"",board:meter.board&&meter.board!=="?"?meter.board:"",
+    model:meter.sign?"PS-SIGN":meter.model==="PS-1W"?"PS-1W":"PS-1",
+    cal:!meter.sign&&meter.fcal&&meter.fcal!=="not saved"&&isFinite(+meter.fcal)?(+meter.fcal).toFixed(2):"",lid:!e.lid?meter.lid||"":""};
+  const ch=Object.keys(want).filter(k=>want[k]&&e[k]!==want[k]);if(!ch.length)return;
+  const old=JSON.parse(JSON.stringify(e));ch.forEach(k=>e[k]=want[k]);e.updated=Date.now();stamp(e,old);V.set("changedSince",Date.now());saveMeters();
+  const say={fw:"firmware v"+e.fw,board:"board "+e.board,model:"model",cal:"factory cal",lid:"Licence ID"};
+  toast("Register updated: "+e.serial+", "+ch.map(k=>say[k]).join(", "));}
 function renderRegRow(){$("btnAddConn").disabled=!meter.serial;if(vault)renderReg();}
 /* backup / restore */
 if(!APP){
