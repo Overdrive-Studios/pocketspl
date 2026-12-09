@@ -140,6 +140,10 @@ table.t td:first-child{color:var(--ink);font-weight:600}
 table.t tr:last-child td{border-bottom:0}
 #regBody tr{cursor:pointer}#regBody tr:hover td{background:rgba(255,255,255,.025)}
 #regBody tr.sel td{background:var(--accw)}
+#regBody tr.conn td{background:rgba(43,212,125,.10)}#regBody tr.conn td:first-child{box-shadow:inset 3px 0 0 var(--ok)}
+#regBody .plug{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:9px;font-size:10.5px;font-weight:700;letter-spacing:.04em;color:#07140c;background:var(--ok);vertical-align:1px}
+#regConn{margin:0 0 10px}
+#regType{min-width:165px}
 td.empty{font-family:var(--sans)!important;color:var(--mute)!important;height:120px!important;text-align:center}
 .stats{display:flex;gap:16px;margin-left:4px}
 .stats div{display:flex;flex-direction:column;line-height:1.1}
@@ -359,6 +363,7 @@ esp-web-install-button button{font:inherit}
       <div class="row" style="justify-content:space-between"><span class="hint" id="bkState"></span>
         <span class="hint" id="ghLine" hidden>Synced as <b id="ghLogin" style="color:var(--ink2)"></b> <button class="b ghost" type="button" id="ghSignOut">Sign out</button></span>
         <input type="password" id="rsPw" placeholder="Backup's password" aria-label="The backup's password" hidden autocomplete="off" style="width:180px"></div>
+      <div class="notice" id="regConn" hidden></div>
       <div class="tw"><table class="t" id="regTable"><thead><tr><th>Serial</th><th>Model</th><th>Status</th><th>Customer</th><th>Installed at</th><th>Sold</th><th>Warranty</th><th>Firmware</th><th>Plugins</th></tr></thead><tbody id="regBody"></tbody></table></div>
     </div>
   </section>
@@ -434,6 +439,7 @@ async function copy(text,el){try{await navigator.clipboard.writeText(text);toast
 function show(tab){document.querySelectorAll("[data-page]").forEach(p=>p.hidden=p.dataset.page!==tab);
   document.querySelectorAll("nav.rail button").forEach(b=>b.setAttribute("aria-current",b.dataset.tab===tab?"true":"false"));
   if(location.hash!=="#"+tab) history.replaceState(null,"","#"+tab);
+  if(tab==="register"){connShownId=null;try{renderReg();}catch(e){}}
   if(tab!=="firmware")setTimeout(()=>{try{autoConnect();}catch(e){}},1500);
   else setTimeout(()=>{try{if(port||opening)disconnect();fwMsg("");}catch(e){}},0);}   // the firmware loader needs the port: let go of it now
 document.querySelectorAll("nav.rail button").forEach(b=>b.onclick=()=>show(b.dataset.tab));
@@ -918,7 +924,7 @@ function newMeter(o){return Object.assign({id:crypto.randomUUID?crypto.randomUUI
 function warrantyEnd(sold){const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(sold||"");if(!m)return "";const d=(m[2]==="02"&&m[3]==="29")?"28":m[3];return (+m[1]+1)+"-"+m[2]+"-"+d;}
 const fmtD=iso=>{if(!iso)return "";const d=new Date(iso+"T00:00:00");return isNaN(d)?iso:d.toLocaleDateString("en-AU",{day:"numeric",month:"short",year:"numeric"});};
 function saveMeters(){V.set("meters",V.get("meters",[]));renderReg();}
-function renderReg(){if(!vault)return;const L=meters(),q=$("regSearch").value.trim().toLowerCase(),f=$("regFilter").value,today=localISO();
+function renderReg(){if(!vault)return;const L=meters(),conn=connEntry(L),q=$("regSearch").value.trim().toLowerCase(),f=$("regFilter").value,today=localISO();
   const tb=$("regBody");tb.innerHTML="";
   L.slice().sort((a,b)=>(b.built||"").localeCompare(a.built||"")||a.serial.localeCompare(b.serial)).forEach(m=>{
     if(f&&m.status!==f)return;
@@ -931,7 +937,15 @@ function renderReg(){if(!vault)return;const L=meters(),q=$("regSearch").value.tr
       if(i===2){const s=document.createElement("span");s.className="pill"+(m.status==="Sold"||m.status==="Installed"?" ok":m.status==="In repair"?" warn":m.status==="Returned"?" bad":"");s.textContent=m.status;td.appendChild(s);}
       else if(i===6){if(we){const s=document.createElement("span");const left=(new Date(we)-new Date(today))/864e5;s.className="pill"+(left<0?" bad":left<31?" warn":" ok");s.textContent=fmtD(we)+(left<0?" (ended)":"");td.appendChild(s);}}
       else td.textContent=v;tr.appendChild(td);});
-    tr.onclick=()=>openEdit(m.id);if(m.id===editId)tr.className="sel";tb.appendChild(tr);});
+    tr.onclick=()=>openEdit(m.id);if(m.id===editId)tr.classList.add("sel");
+    if(conn&&m.id===conn.id){tr.classList.add("conn");tr.id="regConnRow";const pl=document.createElement("span");pl.className="plug";pl.textContent="PLUGGED IN";tr.firstChild.appendChild(pl);}
+    tb.appendChild(tr);});
+  const rc=$("regConn");
+  if(meter.serial&&!conn){rc.hidden=false;rc.textContent="";rc.append((meter.sign?"Sign ":"Meter ")+meter.serial+" is plugged in and isn't in the register yet. ");
+    const b=document.createElement("button");b.className="b";b.type="button";b.textContent="Add it";b.onclick=()=>$("btnAddConn").click();rc.appendChild(b);}
+  else rc.hidden=true;
+  if(conn&&conn.id!==connShownId&&!document.querySelector('[data-page="register"]').hidden){connShownId=conn.id;const r=$("regConnRow");if(r)r.scrollIntoView({block:"center",behavior:"smooth"});}
+  if(!conn)connShownId=null;
   if(!tb.children.length){const tr=document.createElement("tr");const td=document.createElement("td");td.colSpan=9;td.className="empty";td.textContent=L.length?"Nothing matches.":"Nothing yet. Connect a meter or sign and press Add to register.";tr.appendChild(td);tb.appendChild(tr);}
   const inW=L.filter(m=>m.sold&&warrantyEnd(m.sold)>=today).length;
   $("cTotal").textContent=L.filter(m=>m.model!=="PS-SIGN").length;$("cSigns").textContent=L.filter(m=>m.model==="PS-SIGN").length;$("cStock").textContent=L.filter(m=>m.status==="In stock").length;
@@ -978,7 +992,10 @@ $("btnAddConn").onclick=()=>{if(!meter.serial)return toast("Connect a meter firs
   const old=JSON.parse(JSON.stringify(m));
   Object.assign(m,{serial:meter.serial,lid:meter.lid||m.lid,model:meter.sign?"PS-SIGN":meter.model==="PS-1W"?"PS-1W":"PS-1",board:meter.board&&meter.board!=="?"?meter.board:m.board,fw:meter.fw,cal:meter.sign||meter.fcal==="not saved"?m.cal:(+meter.fcal).toFixed(2),updated:Date.now()});
   stamp(m,old);V.set("changedSince",Date.now());saveMeters();tick("reg");openEdit(m.id);toast(isNew?"Added "+m.serial:"Updated "+m.serial);};
-function renderRegRow(){$("btnAddConn").disabled=!meter.serial;}
+function connEntry(L){if(!meter.serial)return null;L=L||meters();
+  return (meter.lid&&L.find(x=>x.lid===meter.lid))||L.find(x=>x.serial&&x.serial.toUpperCase()===meter.serial.toUpperCase())||null;}
+let connShownId=null;
+function renderRegRow(){$("btnAddConn").disabled=!meter.serial;if(vault)renderReg();}
 /* backup / restore */
 if(!APP){
   $("btnMakeTok").onclick=()=>window.open("https://github.com/settings/personal-access-tokens/new?name=PocketSPL+Workshop+website&description=Syncs+the+encrypted+Workshop+register+(pocketspl-workshop-data+only)&expires_in=none&contents=write","_blank","noopener");
