@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.83"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.84"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -4733,6 +4733,13 @@ const char PAGE[] PROGMEM =
 "    <p class=\"note\">Updates keep your settings, calibration, saved networks and saved gigs. The meter restarts and starts a new gig log. Checking online needs the phone to have internet.</p>\n"
 "  </div>\n"
 "\n"
+"  <div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
+"    <h2>Stage signs</h2>\n"
+"    <div id=\"signList\"><p class=\"note\">No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.</p></div>\n"
+"    <p class=\"note\" id=\"signMsg\" hidden></p>\n"
+"    <p class=\"note\">Updating a sign keeps its WiFi and brightness. It shows UPDATING, restarts, and is back in about 20 seconds. The phone needs internet once to download the update.</p>\n"
+"  </div>\n"
+"\n"
 "  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"lock\">\n"
 "    <h2>Lock</h2>\n"
 "    <div id=\"lockOff\">\n"
@@ -5321,7 +5328,7 @@ const char PAGE[] PROGMEM =
 "}\n"
 "\n"
 "async function poll(){\n"
-"  if(!busy && !upd.sending){ busy=true; await call(\"/api/state\"); busy=false; render(); }   // pause while the update is being sent\n"
+"  if(!busy && !upd.sending){ busy=true; await call(\"/api/state\"); busy=false; render(); safe(renderSigns); }   // pause while the update is being sent\n"
 "  setTimeout(poll, 200);\n"
 "}\n"
 "\n"
@@ -5456,6 +5463,40 @@ const char PAGE[] PROGMEM =
 "  await set(\"apdefault=1\",\"Back to PocketSPL / pocketspl\"); delete $(\"apNameIn\").dataset.edited;\n"
 "};\n"
 "\n"
+"/* ---- stage signs ---- */\n"
+"const SIGN_URL=\"https://overdrive-studios.github.io/pocketspl/sign-latest.json\";\n"
+"let signInfo=null, signChecked=0, signBusy=\"\", signKey=\"\";\n"
+"async function checkSign(force){ if(!force && Date.now()-signChecked<30*60000) return; signChecked=Date.now();\n"
+"  try{ const c=new AbortController(), t=setTimeout(()=>c.abort(),8000); const r=await fetch(SIGN_URL+\"?t=\"+Date.now(),{cache:\"no-store\",signal:c.signal}); clearTimeout(t);\n"
+"    const j=await r.json(); if(j.version&&j.url) signInfo=j; }catch(e){ signChecked=Date.now()-29*60000; }   // try again in a minute\n"
+"  signKey=\"\"; renderSigns(); }\n"
+"function renderSigns(){ if(!st||!Array.isArray(st.signs)) return; if(st.signs.length&&!signInfo) checkSign(false);\n"
+"  const key=JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
+"  const box=$(\"signList\"); box.innerHTML=\"\";\n"
+"  if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=\"No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.\"; box.appendChild(p); return; }\n"
+"  st.signs.forEach(g=>{ const row=document.createElement(\"div\"); row.className=\"row\";\n"
+"    const l=document.createElement(\"label\"); l.textContent=g.sn+(g.ago>20?\" (not seen for \"+Math.round(g.ago/60)+\" min)\":\"\");\n"
+"    const o=document.createElement(\"output\"); o.textContent=\"v\"+g.v; row.append(l,o); box.appendChild(row);\n"
+"    const newer=signInfo && verCmp(signInfo.version,g.v)>0;\n"
+"    if(newer && g.ago<=20){ const b=document.createElement(\"button\"); b.className=\"btn wide primary\"; b.type=\"button\";\n"
+"      b.textContent=signBusy===g.sn?\"Updating…\":\"Update \"+g.sn+\" to v\"+signInfo.version; b.disabled=!!signBusy; b.onclick=()=>updateSign(g); box.appendChild(b); }\n"
+"  }); }\n"
+"function signMsg(t,bad){ const m=$(\"signMsg\"); m.hidden=!t; m.textContent=t||\"\"; m.style.color=bad?\"var(--red,#e33)\":\"\"; }\n"
+"async function updateSign(g){ if(signBusy||!signInfo) return; signBusy=g.sn; signKey=\"\"; renderSigns();\n"
+"  try{ signMsg(\"Downloading the sign update…\");\n"
+"    let blob; try{ blob=await fetchFirmware(Object.assign({},signInfo,{url:new URL(signInfo.url,SIGN_URL).href}),null); }\n"
+"    catch(e){ throw new Error(\"Couldn't download it: the phone needs internet (mobile data, or a WiFi with internet).\"); }\n"
+"    signMsg(\"Sending to \"+g.sn+\"… 0%\");\n"
+"    const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size);\n"
+"      x.upload.onprogress=e=>{ if(e.lengthComputable) signMsg(\"Sending to \"+g.sn+\"… \"+Math.round(e.loaded/e.total*100)+\"%\"); };\n"
+"      x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The sign gave an odd answer.\"}); } };\n"
+"      x.onerror=()=>res({ok:false,err:\"Couldn't reach the sign. Check the phone is on the same WiFi as the sign.\"});\n"
+"      x.timeout=180000; x.ontimeout=x.onerror; const fd=new FormData(); fd.append(\"firmware\",blob,\"PocketSPL-Sign.bin\"); x.send(fd); });\n"
+"    if(!r.ok) throw new Error(r.err||\"Not updated.\");\n"
+"    signMsg(g.sn+\" updated to v\"+signInfo.version+\". It's restarting and will be back in about 20 seconds.\");\n"
+"  }catch(e){ signMsg(e.message||\"Not updated.\",true); }\n"
+"  signBusy=\"\"; signKey=\"\"; renderSigns(); }\n"
+"\n"
 "/* ---- software updates ---- */\n"
 "const UPDATE_URL=\"https://overdrive-studios.github.io/pocketspl/latest.json\";   // where new versions are published\n"
 "let upd={state:\"idle\", info:null, checkedAt:0, busy:false, note:\"\", cached:null, fetching:false};\n"
@@ -5531,7 +5572,7 @@ const char PAGE[] PROGMEM =
 "    upd.info=j; upd.state=\"ok\";\n"
 "    if(j.version!==st.latest) fetch(\"/api/set?latest=\"+encodeURIComponent(j.version),{cache:\"no-store\"}).catch(()=>{});   // the meter remembers it and shows it on its screen\n"
 "  }catch(e){ upd.state=\"offline\"; }\n"
-"  await refreshCached(); prefetch();\n"
+"  await refreshCached(); prefetch(); checkSign(force);\n"
 "}\n"
 "function updStep(text,pct){ const w=Math.max(0,Math.min(100,pct))+\"%\";\n"
 "  $(\"updProg\").hidden=false; $(\"updStep\").textContent=text; $(\"updBar\").style.width=w; $(\"updMsg\").hidden=false; $(\"updMsg\").textContent=\"\";\n"
@@ -6397,7 +6438,15 @@ void sendState() {
     s += "\",\"mask\":\""; s += jsonEsc(netMask[i]);
     s += "\",\"gw\":\""; s += jsonEsc(netGw[i]); s += "\"}";
   }
-  s += "]}}";
+  s += "]}";
+  s += ",\"signs\":[";                                     // stage signs seen in the last 10 minutes
+  first = true;
+  for (int i = 0; i < 6; i++) if (signsSeen[i].sn[0] && millis() - signsSeen[i].at < 600000UL) {
+    s += first ? "{" : ",{"; first = false;
+    s += "\"sn\":\""; s += signsSeen[i].sn; s += "\",\"v\":\""; s += signsSeen[i].v;
+    s += "\",\"ip\":\""; s += IPAddress(signsSeen[i].ip).toString(); s += "\",\"ago\":"; s += (millis() - signsSeen[i].at) / 1000; s += "}";
+  }
+  s += "]}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", s);
 }
@@ -8351,7 +8400,25 @@ void factoryReset() {
 
 // ---- stage display: a tiny live feed (/api/live) + a full-screen colour page (/stage) for a TV, monitor, tablet
 //      or an LED sign. Read-only, no PIN. Same number and colour as the meter's GIG screen. ----
+struct SignSeen { char sn[16]; char v[12]; uint32_t ip; uint32_t at; };
+SignSeen signsSeen[6];
+bool tokenOk(const String& t, unsigned maxLen, bool dots) {
+  if (!t.length() || t.length() > maxLen) return false;
+  for (unsigned i = 0; i < t.length(); i++) { char c = t[i]; if (!(isalnum((unsigned char)c) || c == '-' || (dots && c == '.'))) return false; }
+  return true;
+}
+void noteSign(const String& sn, const String& v, IPAddress ip) {     // a stage sign reading the level: remember it for the Software page
+  if (!tokenOk(sn, 15, false) || !tokenOk(v, 11, true)) return;
+  int slot = -1, oldest = 0;
+  for (int i = 0; i < 6; i++) {
+    if (!strcmp(signsSeen[i].sn, sn.c_str())) { slot = i; break; }
+    if (signsSeen[i].at < signsSeen[oldest].at || !signsSeen[i].sn[0]) oldest = i;
+  }
+  if (slot < 0) { slot = oldest; memset(&signsSeen[slot], 0, sizeof(SignSeen)); strlcpy(signsSeen[slot].sn, sn.c_str(), 16); }
+  strlcpy(signsSeen[slot].v, v.c_str(), 12); signsSeen[slot].ip = (uint32_t)ip; signsSeen[slot].at = millis() | 1;
+}
 void handleLive() {
+  if (server.hasArg("sign")) noteSign(server.arg("sign"), server.arg("v"), server.client().remoteIP());
   lastAppAt = millis();                    // a stage screen counts as the app: keeps the meter's own WiFi on
   takeSnapshot();
   bool warm = warmup > 0, live = !warm && !standby;

@@ -1,0 +1,4 @@
+v1.0.3 - Updates from the meter: the meter's Settings > Software page lists the signs and can update them from the phone.
+v1.0.2 - Talks to the PocketSPL Workshop over USB (info, serial number, WiFi reset) so signs go in the register.
+v1.0.1 - Finer colour steps so amber stays amber when dimmed.
+v1.0.0 - First version.

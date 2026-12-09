@@ -110,6 +110,10 @@ jobs:
           jq -n --arg v "$SVER" --arg bl "fw/Sign-$SVER-bootloader.bin" --arg pt "fw/Sign-$SVER-partitions.bin" --arg app "fw/Sign-$SVER.bin" \
             '{name:"PocketSPL stage sign", version:$v, new_install_prompt_erase:true, builds:[{chipFamily:"ESP32-S3", parts:[
                {path:$bl, offset:0}, {path:$pt, offset:32768}, {path:"fw/boot_app0.bin", offset:57344}, {path:$app, offset:65536}]}]}' > site/manifest-sign.json
+          # over-the-air: the meter's Software page reads this to update signs
+          SNOTE=$(grep -m1 "^v$SVER " firmware/SIGN_NOTES.txt | sed "s/^v$SVER - //" || true)
+          jq -n --arg v "$SVER" --arg url "fw/Sign-$SVER.bin" --argjson size "$(stat -c %s "site/fw/Sign-$SVER.bin")" --arg notes "$SNOTE" \
+            '{version:$v, url:$url, size:$size, notes:$notes}' > site/sign-latest.json
           # keep the previous version's files too, so a phone or browser holding a cached latest.json or manifest
           # for a few minutes after this release still finds what it points at
           PREV=$(curl -fsS "https://overdrive-studios.github.io/pocketspl/latest.json?r=$GITHUB_RUN_ID" | jq -r '.version // empty' || true)
