@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.82"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.83"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -4644,7 +4644,7 @@ const char PAGE[] PROGMEM =
 "    <h2>Network</h2>\n"
 "    <div class=\"netnow\"><i class=\"dot\" id=\"netDot\"></i><div><b id=\"netName\">--</b><span id=\"netAddr\"></span></div></div>\n"
 "    <p class=\"note\" id=\"netMsg\"></p>\n"
-"    <p class=\"note\">Stage display: open <a id=\"stageAddr\" href=\"/stage\" target=\"_blank\">/stage</a> on a TV, monitor or tablet on the same WiFi. Big number, whole screen goes green, amber, red.</p>\n"
+"    <p class=\"note\">Stage display: open <a id=\"stageAddr\" href=\"/stage\" target=\"_blank\">/stage</a> on a TV, monitor or tablet on the same WiFi. Shows the current level; the whole screen goes green, amber, red (flashing) using the venue limit.</p>\n"
 "    <div class=\"done\" id=\"netDone\" hidden>\n"
 "      <b>Joined <span id=\"doneName\"></span>.</b>\n"
 "      <ol><li>On your phone, join <b id=\"doneName2\"></b> in WiFi settings.</li>\n"
@@ -8359,7 +8359,8 @@ void handleLive() {
   float v = 0; bool have = live && rollDb(k, w, v);
   float f = snapFastDb();
   int st = !have ? -1 : limOn ? (limReady ? limState : 0) : (v >= redFrom ? 2 : v >= amberFrom ? 1 : 0);
-  int nst = !live ? -1 : (f >= redFrom ? 2 : f >= amberFrom ? 1 : 0);
+  int nA = limOn ? limDb - limGap : amberFrom, nR = limOn ? limDb : redFrom;
+  int nst = !live ? -1 : (f >= nR ? 2 : f >= nA ? 1 : 0);
   String vn;
   if (limOn && !limOverride && venAct >= 0 && venAct < venCount && venues[venAct].db == limDb && venues[venAct].win == limWin
       && venues[venAct].w == limW && venues[venAct].gap == limGap) vn = venues[venAct].name;
@@ -8387,41 +8388,31 @@ const char STAGE[] PROGMEM = R"STG(<!DOCTYPE html>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#222;color:#fff;font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
   -webkit-user-select:none;user-select:none;cursor:none}
-body{display:flex;flex-direction:column;transition:background-color .4s}
-body.g{background:#0b8a3a}body.a{background:#f2a900;color:#111}body.r{background:#d41616}body.r.f{background:#7a0a0a}body.n{background:#2a2a2a;color:#aaa}
-.top,.bot{display:flex;justify-content:space-between;align-items:center;padding:2vh 3vw;font-size:min(5vw,7vh);font-weight:600;opacity:.9}
-.mid{flex:1;display:flex;align-items:center;justify-content:center;flex-direction:column;line-height:.9}
-#v{font-size:min(40vw,62vh);font-weight:800;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
-#msg{font-size:min(9vw,12vh);font-weight:800;margin-top:1vh;letter-spacing:.04em}
-#u{font-size:min(6vw,9vh);font-weight:700;opacity:.85}
+body{display:flex;align-items:center;justify-content:center;flex-direction:column;transition:background-color .3s}
+body.g{background:#0b8a3a}body.a{background:#f2a900;color:#111}body.r{background:#d41616}body.r.f{background:#5a0808}body.n{background:#2a2a2a;color:#999}
+#v{font-size:min(42vw,78vh);font-weight:800;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:.9}
+#msg{font-size:min(8vw,11vh);font-weight:800;letter-spacing:.04em}
 </style></head>
-<body class="n">
-<div class="top"><span id="tl">PocketSPL</span><span id="tr"></span></div>
-<div class="mid"><div id="v">--</div><div id="msg"></div></div>
-<div class="bot"><span id="bl"></span><span id="u">dB</span></div>
+<body class="n"><div id="v">--</div><div id="msg"></div>
 <script>
-var q=new URLSearchParams(location.search),showNow=q.get("show")=="now",fails=0,last=null,flash=0,$=function(i){return document.getElementById(i)};
+var fails=0,last=null,flash=0,held=-1,heldAt=0,$=function(i){return document.getElementById(i)};
 function paint(d){
-  var st=d?(showNow?d.nst:d.st):-1,val=d?(showNow?d.now:d.v):null,cls=["g","a","r"][st]||"n",m="";
-  if(!d)m="NO SIGNAL";else if(d.fault)m="CHECK MIC";else if(d.standby)m="STANDBY";else if(st==2)m=d.limOn&&!showNow?"OVER LIMIT":"TOO LOUD";else if(st==1)m=d.limOn&&!showNow?"NEAR LIMIT":"";
-  if(d&&d.fault){cls="n";val=null}
+  var now=Date.now(),st=-1,val=null,m="";
+  if(!d)m="NO SIGNAL";else if(d.fault)m="CHECK MIC";else if(d.standby)m="STANDBY";
+  else{val=d.now;st=val==null?-1:val>=d.red?2:val>=d.amb?1:0;}
+  if(st>=held||now-heldAt>2000){if(st!=held||st>=0)heldAt=now;held=st;}   // a colour stays at least 2 s
+  var cls=["g","a","r"][held]||"n";
   document.body.className=cls+(cls=="r"&&flash?" f":"");
-  $("v").textContent=val==null?"--":val.toFixed(1);
+  $("v").textContent=val==null?"--":val.toFixed(0);
   $("msg").textContent=m;
-  if(d){
-    $("tl").textContent=d.ven||(showNow?"Now":("L"+d.w+"eq "+d.win+(d.full?"":" so far")));
-    $("tr").textContent=d.limOn?"Limit "+d.lim:"";
-    $("bl").textContent=showNow?(d.v!=null?"L"+d.w+"eq "+d.win+" "+d.v.toFixed(1):""):(d.now!=null?"Now "+d.now.toFixed(1):"");
-    $("u").textContent="dB("+d.w+")";
-  }else{$("tl").textContent="PocketSPL";$("tr").textContent="";$("bl").textContent="";}
 }
 function poll(){
   var c=new AbortController(),t=setTimeout(function(){c.abort()},2500);
   fetch("/api/live",{cache:"no-store",signal:c.signal}).then(function(r){return r.json()}).then(function(d){fails=0;last=d;paint(d)})
-   .catch(function(){if(++fails>=3){last=null;paint(null)}})
-   .finally(function(){clearTimeout(t);setTimeout(poll,500)});
+   .catch(function(){if(++fails>=3){last=null;held=-1;paint(null)}})
+   .finally(function(){clearTimeout(t);setTimeout(poll,300)});
 }
-setInterval(function(){flash^=1;if(last&&document.body.classList.contains("r"))paint(last)},500);
+setInterval(function(){flash^=1;if(document.body.classList.contains("r"))paint(last)},400);
 document.addEventListener("click",function(){var e=document.documentElement;(e.requestFullscreen||e.webkitRequestFullscreen||function(){}).call(e)});
 function wl(){try{navigator.wakeLock&&navigator.wakeLock.request("screen").catch(function(){})}catch(e){}}
 wl();document.addEventListener("visibilitychange",function(){if(!document.hidden)wl()});
