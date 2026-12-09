@@ -594,7 +594,7 @@ $("btnWifiReset").onclick=async()=>{const b=$("btnWifiReset"),m=$("wrMsg");
   catch(e){m.hidden=false;m.className="pill bad";m.textContent="Update the meter's firmware first (1.1.69+)";}};
 
 $("btnWifiShow").onclick=async()=>{const o=$("wifiShow");o.textContent="Asking the meter…";const got=[];
-  const off=onLine(l=>{if(/^(Own WiFi|WiFi:|Venue WiFi)/.test(l))got.push(l);});
+  const off=onLine(l=>{if(/^(Own WiFi|WiFi:|Venue WiFi|Free memory)/.test(l))got.push(l);});
   try{await send("wifi");await new Promise(r=>setTimeout(r,900));}catch(e){o.textContent=e.message;off();return;}off();
   o.textContent=got.length?got.join("\n"):"No answer: update the meter's firmware first (1.1.86+).";};
 /* ---------- console ---------- */

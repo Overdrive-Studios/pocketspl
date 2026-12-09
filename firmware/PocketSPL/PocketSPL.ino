@@ -120,6 +120,7 @@
 */
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 #include <SPI.h>
 #include <Wire.h>
 #include <WiFi.h>
@@ -157,7 +158,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.89"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.90"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3800,9 +3801,16 @@ void fft(float* re, float* im) {          // in-place radix-2, N = RTA_N
 }
 
 bool rtaInit() {
+  // The RTA needs ~196 KB. Only the 4MB board has PSRAM for that. On the 8MB board (no PSRAM) it can never fit, and
+  // trying used to take most of the memory WiFi needs: phones and laptops then couldn't join the meter at all.
+  if (!psramFound()) { rtaRingHi = nullptr; Serial.println("RTA off: this board has no PSRAM"); return false; }
   rtaRingHi = bigAlloc(RTA_N); rtaRingLo = bigAlloc(RTA_N); rtaRe = bigAlloc(RTA_N); rtaIm = bigAlloc(RTA_N);
   rtaWin = bigAlloc(RTA_N); rtaCos = bigAlloc(RTA_N / 2); rtaSin = bigAlloc(RTA_N / 2);
-  if (!rtaRingHi || !rtaRingLo || !rtaRe || !rtaIm || !rtaWin || !rtaCos || !rtaSin) { rtaRingHi = nullptr; return false; }
+  if (!rtaRingHi || !rtaRingLo || !rtaRe || !rtaIm || !rtaWin || !rtaCos || !rtaSin) {   // give back whatever was taken
+    float** all[] = {&rtaRingHi, &rtaRingLo, &rtaRe, &rtaIm, &rtaWin, &rtaCos, &rtaSin};
+    for (float** p : all) { free(*p); *p = nullptr; }
+    return false;
+  }
   for (int i = 0; i < RTA_N; i++) {
     rtaRingHi[i] = rtaRingLo[i] = 0;
     rtaWin[i] = 0.5f - 0.5f * cosf(2 * M_PI * i / RTA_N); rtaWinPow += rtaWin[i] * rtaWin[i];
@@ -11304,6 +11312,8 @@ void handleSerial() {
       apName.c_str(), apPass.c_str(), wifiOn ? "on" : "off (hold the button 3 s to turn it on)",
       apOn ? "broadcasting" : "not broadcasting", apOn ? WiFi.softAPgetStationNum() : 0,
       netMode == NET_STA ? (WiFi.SSID() + " (" + WiFi.localIP().toString() + ")").c_str() : "not joined");
+    Serial.printf("Free memory: %u KB (biggest block %u KB)\n", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                  (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     return;
   }
   if (s == "wifi reset") {                  // same as holding the button at switch-on (wired meters have no button)
