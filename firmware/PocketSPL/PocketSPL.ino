@@ -158,7 +158,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.91"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.92"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -8334,6 +8334,7 @@ void wifiStart() {
   WiFi.persistent(false);                  // passwords live in our own settings, not the WiFi chip's
   if (!beginJoinSaved()) { startAP(false); netMode = NET_AP; }
   startServer();
+  if (netMode == NET_AP) startMdns();      // http://pocketspl.local works on the meter's own WiFi too
 }
 
 void wifiStop() {
@@ -8367,7 +8368,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
         tryJoinSaved(joinOrder[joinPos]);
         netMsg = "Joining " + joinSsid + "...";
       } else {
-        WiFi.disconnect(); startAP(false); netMode = NET_AP;
+        WiFi.disconnect(); startAP(false); netMode = NET_AP; startMdns();
         netMsg = "Couldn't join " + joinSsid + ". " + joinWhy() + " Using the meter's own WiFi.";
         Serial.println(netMsg);
         toast("WiFi on", apName.substring(0, 21).c_str(), 2500);
@@ -11559,7 +11560,7 @@ void loop() {
   if (apRestartAt && (int32_t)(now - apRestartAt) >= 0) {           // new name / password for the meter's own WiFi
     apRestartAt = 0;
     if (wifiOn && apOn) startAP(netMode == NET_STA || netMode == NET_JOINING);
-    if (wifiOn && netMode == NET_STA) startMdns();
+    if (wifiOn) startMdns();
   }
   if (restartAt && (int32_t)(now - restartAt) >= 0) { server.stop(); delay(100); ESP.restart(); }
   if (now - lastLogSave >= (wiredModel ? WIRED_LOG_SAVE_MS : 5000UL)) { lastLogSave = now; saveCurrentLog(false); }   // writes only when something changed
