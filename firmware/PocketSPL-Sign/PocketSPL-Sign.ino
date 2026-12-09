@@ -7,7 +7,7 @@
 //   RESTART     the board's reset button
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
-#define SIGN_VERSION "1.0.0"
+#define SIGN_VERSION "1.0.1"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -21,11 +21,11 @@ const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 // ---------- panel (Matrix Portal S3 pins, from Adafruit) ----------
 uint8_t rgbPins[]  = {42, 41, 40, 38, 39, 37};
 uint8_t addrPins[] = {45, 36, 48, 35, 21};
-Adafruit_Protomatter matrix(64, 4, 1, rgbPins, 4, addrPins, 2, 47, 14, true);   // 64 wide, 4 address lines = 32 rows
+Adafruit_Protomatter matrix(64, 6, 1, rgbPins, 4, addrPins, 2, 47, 14, true);   // 64 wide, 6-bit colour, 4 address lines = 32 rows
 
 const int BTN_UP = 6, BTN_DOWN = 7;            // WIFI SETUP, BRIGHTNESS (pressed = LOW)
 const char* AP_NAME = "PSPL-SIGN";
-const uint8_t BRI[4] = {40, 90, 160, 255};      // brightness levels (the panel stays well inside the 3 A supply)
+const uint8_t BRI[4] = {60, 110, 170, 255};      // brightness levels (the panel stays well inside the 3 A supply)
 
 Preferences prefs;
 String wSsid, wPass, meterSet;                  // meterSet: blank = find the meter automatically, else its address
