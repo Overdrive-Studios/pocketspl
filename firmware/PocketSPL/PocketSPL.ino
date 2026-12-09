@@ -190,6 +190,8 @@ Venue venues[VEN_MAX]; int venCount = 0; int venAct = -1;
 struct MuxLock { SemaphoreHandle_t m; MuxLock(SemaphoreHandle_t x) : m(x) { if (m) xSemaphoreTake(m, portMAX_DELAY); } ~MuxLock() { if (m) xSemaphoreGive(m); } };
 SemaphoreHandle_t plugMux = nullptr;       // guards the plugin settings shared by the web server and the plugin tasks
 struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr; };
+struct SignSeen { char sn[16]; char v[12]; uint32_t ip; uint32_t at; };   // stage signs reading this meter
+SignSeen signsSeen[6];
 struct MixCfg { bool on; uint8_t kind, tgt, idx, step, max, rec, ch; String ip, name, user, pin, adr; };
 int curEvent = -1, editEv = -1; uint8_t editLim = 0; char pendingMark[28] = ""; volatile bool pendingMarkSet = false;
 bool schEnabled = false;
@@ -8400,8 +8402,6 @@ void factoryReset() {
 
 // ---- stage display: a tiny live feed (/api/live) + a full-screen colour page (/stage) for a TV, monitor, tablet
 //      or an LED sign. Read-only, no PIN. Same number and colour as the meter's GIG screen. ----
-struct SignSeen { char sn[16]; char v[12]; uint32_t ip; uint32_t at; };
-SignSeen signsSeen[6];
 bool tokenOk(const String& t, unsigned maxLen, bool dots) {
   if (!t.length() || t.length() > maxLen) return false;
   for (unsigned i = 0; i < t.length(); i++) { char c = t[i]; if (!(isalnum((unsigned char)c) || c == '-' || (dots && c == '.'))) return false; }
