@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.84"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.85"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -6183,7 +6183,7 @@ void apLocalOnly() {
 }
 void startAP(bool keepSta) {
   wifiMode(keepSta ? WIFI_AP_STA : WIFI_AP);
-  WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 2);
+  WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 5);           // up to 5 at once: a phone, a tablet, a laptop, signs
   apLocalOnly();
   WiFi.setSleep(false);                              // radio always awake: no dropped phones
   if (!keepSta) WiFi.setTxPower(WIFI_POWER_15dBm);    // own network: strong enough to hold the phone through the case
