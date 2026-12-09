@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.97"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.98"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -6560,6 +6560,7 @@ bool netOnline() { return netMode == NET_STA && WiFi.status() == WL_CONNECTED; }
 #include "mbedtls/ecp.h"
 #include "mbedtls/sha256.h"
 static const uint8_t LIC_PUB[65] = { 0x04, 0x01, 0x85, 0x62, 0x5e, 0x91, 0x6f, 0x7e, 0x80, 0xed, 0xbb, 0xc3, 0x3c, 0x95, 0x34, 0x99, 0x46, 0xcc, 0x50, 0xcf, 0x6d, 0x45, 0xe1, 0x90, 0xfc, 0x3c, 0x7c, 0xaf, 0xf6, 0xaf, 0xbf, 0x56, 0x10, 0x27, 0x49, 0x95, 0x62, 0x1c, 0x5d, 0x98, 0xfa, 0x0c, 0xee, 0xd0, 0x2e, 0x7a, 0xde, 0xf1, 0x56, 0xa2, 0x5c, 0x65, 0x32, 0xcc, 0x1f, 0xf8, 0x92, 0x6f, 0x30, 0x42, 0x53, 0x48, 0xd8, 0xb9, 0xf5 };
+static const uint8_t LIC_PUB2[65] = { 0x04, 0x4e, 0x0a, 0xa4, 0x7e, 0x74, 0xc5, 0x39, 0x9a, 0xda, 0x64, 0x14, 0xa3, 0x27, 0x0d, 0x73, 0x56, 0xe5, 0xa6, 0x96, 0xb0, 0x42, 0x5f, 0x17, 0xb7, 0x55, 0x74, 0xe2, 0x8a, 0xf6, 0x6b, 0x6e, 0x93, 0xcb, 0x87, 0xb0, 0xca, 0x0e, 0x89, 0xe6, 0x42, 0xe2, 0x36, 0xe5, 0x06, 0xb0, 0x9d, 0x2c, 0xfa, 0x12, 0xe0, 0x5a, 0xfb, 0x8c, 0x4e, 0xf1, 0xcb, 0x4b, 0x6f, 0x84, 0x6e, 0x99, 0x73, 0xfe, 0xaa };   // second licence key (Dec 2026): codes from either key are valid
 struct PluginDef { const char* id; const char* name; };
 const PluginDef PLUGINS[] = { {"mtx", "Yamaha MTX control"}, {"x32", "Behringer / Midas control"}, {"sq", "Allen & Heath SQ control"},
                                {"qu", "Allen & Heath Qu control"}, {"dlive", "Allen & Heath dLive control"}, {"qsys", "Q-SYS control"}, {"sched", "Scheduler"} };
@@ -6591,10 +6592,13 @@ bool licenceValid(const char* plugId, const String& code) {
   if (mbedtls_sha256((const unsigned char*)msg.c_str(), msg.length(), h, 0) != 0) return false;
   mbedtls_ecp_group grp; mbedtls_ecp_point Q; mbedtls_mpi r, s;
   mbedtls_ecp_group_init(&grp); mbedtls_ecp_point_init(&Q); mbedtls_mpi_init(&r); mbedtls_mpi_init(&s);
-  bool ok = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0
-         && mbedtls_ecp_point_read_binary(&grp, &Q, LIC_PUB, sizeof(LIC_PUB)) == 0
-         && mbedtls_mpi_read_binary(&r, sig, 32) == 0 && mbedtls_mpi_read_binary(&s, sig + 32, 32) == 0
-         && mbedtls_ecdsa_verify(&grp, h, 32, &Q, &r, &s) == 0;
+  bool ok = false;
+  if (mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0
+      && mbedtls_mpi_read_binary(&r, sig, 32) == 0 && mbedtls_mpi_read_binary(&s, sig + 32, 32) == 0) {
+    const uint8_t* keys[2] = {LIC_PUB, LIC_PUB2};
+    for (int k = 0; k < 2 && !ok; k++)
+      ok = mbedtls_ecp_point_read_binary(&grp, &Q, keys[k], 65) == 0 && mbedtls_ecdsa_verify(&grp, h, 32, &Q, &r, &s) == 0;
+  }
   mbedtls_mpi_free(&r); mbedtls_mpi_free(&s); mbedtls_ecp_point_free(&Q); mbedtls_ecp_group_free(&grp);
   return ok;
 }

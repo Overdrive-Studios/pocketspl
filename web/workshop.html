@@ -311,7 +311,7 @@ esp-web-install-button button{font:inherit}
   <!-- LICENCES -->
   <section data-page="licences" hidden>
     <div class="tb"><h1>Licences</h1><span class="pill" id="keyState">No key loaded</span><div class="sp"></div>
-      <label class="chk" title="Keep the key in the encrypted register"><input type="checkbox" id="keyRemember"> Remember</label>
+      <label class="chk" title="Keep the key in the encrypted register"><input type="checkbox" id="keyRemember" checked> Remember</label>
       <button class="b" type="button" onclick="document.getElementById('keyFile').click()">Load key…</button><input type="file" id="keyFile" accept=".txt,.key">
       <button class="b ghost" type="button" id="btnForget" hidden>Forget key</button></div>
     <div class="canvas">
@@ -651,7 +651,7 @@ document.querySelectorAll("esp-web-install-button[data-m]").forEach(b=>b.setAttr
 fetch((window.workshopApp?"https://overdrive-studios.github.io/pocketspl/":"")+"latest.json",{cache:"no-store"}).then(r=>r.json()).then(j=>$("latestVer").textContent="v"+j.version).catch(()=>$("latestVer").textContent="unknown (offline?)");
 
 /* ---------- licences ---------- */
-const PUB_HEX="040185625e916f7e80edbbc33c95349946cc50cf6d45e190fc3c7caff6afbf5610274995621c5d98fa0ceed02e7adef156a25c6532cc1ff8926f30425348d8b9f5";
+const PUB_HEXES=["040185625e916f7e80edbbc33c95349946cc50cf6d45e190fc3c7caff6afbf5610274995621c5d98fa0ceed02e7adef156a25c6532cc1ff8926f30425348d8b9f5","044e0aa47e74c5399ada6414a3270d7356e5a696b0425f17b75574e28af66b6e93cb87b0ca0e89e642e236e506b09d2cfa12e05afb8c4ef1cb4b6f846e9973feaa"];   // the meters accept codes from either key (the second needs meter firmware 1.1.98+)
 let signKey=null;
 const b64u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 const fromB64u=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));
@@ -661,7 +661,7 @@ async function loadKeyText(txt,remember){
   try{const raw=Uint8Array.from(atob(b),c=>c.charCodeAt(0));
     const k=await crypto.subtle.importKey("pkcs8",raw,{name:"ECDSA",namedCurve:"P-256"},true,["sign"]);
     const j=await crypto.subtle.exportKey("jwk",k);const pub=[4,...fromB64u(j.x),...fromB64u(j.y)].map(x=>x.toString(16).padStart(2,"0")).join("");
-    if(pub!==PUB_HEX){keyState("This key doesn't match the meters. Wrong file?","bad");return false;}
+    if(!PUB_HEXES.includes(pub)){keyState("This key doesn't match the meters. Wrong file?","bad");return false;}
     signKey=await crypto.subtle.importKey("pkcs8",raw,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
     if(remember){V.set("key",b);V.set("keyAt",Date.now());}
     keyState(remember?"Key loaded and remembered on this computer":"Key loaded (until you close this page)","ok");$("btnForget").hidden=!remember;return true;}

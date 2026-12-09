@@ -1,3 +1,4 @@
+v1.1.98 - Plugin codes from the new licence key work (codes from the old key still do).
 v1.1.97 - The red "Yes, reset" buttons (Factory reset and Reset gig) show their label in every theme (it was red on red).
 v1.1.96 - Venue overview: with several meters on one WiFi, http://pocketspl.local shows them all with their live level and colour; tap one for its own page. Each meter's page gets an "All meters" link.
 v1.1.95 - Every meter also answers to http://pocketspl.local, whatever its WiFi is called (its own name, e.g. pocketspl-0007.local, still works too).
