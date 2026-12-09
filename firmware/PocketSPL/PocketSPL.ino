@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.98"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.99"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -253,9 +253,9 @@ const float TAU_FAST = 0.125f, TAU_SLOW = 1.0f;
 const float OVERLOAD_DB = 119.5f;
 
 enum Weighting { W_A = 0, W_C = 1, W_Z = 2 };
-enum Response  { R_FAST = 0, R_SLOW = 1, R_LEQ = 2, R_RTA = 3, R_GIG = 4 };   // RTA = spectrum, GIG = limit / dose screen
+enum Response  { R_FAST = 0, R_SLOW = 1, R_LEQ = 2, R_RTA = 3, R_GIG = 4 };   // GIG = limit / dose screen; slot 3 (the old RTA) is unused
 const char* W_NAME[] = {"dB(A)", "dB(C)", "dB(Z)"};
-const char* R_NAME[] = {"Fast", "Slow", "Leq", "RTA", "Gig"};
+const char* R_NAME[] = {"Fast", "Slow", "Leq", "Fast", "Gig"};
 const int   NUM_R = 5;
 
 // Declared up here so the Arduino IDE can see it before any function uses it
@@ -3418,7 +3418,7 @@ float toDb(double ms) {
 float snapFastDb() { return toDb(snap.msqF[wMode]); }
 float snapLeqDb()  { return snap.leqN ? toDb(snap.leqSum[wMode] / (double)snap.leqN) : 0; }
 float snapDb() {
-  if (rMode == R_FAST || rMode == R_RTA || rMode == R_GIG) return toDb(snap.msqF[wMode]);
+  if (rMode == R_FAST || rMode == R_GIG) return toDb(snap.msqF[wMode]);
   if (rMode == R_SLOW) return toDb(snap.msqS[wMode]);
   return snapLeqDb();
 }
@@ -3867,13 +3867,10 @@ const char PAGE[] PROGMEM =
 "\n"
 "/* gig */\n"
 "canvas{width:100%;height:auto;aspect-ratio:3/1;display:block}\n"
-".rtac{aspect-ratio:900/560}\n"
-"@media (orientation:portrait){.rtac{aspect-ratio:auto;width:100%;height:max(260px,calc(100dvh - 250px - env(safe-area-inset-bottom)))}}\n"
 ".rtahead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}\n"
 ".pill{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.3px;padding:2px 8px;border-radius:999px;margin-left:6px;vertical-align:middle;background:var(--rule);color:var(--mute)}.pill.on{background:var(--green);color:#fff}\n"
 ".plg{border-top:1px solid var(--rule);padding-top:4px;margin-top:10px}.seg.wrap{flex-wrap:wrap}\n"
 "details.adv{margin:12px 0}details.adv summary{cursor:pointer;color:var(--mute);font-size:14px}\n"
-".rtactl{display:flex;gap:8px;align-items:center}.rtactl .seg button{padding:5px 9px;font-size:13px}\n"
 ".rtahead h2{margin:0}\n"
 ".rollgrid{display:grid;grid-template-columns:52px repeat(3,1fr);margin:4px 0 4px;border-bottom:1px solid var(--rule)}\n"
 ".rollgrid>*{display:flex;align-items:center;justify-content:flex-end;min-height:46px;border-top:1px solid var(--rule)}\n"
@@ -3963,18 +3960,16 @@ const char PAGE[] PROGMEM =
 "/* phone turned sideways: the 60-second graph uses the full width and most of the screen height */\n"
 "@media (orientation:landscape) and (max-height:500px){\n"
 "  .wrap{max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;align-items:start}\n"
-"  header,.limbanner,.updbanner,.card.subnav,.card[data-tab=\"rta\"],.card.graphcard{grid-column:1/-1}\n"
+"  header,.limbanner,.updbanner,.card.subnav,.card.graphcard{grid-column:1/-1}\n"
 "  .card{margin-bottom:0}\n"
 "  .graphcard canvas{aspect-ratio:auto;height:calc(100vh - 120px);min-height:180px}\n"
-"  .rtac{aspect-ratio:auto;height:calc(100vh - 205px);min-height:130px}\n"
-"  .card[data-tab=\"rta\"] .rtahead{margin-bottom:4px}\n"
 "  .card.pghead,.card.menu{grid-column:1/-1}\n"
 "  body.th-clean #meter .dial{width:min(250px,calc(100dvh - 150px))}\n"
 "}\n"
 "/* iPad and wider: two columns */\n"
 "@media (min-width:760px){\n"
 "  .wrap{max-width:1040px;display:grid;grid-template-columns:1fr 1fr;gap:12px 20px;align-items:start}\n"
-"  header,.limbanner,.updbanner,.card.subnav,.card[data-tab=\"rta\"],.card.graphcard{grid-column:1/-1}\n"
+"  header,.limbanner,.updbanner,.card.subnav,.card.graphcard{grid-column:1/-1}\n"
 "  .card{margin-bottom:0}\n"
 "  .big{font-size:150px}\n"
 "  .card.pghead,.card.menu{grid-column:1/-1}\n"
@@ -4205,7 +4200,6 @@ const char PAGE[] PROGMEM =
 "body.th-clean #meter{box-shadow:none}\n"
 ".plghead{display:flex;align-items:center;justify-content:space-between;gap:10px}.plghead h3{margin:0;min-width:0}.plghead .btn{flex:none;white-space:nowrap}.plghead .pill{white-space:nowrap}\n"
 ".plg .note{margin-top:6px}\n"
-"#rtaTitle{white-space:nowrap}\n"
 "#segSpan button{white-space:nowrap}\n"
 "</style>\n"
 "</head>\n"
@@ -4668,7 +4662,7 @@ const char PAGE[] PROGMEM =
 "<script>\n"
 "var vis={db:null,fast:null,peak:null,at:0,numAt:0};   // the gliding values the meter view shows\n"
 "const $ = id => document.getElementById(id);\n"
-"const W = [\"dB(A)\",\"dB(C)\",\"dB(Z)\"], R = [\"Fast\",\"Slow\",\"Leq\",\"RTA\",\"Gig\"];\n"
+"const W = [\"dB(A)\",\"dB(C)\",\"dB(Z)\"], R = [\"Fast\",\"Slow\",\"Leq\",\"Fast\",\"Gig\"];\n"
 "const BAR_MIN = 60, BAR_MAX = 110;\n"
 "let st = null, ok = false, hist = [], busy = false, lastOk = 0;\n"
 "\n"
@@ -5922,12 +5916,24 @@ uint32_t joinT0 = 0, staLostAt = 0, apOffAt = 0;
 bool joinFromPhone = false;
 String joinSsid, joinPass, netMsg;
 
-String jsonEsc(const String& in) {
+String jsonEsc(const String& in) {          // safe inside "..." in JSON; broken UTF-8 (e.g. a cut-off name) becomes '?'
   String o;
-  for (unsigned i = 0; i < in.length(); i++) {
-    char c = in[i];
-    if (c == '"' || c == '\\') { o += '\\'; o += c; }
-    else if ((uint8_t)c >= 0x20) o += c;
+  const uint8_t* p = (const uint8_t*)in.c_str(); unsigned n = in.length();
+  for (unsigned i = 0; i < n; i++) {
+    uint8_t c = p[i];
+    if (c < 0x80) {
+      if (c == '"' || c == '\\') { o += '\\'; o += (char)c; }
+      else if (c >= 0x20 && c != 0x7F) o += (char)c;
+      continue;
+    }
+    int len = c >= 0xF5 ? 0 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
+    bool ok = len > 0 && i + len <= n;
+    for (int k = 1; ok && k < len; k++) if ((p[i + k] & 0xC0) != 0x80) ok = false;
+    if (ok && len == 3) { uint8_t b1 = p[i + 1]; if ((c == 0xE0 && b1 < 0xA0) || (c == 0xED && b1 > 0x9F)) ok = false; }   // overlong / surrogates
+    if (ok && len == 4) { uint8_t b1 = p[i + 1]; if ((c == 0xF0 && b1 < 0x90) || (c == 0xF4 && b1 > 0x8F)) ok = false; }
+    if (!ok) { o += '?'; continue; }
+    for (int k = 0; k < len; k++) o += (char)p[i + k];
+    i += len - 1;
   }
   return o;
 }
@@ -8404,7 +8410,10 @@ void startServer() {
 
 // Other PocketSPL meters on the same WiFi, found in the background (mDNS, never blocks the screen).
 void peerScan(uint32_t now) {
-  if (!wifiOn || netMode != NET_STA) { peerN = 0; return; }   // only on a venue WiFi
+  if (!wifiOn || netMode != NET_STA) {      // only on a venue WiFi
+    if (peerQ) { mdns_query_async_delete(peerQ); peerQ = nullptr; }
+    peerN = 0; return;
+  }
   if (peerQ) {
     mdns_result_t* res = nullptr; uint8_t n = 0;
     if (!mdns_query_async_get_results(peerQ, 0, &res, &n)) return;   // still listening
@@ -8474,6 +8483,8 @@ void wifiStart() {
 
 void wifiStop() {
   server.stop();
+  if (peerQ) { mdns_query_async_delete(peerQ); peerQ = nullptr; }   // before MDNS.end() frees the search under it
+  peerN = 0;
   MDNS.end();
   WiFi.disconnect(true);
   WiFi.softAPdisconnect(true);
@@ -10827,7 +10838,7 @@ void powerOff(const char* l1, const char* l2, const char* hint) {
 
 // ---------------- Screen layout (128 x 128) ----------------
 // Header 0-20: weighting, WiFi, response. Body 22-100. Footer 104-127: one reading + battery.
-void drawHeader(uint32_t now) {        // weighting left, WiFi middle, response / RTA right
+void drawHeader(uint32_t now) {        // weighting left, WiFi middle, response right
   canvas.setFont(L.label);
   canvas.setTextColor(C_ACCENT);
   if (editUntil && (int32_t)(now - editUntil) < 0) {   // weighting can be changed: shown lit, like the phone

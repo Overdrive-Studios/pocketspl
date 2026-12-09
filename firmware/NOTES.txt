@@ -1,3 +1,4 @@
+v1.1.99 - Tidy-up: names with broken characters can no longer upset the phone page (they show as ?), a rare crash when WiFi is switched off while the meter is looking for other meters is fixed, and leftovers from the RTA are gone.
 v1.1.98 - Plugin codes from the new licence key work (codes from the old key still do).
 v1.1.97 - The red "Yes, reset" buttons (Factory reset and Reset gig) show their label in every theme (it was red on red).
 v1.1.96 - Venue overview: with several meters on one WiFi, http://pocketspl.local shows them all with their live level and colour; tap one for its own page. Each meter's page gets an "All meters" link.
