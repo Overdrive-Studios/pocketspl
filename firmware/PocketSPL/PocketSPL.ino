@@ -102,7 +102,7 @@
     WiFi network "PocketSPL", password "pocketspl", then open http://192.168.4.1
     The name and password can be changed on the phone (Settings > Meter's own WiFi).
     Forgot them? Switch off, hold the button, switch on and keep holding for 5 seconds:
-    the meter's WiFi goes back to PocketSPL / pocketspl.
+    the meter's WiFi goes back to its own name (PocketSPL and its serial number) / pocketspl.
     Better range: in the phone page's Network section, add your own WiFi (home, studio, travel
     router). From then on the meter joins it at switch-on and shows its address, e.g. 192.168.1.47
     (an iPhone can also use http://pocketspl.local). No saved network in range = its own network again.
@@ -158,7 +158,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.92"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.93"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -4568,11 +4568,11 @@ const char PAGE[] PROGMEM =
 "      <div class=\"pw\"><input id=\"apPassIn\" type=\"password\" maxlength=\"63\" placeholder=\"8 or more characters\" autocomplete=\"new-password\" autocapitalize=\"off\" spellcheck=\"false\"><button class=\"btn small\" id=\"apShow\" type=\"button\">Show</button></div>\n"
 "      <p class=\"note\">Leave the password empty to keep the current one.</p>\n"
 "      <button class=\"btn wide primary\" id=\"apSave\" type=\"button\">Save name and password</button>\n"
-"      <button class=\"btn wide\" id=\"apDefault\" type=\"button\">Back to PocketSPL / pocketspl</button>\n"
+"      <button class=\"btn wide\" id=\"apDefault\" type=\"button\">Back to its own name / pocketspl</button>\n"
 "    </div>\n"
 "    <details class=\"how\"><summary>Good to know</summary>\n"
 "    <p class=\"note\">If your phone is on the meter's own WiFi, it drops off after saving. Join the new name, then open http://192.168.4.1 again.</p>\n"
-"    <p class=\"note\"><b>Forgot the password?</b> <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. It goes back to PocketSPL / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
+"    <p class=\"note\"><b>Forgot the password?</b> <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. It goes back to its own name (PocketSPL and its serial number) / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
 "    </details>\n"
 "  </div>\n"
 "\n"
@@ -4613,7 +4613,7 @@ const char PAGE[] PROGMEM =
 "        <div class=\"row\"><button class=\"btn wide danger\" id=\"lockRemove\" type=\"button\">Remove the lock</button></div>\n"
 "      </div>\n"
 "    </div>\n"
-"    <p class=\"note\">Forgot the PIN? <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. The lock comes off and the WiFi goes back to PocketSPL / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
+"    <p class=\"note\">Forgot the PIN? <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. The lock comes off and the WiFi goes back to its own name (PocketSPL and its serial number) / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
 "  </div>\n"
 "\n"
 "  <div class=\"card wiredonly\" data-tab=\"settings\" data-sub=\"general\" data-page=\"sched\" id=\"schCard\">\n"
@@ -5259,8 +5259,8 @@ const char PAGE[] PROGMEM =
 "  $(\"apPassIn\").value=\"\"; delete $(\"apNameIn\").dataset.edited;\n"
 "};\n"
 "$(\"apDefault\").onclick=async()=>{\n"
-"  if(!confirm(\"Put the meter's own WiFi back to PocketSPL / pocketspl?\")) return;\n"
-"  await set(\"apdefault=1\",\"Back to PocketSPL / pocketspl\"); delete $(\"apNameIn\").dataset.edited;\n"
+"  if(!confirm(\"Put the meter's own WiFi back to its own name (PocketSPL and its serial number) and the password pocketspl?\")) return;\n"
+"  await set(\"apdefault=1\",\"Back to its own name / pocketspl\"); delete $(\"apNameIn\").dataset.edited;\n"
 "};\n"
 "\n"
 "/* ---- stage signs ---- */\n"
@@ -6011,12 +6011,22 @@ bool validApPass(const String& p) {         // 8-63 plain characters (WPA2 rule)
   for (unsigned i = 0; i < p.length(); i++) if ((uint8_t)p[i] < 0x20 || (uint8_t)p[i] > 0x7E) return false;
   return true;
 }
-void loadApWifi() {
-  apName = prefs.getString("apn", DEFAULT_WIFI_NAME);
-  apPass = prefs.getString("app", DEFAULT_WIFI_PASS);
-  if (!validApName(apName) || !validApPass(apPass)) { apName = DEFAULT_WIFI_NAME; apPass = DEFAULT_WIFI_PASS; }
+String makeSerial();
+String defaultApName() {                    // each meter's own WiFi is named after its serial: "PocketSPL 0007"
+  String sn = serialNo.length() ? serialNo : makeSerial();
+  if (sn.startsWith("PSPL-")) sn = sn.substring(5);
+  return String(DEFAULT_WIFI_NAME) + " " + sn;
 }
-void saveApWifi() { prefs.putString("apn", apName); prefs.putString("app", apPass); }
+void loadApWifi() {
+  apName = prefs.getString("apn", "");
+  if (!apName.length() || apName == DEFAULT_WIFI_NAME) apName = defaultApName();   // never set, or the old shared name
+  apPass = prefs.getString("app", DEFAULT_WIFI_PASS);
+  if (!validApName(apName) || !validApPass(apPass)) { apName = defaultApName(); apPass = DEFAULT_WIFI_PASS; }
+}
+void saveApWifi() {                        // the default name isn't stored, so it follows a new serial number
+  if (apName == defaultApName()) prefs.remove("apn"); else prefs.putString("apn", apName);
+  prefs.putString("app", apPass);
+}
 String mdnsName() {                         // "PocketSPL FOH" -> pocketspl-foh  (http://pocketspl-foh.local)
   String o;
   for (unsigned i = 0; i < apName.length() && o.length() < 30; i++) {
@@ -6227,7 +6237,7 @@ void sendState() {
   s += "\"net\":{\"mode\":\""; s += mode;
   s += "\",\"ssid\":\""; s += jsonEsc(netMode == NET_AP ? apName : joinSsid);
   s += "\",\"apname\":\""; s += jsonEsc(apName);
-  s += "\",\"apdef\":"; s += (apName == DEFAULT_WIFI_NAME && apPass == DEFAULT_WIFI_PASS) ? "true" : "false";
+  s += "\",\"apdef\":"; s += (apName == defaultApName() && apPass == DEFAULT_WIFI_PASS) ? "true" : "false";
   s += ",\"mdns\":\""; s += mdnsName();
   s += "\",\"ip\":\""; s += netIp();
   s += "\",\"ap\":"; s += apOn ? "true" : "false";
@@ -6425,7 +6435,7 @@ void handleSet() {
   if (server.hasArg("sswake")) { ssWake = constrain(server.arg("sswake").toInt(), 0, 7); savePrefs(); }
   if (server.hasArg("apname") || server.hasArg("apdefault")) {   // the meter's own WiFi name / password
     bool def = server.hasArg("apdefault");
-    String n = def ? String(DEFAULT_WIFI_NAME) : server.arg("apname");
+    String n = def ? defaultApName() : server.arg("apname");
     String p = def ? String(DEFAULT_WIFI_PASS) : server.arg("appass");
     n.trim();
     if (!def && p.length() == 0) p = apPass;                     // password left blank: keep the old one
@@ -10985,8 +10995,14 @@ void handleSerial() {
       if (!okc) { Serial.println("Use 1 to 8 letters, digits or dashes, e.g. sn 0007"); return; }
       prefs.putString("sn", "PSPL-" + v);
     }
+    bool apWasDefault = apName == defaultApName();
     serialNo = makeSerial();
     Serial.println("Serial number: " + serialNo);
+    if (apWasDefault && apName != defaultApName()) {
+      apName = defaultApName(); saveApWifi();
+      if (wifiOn && apOn) apRestartAt = millis() + 500;
+      Serial.println("Own WiFi name: " + apName);
+    }
     return;
   }
   if (s == "scan") {                        // what the meter can see: name, signal, channel, security
@@ -11010,10 +11026,10 @@ void handleSerial() {
     return;
   }
   if (s == "wifi reset") {                  // same as holding the button at switch-on (wired meters have no button)
-    apName = DEFAULT_WIFI_NAME; apPass = DEFAULT_WIFI_PASS; saveApWifi();
+    apName = defaultApName(); apPass = DEFAULT_WIFI_PASS; saveApWifi();
     wifiOn = true; prefs.putBool("wifi", true);
     lockPin = ""; prefs.putString("pin", "");
-    Serial.println("WiFi reset to PocketSPL / pocketspl, lock removed. Restarting...");
+    Serial.println("WiFi reset to " + apName + " / " + DEFAULT_WIFI_PASS + ", lock removed. Restarting...");
     saveCurrentLog(true); restartAt = millis() + 1500;
     return;
   }
@@ -11214,7 +11230,7 @@ String makeSerial() {                       // set with "sn 0007" in the Serial 
 }
 
 // ---------------- WiFi reset at switch-on ----------------
-// Button held while switching on: keep holding 5 s to put the meter's own WiFi back to PocketSPL / pocketspl
+// Button held while switching on: keep holding 5 s to put the meter's own WiFi back to its own name (PocketSPL and its serial number) / pocketspl
 // and remove the settings lock.
 void bootHoldWifiReset() {
   const uint32_t HOLD_MS = 5000;
@@ -11225,7 +11241,7 @@ void bootHoldWifiReset() {
     canvas.fillScreen(C_BG);
     canvas.setFont(L.small); canvas.setTextSize(1);
     if (!done && held >= HOLD_MS) {
-      apName = DEFAULT_WIFI_NAME; apPass = DEFAULT_WIFI_PASS; saveApWifi();
+      apName = defaultApName(); apPass = DEFAULT_WIFI_PASS; saveApWifi();
       wifiOn = true; prefs.putBool("wifi", true);
       lockPin = ""; prefs.putString("pin", "");      // the settings lock comes off too
       done = true;

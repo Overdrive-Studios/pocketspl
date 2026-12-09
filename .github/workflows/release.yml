@@ -49,6 +49,14 @@ jobs:
             --output-dir out8 firmware/PocketSPL 2>&1 | tee build8.log || true
           test -f out8/PocketSPL.ino.bin || { echo "::error::8MB build failed"; grep -E "error|Error" build8.log | head -20 | sed 's/^/::error::/'; exit 1; }
 
+      - name: Memory report, 8MB board (biggest RAM users)
+        continue-on-error: true
+        run: |
+          NM=$(ls ~/.arduino15/packages/esp32/tools/esp-x32/*/bin/xtensa-esp32s3-elf-nm 2>/dev/null | head -1)
+          ELF=$(ls out8/*.elf | head -1)
+          echo "MEMREPORT biggest RAM (data/bss) symbols:"
+          "$NM" --size-sort -S -t d -C "$ELF" | awk '$3 ~ /^[bBdD]$/' | tail -45 | sed 's/^/MEMREPORT /'
+
       - name: Build for the 4MB / 2MB PSRAM Feather (ADA5477)
         run: |
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3 \
