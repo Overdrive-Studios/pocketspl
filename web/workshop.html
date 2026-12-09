@@ -282,7 +282,8 @@ esp-web-install-button button{font:inherit}
       </div>
       <div class="blk"><div class="bh">Service</div>
         <div class="bb row"><button class="b" type="button" id="btnWifiReset" disabled title="Puts the meter's WiFi back to PocketSPL / pocketspl and removes the PIN lock, then restarts. Keeps calibration, licences and logs.">Reset WiFi and lock</button><span class="pill" id="wrMsg" hidden></span>
-          <span class="hint">For a customer who forgot the password or PIN.</span></div></div>
+          <span class="hint">For a customer who forgot the password or PIN.</span></div>
+        <div class="bb row"><button class="b" type="button" id="btnWifiShow" disabled title="Shows the name and password the meter's own WiFi is using right now">Show WiFi</button><span class="hint mono" id="wifiShow" style="white-space:pre-line"></span></div></div>
     </div>
   </section>
 
@@ -456,7 +457,7 @@ function setBusy(b){busy=b;setConnected(!!port);}
 function setConnected(on){
   $("dot").classList.toggle("on",on);$("connTxt").textContent=on?(meter.serial||"Connected"):"Not connected";
   $("btnConnect").textContent=on?"Disconnect":"Connect meter";
-  ["btnInfo","btnLive","btnSn","btnSnAuto","btnCal","btnFcal","btnTest","cmd","btnSend","btnUseMeter","btnWifiReset"].forEach(id=>$(id).disabled=!on);
+  ["btnInfo","btnLive","btnSn","btnSnAuto","btnCal","btnFcal","btnTest","cmd","btnSend","btnUseMeter","btnWifiReset","btnWifiShow"].forEach(id=>$(id).disabled=!on);
   if(busy)["btnSn","btnSnAuto","btnCal","btnFcal","btnTest","btnWifiReset","mBat","mWired"].forEach(id=>$(id).disabled=true);
   else["mBat","mWired"].forEach(id=>$(id).disabled=false);
   $("btnUnlock").disabled=!on;
@@ -592,6 +593,10 @@ $("btnWifiReset").onclick=async()=>{const b=$("btnWifiReset"),m=$("wrMsg");
   try{await send("wifi reset");}catch(e){return toast(e.message);}try{await waitFor(l=>/^WiFi reset to/.test(l),2500);m.hidden=false;m.className="pill ok";m.textContent="Done. It's restarting";}
   catch(e){m.hidden=false;m.className="pill bad";m.textContent="Update the meter's firmware first (1.1.69+)";}};
 
+$("btnWifiShow").onclick=async()=>{const o=$("wifiShow");o.textContent="Asking the meter…";const got=[];
+  const off=onLine(l=>{if(/^(Own WiFi|WiFi:|Venue WiFi)/.test(l))got.push(l);});
+  try{await send("wifi");await new Promise(r=>setTimeout(r,900));}catch(e){o.textContent=e.message;off();return;}off();
+  o.textContent=got.length?got.join("\n"):"No answer: update the meter's firmware first (1.1.86+).";};
 /* ---------- console ---------- */
 $("btnSend").onclick=()=>{const c=$("cmd").value.trim();if(c){send(c).catch(e=>toast(e.message));$("cmd").value="";}};
 $("cmd").addEventListener("keydown",e=>{if(e.key==="Enter")$("btnSend").click();});

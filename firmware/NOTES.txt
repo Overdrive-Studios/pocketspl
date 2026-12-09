@@ -1,3 +1,4 @@
+v1.1.86 - New USB command "wifi": the Workshop's Show WiFi button shows the name and password the meter's own WiFi is really using, and whether it's on.
 v1.1.85 - The meter's own WiFi takes up to 5 devices at once (was 2), so a laptop or a second phone no longer stops another from joining.
 v1.1.84 - Stage signs: the meter lists the signs showing its level (Settings > Software) and can update them from the phone.
 v1.1.83 - Stage display now shows just the current level, big, and the whole screen goes green, amber or flashing red against the venue limit (each colour held 2 s so it does not flicker).
