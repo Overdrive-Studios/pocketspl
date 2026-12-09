@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.96"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.97"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3817,7 +3817,7 @@ const char PAGE[] PROGMEM =
 ".btn.small{padding:7px 12px;font-size:14px}\n"
 ".btn.primary{background:var(--ink);color:#17191b;box-shadow:none}\n"
 ".btn.danger{color:var(--red)}\n"
-".btn.danger.solid{background:var(--red);color:#fff}\n"
+".btn.danger.solid,body .btn.danger.solid{background:var(--red)!important;border-color:var(--red)!important;color:#fff!important}\n"
 ".btn.on,.btn.small.on{background:var(--ink);color:#17191b}\n"
 "#whoStd.on{background:transparent;box-shadow:inset 0 0 0 1px var(--rule);color:var(--green)}\n"
 "#holdBtn.on{background:var(--amber);color:#17191b}\n"
