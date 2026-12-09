@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.95"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.96"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -194,6 +194,9 @@ SemaphoreHandle_t plugMux = nullptr;       // guards the plugin settings shared 
 struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr; };
 struct SignSeen { char sn[16]; char v[12]; uint32_t ip; uint32_t at; };   // stage signs reading this meter
 SignSeen signsSeen[6];
+struct Peer { char name[34]; char host[40]; uint32_t ip; uint32_t at; };   // other meters on the same WiFi
+Peer peers[16]; int peerN = 0;
+mdns_search_once_t* peerQ = nullptr; uint32_t peerAt = 0;
 struct MixCfg { bool on; uint8_t kind, tgt, idx, step, max, rec, ch; String ip, name, user, pin, adr; };
 int curEvent = -1, editEv = -1; uint8_t editLim = 0; char pendingMark[28] = ""; volatile bool pendingMarkSet = false;
 bool schEnabled = false;
@@ -4252,6 +4255,7 @@ const char PAGE[] PROGMEM =
 "  </div>\n"
 "</div>\n"
 "<div class=\"wrap\">\n"
+"  <a id=\"allMeters\" href=\"/venue\" hidden style=\"display:block;margin:0 0 10px;padding:10px 14px;border-radius:12px;background:var(--panel,#1b1f25);color:inherit;text-decoration:none;font-weight:700\">All meters on this WiFi <span id=\"allMetersN\"></span> &rsaquo;</a>\n"
 "  <header>\n"
 "    <h1>PocketSPL</h1>\n"
 "    <div class=\"status\"><span class=\"bat\" id=\"batWrap\"><svg id=\"batBolt\" viewBox=\"0 0 8 12\" width=\"8\" height=\"12\" aria-hidden=\"true\" style=\"display:none\"><path d=\"M5 0 0 7h3l-1 5 6-8H5l1-4z\" fill=\"currentColor\"/></svg><span id=\"batt\">--%</span><svg viewBox=\"0 0 24 12\" width=\"24\" height=\"12\" aria-hidden=\"true\"><rect x=\".75\" y=\".75\" width=\"19.5\" height=\"10.5\" rx=\"2.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><rect x=\"21\" y=\"4\" width=\"2\" height=\"4\" rx=\"1\" fill=\"currentColor\"/><rect id=\"batFill\" x=\"2.5\" y=\"2.5\" width=\"16\" height=\"7\" rx=\"1.2\" fill=\"currentColor\"/></svg></span><span><i class=\"dot\" id=\"dot\"></i><span id=\"conn\">Connecting</span></span></div>\n"
@@ -5264,6 +5268,9 @@ const char PAGE[] PROGMEM =
 "  await set(\"apdefault=1\",\"Back to its own name / pocketspl\"); delete $(\"apNameIn\").dataset.edited;\n"
 "};\n"
 "\n"
+"/* ---- other meters on the same WiFi ---- */\n"
+"function checkMeters(){ fetch(\"/api/meters\",{cache:\"no-store\"}).then(r=>r.json()).then(ms=>{ const a=$(\"allMeters\"); if(!a) return; a.hidden=!(ms.length>1); $(\"allMetersN\").textContent=\"(\"+ms.length+\")\"; }).catch(()=>{}); }\n"
+"checkMeters(); setInterval(checkMeters,20000);\n"
 "/* ---- stage signs ---- */\n"
 "const SIGN_URL=\"https://overdrive-studios.github.io/pocketspl/sign-latest.json\";\n"
 "let signInfo=null, signChecked=0, signBusy=\"\", signKey=\"\";\n"
@@ -8300,11 +8307,66 @@ wl();document.addEventListener("visibilitychange",function(){if(!document.hidden
 poll();
 </script></body></html>)STG";
 
+const char VENUE[] PROGMEM = R"VEN(<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PocketSPL - all meters</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;background:#0e1013;color:#eef0f3;font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif;padding:16px 14px calc(20px + env(safe-area-inset-bottom))}
+h1{font-size:18px;letter-spacing:.14em;font-weight:700;margin:4px 2px 2px}
+.sub{color:#8b929c;font-size:13px;margin:0 2px 14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+a.t{display:block;text-decoration:none;color:inherit;border-radius:16px;padding:14px 16px 12px;background:#1b1f25;border:2px solid transparent;transition:background .3s,border-color .3s}
+a.t.g{background:#0f3d22;border-color:#1f9d55}a.t.a{background:#4a3505;border-color:#f2a900}a.t.r{background:#4d0d0d;border-color:#ff3b30}a.t.r.f{background:#7a1212}
+a.t.n{opacity:.6}
+.nm{font-weight:700;font-size:15px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.me{font-size:10px;font-weight:800;letter-spacing:.08em;background:#eef0f3;color:#0e1013;border-radius:8px;padding:1px 6px}
+.v{font-size:56px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.02em;line-height:1.05;margin:6px 0 2px}
+.v small{font-size:16px;font-weight:600;opacity:.7;margin-left:4px;letter-spacing:0}
+.st{font-size:13px;color:#c9ced6;min-height:17px}
+.foot{color:#8b929c;font-size:12px;margin-top:16px}
+</style></head><body>
+<h1>POCKETSPL</h1><p class="sub" id="sub">Finding the meters on this WiFi…</p>
+<div class="grid" id="grid"></div>
+<p class="foot">Tap a meter for its own page: level, gig log and settings. Meters on this WiFi show up by themselves within a minute.</p>
+<script>
+var list=[],tiles={},flash=0;
+function tile(m){var a=document.createElement("a");a.className="t n";a.href=m.self?"/?meter=1":"http://"+m.ip+"/";
+  a.innerHTML='<div class="nm"><span></span></div><div class="v">--<small>dB</small></div><div class="st">Connecting…</div>';
+  a.querySelector(".nm span").textContent=m.name||m.ip; if(m.self){var b=document.createElement("span");b.className="me";b.textContent="THIS ONE";a.querySelector(".nm").appendChild(b);}
+  document.getElementById("grid").appendChild(a);return {el:a,m:m,fails:0,d:null,held:-1,heldAt:0};}
+function paint(t){var d=t.d,el=t.el,v=el.querySelector(".v"),st=el.querySelector(".st"),s=-1,txt;
+  if(!d){txt=t.fails>=3?"No signal":"Connecting…";}
+  else if(d.fault){txt="Check the mic";}
+  else if(d.standby){txt="Standby";}
+  else{s=d.now==null?-1:d.now>=d.red?2:d.now>=d.amb?1:0;
+    txt=(d.ven?d.ven+" · ":"")+(d.limOn?"Limit "+d.lim:"Amber "+d.amb+" · Red "+d.red)+(d.v!=null?" · L"+d.w+"eq "+d.v.toFixed(1):"");}
+  var now=Date.now();if(s>=t.held||now-t.heldAt>2000){if(s!==t.held||s>=0)t.heldAt=now;t.held=s;}
+  var c=["g","a","r"][t.held]||"n";el.className="t "+c+(c==="r"&&flash?" f":"");
+  v.firstChild.nodeValue=d&&d.now!=null&&!d.fault&&!d.standby?Math.round(d.now):"--";st.textContent=txt;
+  if(d&&d.name&&t.m.self!==true&&!t.m.named){el.querySelector(".nm span").textContent=d.name;}}
+function poll(t){if(t.dead)return;var c=new AbortController(),tm=setTimeout(function(){c.abort()},2500);
+  fetch((t.m.self?"":"http://"+t.m.ip)+"/api/live",{cache:"no-store",signal:c.signal}).then(function(r){return r.json()})
+  .then(function(d){t.d=d;t.fails=0;}).catch(function(){if(++t.fails>=3)t.d=null;})
+  .finally(function(){clearTimeout(tm);paint(t);setTimeout(function(){poll(t)},600);});}
+function load(){fetch("/api/meters",{cache:"no-store"}).then(function(r){return r.json()}).then(function(ms){
+  ms.forEach(function(m){if(!tiles[m.ip]){tiles[m.ip]=tile(m);poll(tiles[m.ip]);}});
+  document.getElementById("sub").textContent=ms.length+(ms.length===1?" meter":" meters")+" on this WiFi";}).catch(function(){});}
+setInterval(function(){flash^=1;Object.keys(tiles).forEach(function(k){if(tiles[k].held===2)paint(tiles[k]);});},400);
+load();setInterval(load,15000);
+</script></body></html>)VEN";
+
 void handleStage() { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html", STAGE); }
 
 void startServer() {
   if (!serverStarted) {
-    server.on("/", []() { server.send_P(200, "text/html", PAGE); });
+    server.on("/", []() {
+      String h = server.hostHeader(); h.toLowerCase();
+      if (peerN > 0 && (h == "pocketspl.local" || h.startsWith("pocketspl.local:")) && !server.hasArg("meter")) {
+        server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html", VENUE); return; }
+      server.send_P(200, "text/html", PAGE); });
+    server.on("/venue", []() { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html", VENUE); });
+    server.on("/api/meters", sendMeters);
     server.on("/api/state", sendState);
     server.on("/api/live", handleLive);
     server.on("/stage", handleStage);
@@ -8335,11 +8397,58 @@ void startServer() {
   server.begin();
 }
 
+// Other PocketSPL meters on the same WiFi, found in the background (mDNS, never blocks the screen).
+void peerScan(uint32_t now) {
+  if (!wifiOn || netMode != NET_STA) { peerN = 0; return; }   // only on a venue WiFi
+  if (peerQ) {
+    mdns_result_t* res = nullptr; uint8_t n = 0;
+    if (!mdns_query_async_get_results(peerQ, 0, &res, &n)) return;   // still listening
+    for (mdns_result_t* r = res; r; r = r->next) {
+      bool ours = false;
+      for (size_t t = 0; t < r->txt_count; t++) if (r->txt[t].key && !strcmp(r->txt[t].key, "pocketspl")) ours = true;
+      uint32_t ip = 0;
+      for (mdns_ip_addr_t* a = r->addr; a; a = a->next) if (a->addr.type == ESP_IPADDR_TYPE_V4) { ip = a->addr.u_addr.ip4.addr; break; }
+      if (!ours || !ip || ip == (uint32_t)WiFi.localIP() || !r->hostname) continue;
+      int k = -1;
+      for (int i = 0; i < peerN; i++) if (peers[i].ip == ip || !strcmp(peers[i].host, r->hostname)) { k = i; break; }
+      if (k < 0) { if (peerN >= 16) continue; k = peerN++; }
+      strlcpy(peers[k].host, r->hostname, sizeof(peers[k].host));
+      strlcpy(peers[k].name, r->instance_name ? r->instance_name : r->hostname, sizeof(peers[k].name));
+      peers[k].ip = ip; peers[k].at = now | 1;
+    }
+    if (res) mdns_query_results_free(res);
+    mdns_query_async_delete(peerQ); peerQ = nullptr;
+    for (int i = 0; i < peerN; ) {           // gone for 3 minutes: drop it
+      if (now - peers[i].at > 180000UL) { peers[i] = peers[--peerN]; continue; }
+      i++;
+    }
+    return;
+  }
+  if (!peerAt || now - peerAt > 20000UL) {   // look again every 20 s
+    peerAt = now | 1;
+    peerQ = mdns_query_async_new(NULL, "_http", "_tcp", MDNS_TYPE_PTR, 2500, 20, NULL);
+  }
+}
+void sendMeters() {                          // this meter and the others it has found: for the venue page
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Cache-Control", "no-store");
+  String s = "[{\"name\":\""; s += jsonEsc(apName); s += "\",\"ip\":\"";
+  s += (netMode == NET_STA ? WiFi.localIP() : WiFi.softAPIP()).toString(); s += "\",\"self\":true}";
+  for (int i = 0; i < peerN; i++) {
+    s += ",{\"name\":\""; s += jsonEsc(String(peers[i].name)); s += "\",\"ip\":\""; s += IPAddress(peers[i].ip).toString();
+    s += "\",\"host\":\""; s += jsonEsc(String(peers[i].host)); s += "\"}";
+  }
+  s += "]";
+  server.send(200, "application/json", s);
+}
 void startMdns() {                         // http://<its own name>.local, and http://pocketspl.local on every meter
+  if (peerQ) { mdns_query_async_delete(peerQ); peerQ = nullptr; }
   MDNS.end();
   String n = mdnsName();
   if (!MDNS.begin(n.c_str())) return;
   MDNS.addService("http", "tcp", 80);
+  MDNS.addServiceTxt("http", "tcp", "pocketspl", MODEL_NO);   // how meters recognise each other
+  mdns_service_instance_name_set("_http", "_tcp", apName.c_str());
   if (n != "pocketspl") {                   // answer to the plain name too, whatever the meter is called
     IPAddress ip = netMode == NET_STA ? WiFi.localIP() : WiFi.softAPIP();
     static mdns_ip_addr_t addr;
@@ -11587,7 +11696,7 @@ void loop() {
   uint32_t now = millis();
   handleSerial();
   if (logoShowReq) { logoShowReq = false; showStartLogo(); lastFrameOk = false; }   // phone asked to see the logo
-  if (wifiOn) { inServer = true; server.handleClient(); inServer = false; netService(now); }
+  if (wifiOn) { inServer = true; server.handleClient(); inServer = false; netService(now); peerScan(now); }
   if (wifiOn && wifiAutoMin && !wiredModel && netMode == NET_AP && (int32_t)(millis() - lastAppAt) > (int32_t)(wifiAutoMin * 60000UL)) {   // millis(), not now: a request in this loop can be newer than now   // no app for a while: save battery
     wifiStop(); toast("WiFi off", "Hold 3 s to turn on", 3000);   // not saved: WiFi is back on after a restart
   }
