@@ -36,7 +36,7 @@ jobs:
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.13 || { echo "::error::Couldn't install the ESP32 core"; exit 1; }
-          arduino-cli lib install "Adafruit SSD1351 library" "Adafruit GFX Library" "Adafruit BusIO" || { echo "::error::Couldn't install the screen libraries"; exit 1; }
+          arduino-cli lib install "Adafruit SSD1351 library" "Adafruit GFX Library" "Adafruit BusIO" "Adafruit Protomatter" || { echo "::error::Couldn't install the screen libraries"; exit 1; }
 
       # Partition layout only sets the size limit for the update file, so set it directly:
       #   8MB Feather: default_8MB  (3MB app x2, 1.5MB logs)
@@ -56,6 +56,12 @@ jobs:
             --build-property upload.maximum_size=1966080 \
             --output-dir out4 firmware/PocketSPL 2>&1 | tee build4.log || true
           test -f out4/PocketSPL.ino.bin || { echo "::error::4MB build failed"; grep -E "error|Error" build4.log | head -20 | sed 's/^/::error::/'; exit 1; }
+
+      - name: Build the stage sign (Matrix Portal S3)
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:adafruit_matrixportal_esp32s3 \
+            --output-dir outS firmware/PocketSPL-Sign 2>&1 | tee buildS.log || true
+          test -f outS/PocketSPL-Sign.ino.bin || { echo "::error::Sign build failed"; grep -E "error|Error" buildS.log | head -20 | sed 's/^/::error::/'; exit 1; }
 
       - name: Make the update site
         run: |
@@ -96,6 +102,14 @@ jobs:
               '{name:"PocketSPL", version:$v, new_install_prompt_erase:true, builds:[{chipFamily:"ESP32-S3", parts:[
                  {path:$bl, offset:0}, {path:$pt, offset:32768}, {path:"fw/boot_app0.bin", offset:57344}, {path:$app, offset:65536}]}]}' > "site/manifest-${B}mb.json"
           done
+          # the stage sign: its own four pieces and its own loader manifest
+          SVER=$(grep -oP '#define SIGN_VERSION "\K[^"]+' firmware/PocketSPL-Sign/PocketSPL-Sign.ino)
+          grep -q "POCKETSPL-FW SIGN $SVER;" outS/PocketSPL-Sign.ino.bin
+          for P in bootloader partitions; do cp "outS/PocketSPL-Sign.ino.$P.bin" "site/fw/Sign-$SVER-$P.bin"; done
+          cp outS/PocketSPL-Sign.ino.bin "site/fw/Sign-$SVER.bin"
+          jq -n --arg v "$SVER" --arg bl "fw/Sign-$SVER-bootloader.bin" --arg pt "fw/Sign-$SVER-partitions.bin" --arg app "fw/Sign-$SVER.bin" \
+            '{name:"PocketSPL stage sign", version:$v, new_install_prompt_erase:true, builds:[{chipFamily:"ESP32-S3", parts:[
+               {path:$bl, offset:0}, {path:$pt, offset:32768}, {path:"fw/boot_app0.bin", offset:57344}, {path:$app, offset:65536}]}]}' > site/manifest-sign.json
           # keep the previous version's files too, so a phone or browser holding a cached latest.json or manifest
           # for a few minutes after this release still finds what it points at
           PREV=$(curl -fsS "https://overdrive-studios.github.io/pocketspl/latest.json?r=$GITHUB_RUN_ID" | jq -r '.version // empty' || true)
