@@ -197,6 +197,7 @@ SignSeen signsSeen[6];
 struct Peer { char name[34]; char host[40]; uint32_t ip; uint32_t at; };   // other meters on the same WiFi
 Peer peers[16]; int peerN = 0;
 mdns_search_once_t* peerQ = nullptr; uint32_t peerAt = 0;
+void sendMeters(); void peerScan(uint32_t now);
 struct MixCfg { bool on; uint8_t kind, tgt, idx, step, max, rec, ch; String ip, name, user, pin, adr; };
 int curEvent = -1, editEv = -1; uint8_t editLim = 0; char pendingMark[28] = ""; volatile bool pendingMarkSet = false;
 bool schEnabled = false;
