@@ -664,17 +664,20 @@ $("btnMake").onclick=async()=>{const msg=$("codeMsg");
   const lid=$("lid").value.replace(/[^0-9a-f]/gi,"").toUpperCase();
   if(lid.length!==12){msg.textContent="The Licence ID is 12 characters, 0 to 9 and A to F.";$("code").value="";return;}
   $("lid").value=lid;const p=$("plg").value;
+  const reg=meters().find(x=>x.lid===lid);
+  if(reg&&reg.model==="PS-SIGN"){msg.textContent=reg.serial+" is a stage sign. Signs don't use plugins, so there's no code to make.";$("code").value="";return;}
   const sig=await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},signKey,new TextEncoder().encode("PocketSPL|"+lid+"|"+p));
   const code=b64u(sig);$("code").value=code;msg.textContent="Done. Send it to the customer, or unlock the connected meter.";
-  const log=V.get("codes",[]);log.unshift({d:localISO(),lid,p,code});V.set("codes",log.slice(0,500));renderCodes();
-  const m=V.get("meters",[]).find(x=>x.lid===lid);if(m){const old=JSON.parse(JSON.stringify(m));if(!m.plugins.includes(p))m.plugins.push(p);m.codes=m.codes||[];m.codes.unshift({d:log[0].d,p,code});m.updated=Date.now();stamp(m,old);saveMeters();msg.textContent+=" Added to "+m.serial+" in the register.";}};
+  try{const log=V.get("codes",[]).filter(c=>c&&c.code);log.unshift({d:localISO(),lid,p,code});V.set("codes",log.slice(0,500));renderCodes();
+    const m=meters().find(x=>x.lid===lid);if(m){const old=JSON.parse(JSON.stringify(m));if(!m.plugins.includes(p))m.plugins.push(p);m.codes.unshift({d:localISO(),p,code});m.updated=Date.now();stamp(m,old);saveMeters();msg.textContent+=" Added to "+m.serial+" in the register.";}}
+  catch(e){msg.textContent+=" (Couldn't add it to the register: "+e.message+". The code above is fine to use.)";}};
 $("btnCopyCode").onclick=()=>{const v=$("code").value;if(v)copy(v,$("code"));};
 $("btnUnlock").onclick=async()=>{const code=$("code").value.trim(),p=$("plg").value;if(!code)return toast("Make a code first");
   if(meter.lid&&$("lid").value!==meter.lid)return toast("That code is for "+$("lid").value+", not the connected meter ("+meter.lid+")");
   try{await send("lic "+p+" "+code);}catch(e){return toast(e.message);}try{const l=await waitFor(l=>/^(Plugin unlocked|Licence not valid|Unknown command)/.test(l)&&l,2500);
     toast(/unlocked/.test(l)?"Unlocked on the meter":/Unknown/.test(l)?"Update the meter's firmware first (1.1.68+)":"The meter says that code isn't valid for it");}catch(e){toast(e.message);}};
 function renderCodes(){const tb=$("codeLog");tb.innerHTML="";const names={};document.querySelectorAll("#plg option").forEach(o=>names[o.value]=o.textContent);
-  V.get("codes",[]).slice(0,50).forEach(c=>{const tr=document.createElement("tr");[c.d,c.lid,names[c.p]||c.p,c.code.slice(0,16)+"…"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
+  V.get("codes",[]).filter(c=>c&&c.code).slice(0,50).forEach(c=>{const tr=document.createElement("tr");[c.d,c.lid,names[c.p]||c.p,c.code.slice(0,16)+"…"].forEach(v=>{const td=document.createElement("td");td.textContent=v;tr.appendChild(td);});
     tr.title="Click to copy the full code";tr.style.cursor="pointer";tr.onclick=()=>copy(c.code);tb.appendChild(tr);});
   if(!tb.children.length){tb.innerHTML='<tr><td colspan="4" class="empty">No codes made yet</td></tr>';}}
 
@@ -903,11 +906,14 @@ const STATUSES=["In stock","Sold","Installed","Demo / own","In repair","Returned
 STATUSES.forEach(t=>{$("regFilter").add(new Option(t,t));$("edStatus").add(new Option(t,t));});
 const PLG_NAMES={};document.querySelectorAll("#plg option").forEach(o=>PLG_NAMES[o.value]=o.textContent);
 Object.keys(PLG_NAMES).forEach(id=>{const l=document.createElement("label");l.className="chk";const c=document.createElement("input");c.type="checkbox";c.value=id;l.append(c,PLG_NAMES[id]);$("edPlugins").appendChild(l);});
+function normMeter(m){if(!m||typeof m!=="object")return m;if(!Array.isArray(m.plugins))m.plugins=[];if(!Array.isArray(m.codes))m.codes=[];
+  ["serial","lid","model","board","fw","built","cal","status","customer","company","place","contact","sold","notes"].forEach(k=>{if(m[k]==null)m[k]="";else if(typeof m[k]!=="string")m[k]=String(m[k]);});if(!m.model)m.model="PS-1";if(!m.status)m.status="In stock";return m;}
+const meters=()=>{const L=V.get("meters",[]);L.forEach(normMeter);return L;};
 function newMeter(o){return Object.assign({id:crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random()),serial:"",lid:"",model:"PS-1",board:"8MB",fw:"",built:localISO(),cal:"",status:"In stock",customer:"",company:"",place:"",contact:"",sold:"",plugins:[],codes:[],notes:"",updated:Date.now()},o||{});}
 function warrantyEnd(sold){const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(sold||"");if(!m)return "";const d=(m[2]==="02"&&m[3]==="29")?"28":m[3];return (+m[1]+1)+"-"+m[2]+"-"+d;}
 const fmtD=iso=>{if(!iso)return "";const d=new Date(iso+"T00:00:00");return isNaN(d)?iso:d.toLocaleDateString("en-AU",{day:"numeric",month:"short",year:"numeric"});};
 function saveMeters(){V.set("meters",V.get("meters",[]));renderReg();}
-function renderReg(){if(!vault)return;const L=V.get("meters",[]),q=$("regSearch").value.trim().toLowerCase(),f=$("regFilter").value,today=localISO();
+function renderReg(){if(!vault)return;const L=meters(),q=$("regSearch").value.trim().toLowerCase(),f=$("regFilter").value,today=localISO();
   const tb=$("regBody");tb.innerHTML="";
   L.slice().sort((a,b)=>(b.built||"").localeCompare(a.built||"")||a.serial.localeCompare(b.serial)).forEach(m=>{
     if(f&&m.status!==f)return;
@@ -930,7 +936,7 @@ function renderReg(){if(!vault)return;const L=V.get("meters",[]),q=$("regSearch"
 $("regSearch").oninput=renderReg;$("regFilter").onchange=renderReg;$("regType").onchange=renderReg;
 let editId=null,edDirty=false;
 $("regEdit").addEventListener("input",()=>{edDirty=true;});$("regEdit").addEventListener("change",()=>{edDirty=true;});
-function openEdit(id){const m=V.get("meters",[]).find(x=>x.id===id);if(!m)return;editId=id;edDirty=false;$("regEdit").hidden=false;$("edTitle").textContent=m.serial||"New meter";
+function openEdit(id){const m=meters().find(x=>x.id===id);if(!m)return;editId=id;edDirty=false;$("regEdit").hidden=false;$("edTitle").textContent=m.serial||"New meter";
   $("regEdit").classList.toggle("isSign",m.model==="PS-SIGN");$("edSerial").value=m.serial;$("edLid").value=m.lid;$("edModel").value=m.model;$("edBoard").value=m.board;$("edFw").value=m.fw;$("edBuilt").value=m.built||"";$("edCal").value=m.cal;
   $("edStatus").value=m.status;$("edCust").value=m.customer;$("edCompany").value=m.company||"";$("edPlace").value=m.place||"";$("edContact").value=m.contact;$("edSold").value=m.sold||"";$("edWarr").value=fmtD(warrantyEnd(m.sold));$("edNotes").value=m.notes;
   $("edPlugins").querySelectorAll("input").forEach(c=>c.checked=m.plugins.includes(c.value));
