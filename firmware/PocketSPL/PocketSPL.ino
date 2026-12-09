@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.99"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.100"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3379,8 +3379,8 @@ float  rollSec[ROLL_SECS][3];
 int    rollHead = 0; uint32_t rollCount = 0;
 double rollSum[3][3];                      // [window][weighting]
 double secSum[3] = {0, 0, 0}; uint32_t secN = 0;
-bool faultLogged = false; uint32_t faultN = 0, backAt = 0, goodN = 0;   // mic-fault bookkeeping for the log
-void micLogReset() { faultLogged = false; faultN = backAt = goodN = 0; }
+bool faultLogged = false; uint32_t clockN = 0, backAt = 0, goodN = 0;   // mic-fault bookkeeping; clockN: samples into the log's current second
+void micLogReset() { faultLogged = false; clockN = backAt = goodN = 0; }
 double minSum[3] = {0, 0, 0}; int minSecs = 0, minGood = 0; float minMaxFA = 0, minPeakC = 0;   // minGood: seconds with a working mic
 const int16_t LOG_NONE = INT16_MIN;        // a minute with no reading (the mic was out the whole minute)
 double doseE = 0; double doseSecs = 0;     // A-weighted energy (mean-square x seconds) since the log started
@@ -7174,7 +7174,10 @@ void alertTick(uint32_t now) {              // once a second
 const char* const DAY_NAME[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
 
 int64_t noPinDrift = 0;                     // corrections made without the PIN since the last trusted set
-void setClockMs(int64_t ms) { clockBaseMs = ms; clockBaseMillis = millis(); clockSet = true; noPinDrift = 0; }
+bool clockTrusted = false; uint32_t clockIp = 0;   // after a restart, a time from one phone without the PIN is only provisional
+void setClockMs(int64_t ms) { clockBaseMs = ms; clockBaseMillis = millis(); clockSet = true; clockTrusted = true; noPinDrift = 0; }
+void clockMoved() {                         // a provisional clock was corrected: the log's start time is worked out again
+  portENTER_CRITICAL(&audioLock); logStartEpochMs = 0; portEXIT_CRITICAL(&audioLock); }
 int64_t clockNowMs() {
   uint32_t m = millis();
   clockBaseMs += (int64_t)(uint32_t)(m - clockBaseMillis); clockBaseMillis = m;
@@ -7223,6 +7226,32 @@ int activeEvent(long T) {                   // the event running at T (one on a 
   return best;
 }
 bool inSchedule(long T) { return activeEvent(T) >= 0; }
+// Daylight saving: the schedule is in local time, but on changeover nights some local times don't exist (2:00-2:59 when
+// clocks go forward) and some happen twice (2:00-2:59 when they go back). So the running event is worked out from the
+// real (UTC) time: a time in the skipped hour starts an hour later, and a repeated time counts only the first time round.
+long utcOffMin(long U) {                    // local minus UTC, in minutes, at UTC minute U
+  time_t t = (time_t)U * 60; struct tm lt; localtime_r(&t, &lt);
+  return daysFromCivil(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday) * 1440L + lt.tm_hour * 60 + lt.tm_min - U;
+}
+long locToUtc(long L) {                     // local minute -> UTC minute (skipped: moved forward; repeated: the first one)
+  long oA = utcOffMin(L - 1440), oB = utcOffMin(L + 1440);
+  bool a = utcOffMin(L - oA) == oA, b = oB != oA && utcOffMin(L - oB) == oB;
+  if (a && b) return L - oA < L - oB ? L - oA : L - oB;
+  if (b) return L - oB;
+  return L - oA;                            // valid, or in the skipped hour (the earlier offset moves it forward)
+}
+int activeEventUtc(long U) {                // the event running at UTC minute U
+  long oA = utcOffMin(U - 2880), oB = utcOffMin(U + 2880);
+  if (oA == oB) return activeEvent(U + oA); // no changeover within two days: plain local time
+  long dn = (U + utcOffMin(U)) / 1440; int best = -1;
+  for (int i = 0; i < schN; i++)
+    for (long sd = dn - 1; sd <= dn; sd++) {
+      if (!evOnDay(i, sd)) continue;
+      long st = locToUtc(sd * 1440 + schOnM[i]), en = locToUtc(sd * 1440 + schOffM[i] + (schOffM[i] <= schOnM[i] ? 1440 : 0));
+      if (U >= st && U < en) { if (schDate[i]) return i; if (best < 0) best = i; }
+    }
+  return best;
+}
 bool scheduleActive() { return wiredModel && pluginActive("sched") && schEnabled && schN > 0; }
 long nextChange(long T) {                   // local minute when on/off next changes (-1 = not in the next 60 days)
   static long c[SCH_MAX * 24]; int n = 0; long dn = T / 1440;
@@ -7314,7 +7343,9 @@ void ntpPoll() {                            // on a network with internet: take 
   if (!(netMode == NET_STA && WiFi.status() == WL_CONNECTED)) return;
   if (!ntpStarted) { configTime(0, 0, "pool.ntp.org", "time.google.com"); applyTz(); ntpStarted = true; }
   time_t t = time(nullptr);
-  if (t > 1700000000 && (!clockSet || millis() - ntpLastSet > 3600000UL)) { setClockMs((int64_t)t * 1000); ntpLastSet = millis(); }
+  if (t > 1700000000 && (!clockTrusted || millis() - ntpLastSet > 3600000UL)) {
+    if (clockSet && !clockTrusted && llabs((int64_t)t * 1000 - clockNowMs()) >= 120000) clockMoved();
+    setClockMs((int64_t)t * 1000); ntpLastSet = millis(); }
 }
 #else
 void ntpPoll() {}
@@ -7330,9 +7361,9 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
     if (logStartEpochMs == 0) logStartEpochMs = clockNowMs() - (int64_t)logSecs * 1000;
     portEXIT_CRITICAL(&audioLock);
   }
-  long T = localMinNow();
-  bool want = scheduleActive() && T >= 0 && !inSchedule(T);     // no clock = stay on
-  int ev = (scheduleActive() && T >= 0) ? activeEvent(T) : -1;
+  long U = clockSet ? (long)(clockNowMs() / 60000) : -1;          // UTC minute (see activeEventUtc for daylight saving)
+  int ev = (scheduleActive() && U >= 0) ? activeEventUtc(U) : -1;
+  bool want = scheduleActive() && U >= 0 && ev < 0;                // no clock = stay on
   if (ev != curEvent) {                     // a new event started (or the last one finished, or the schedule was edited)
     bool edited = curEvent == -2;
     if (!(edited && ev >= 0 && ev == editEv && schLim[ev] == editLim)) { applyEventLimit(-1); applyEventLimit(ev); }   // same event, same limit: leave it
@@ -7355,7 +7386,12 @@ void handleTime() {                        // the phone tells the meter the time
   if (t <= 1600000000000LL || t >= 4102444800000LL) t = 0;   // only 2020-2099
   bool tzOk = pinOk();                     // locked meter: a phone can set the time zone (and correct a set clock) only with the PIN
   if (tzOk && server.hasArg("tz")) tzOffsetMin = constrain(server.arg("tz").toInt(), -14 * 60, 14 * 60);
-  if (t && (!clockSet || tzOk)) setClockMs(t);
+  uint32_t ip = (uint32_t)server.client().remoteIP();
+  if (t && tzOk) { if (clockSet && !clockTrusted && llabs(t - clockNowMs()) >= 120000) clockMoved(); setClockMs(t); }
+  else if (t && !clockSet) { setClockMs(t); clockTrusted = false; clockIp = ip; }   // first time after a restart: provisional
+  else if (t && !clockTrusted) {           // provisional: a second phone that agrees makes it trusted; a different time replaces it
+    if (llabs(t - clockNowMs()) < 120000) { if (ip != clockIp) setClockMs(t); }
+    else { clockMoved(); setClockMs(t); clockTrusted = false; clockIp = ip; } }
   else if (t) { int64_t d = t - clockNowMs(), tot = noPinDrift + d;                  // locked, no PIN: small fixes, 2 min in total
     if (llabs(tot) < 120000) { setClockMs(t); noPinDrift = tot; } }
   if (tzOk && server.hasArg("tzp")) {
@@ -8608,23 +8644,35 @@ void logTick() {                            // one more second on the log's cloc
     minSecs = 0; minGood = 0; minMaxFA = 0; minPeakC = 0;
   }
 }
+void gigGood(const float blockSum[3], int n, float peakC);
 void gigBlock(const float blockSum[3], int n, float peakC) {
   if (newLogRequested) { gigReset(); newLogRequested = false; }
   if (standby) return;                     // outside the on/off schedule: nothing is logged
 
-  if (micFaulty()) {                        // mic or wiring problem: its silence isn't sound, so it's left out of the
-    if (!faultLogged && markCount < MARK_MAX - 1) {   // log, the averages and the limit (the log's clock keeps going)
-      marks[markCount].sec = logSecs; strcpy(marks[markCount].text, "Mic fault"); markCount++; }
-    faultLogged = true; goodN = 0; secN = 0; for (int w = 0; w < 3; w++) secSum[w] = 0;
-    faultN += n; while (faultN >= (uint32_t)FS) { faultN -= FS; logTick(); }   // empty seconds, so later times stay right
-    return;
+  // A dead-flat signal is never real sound (even a silent room has noise), so it's left out of the log, the averages
+  // and the limit straight away. The "Mic fault" warning and marker still wait 2 s, so a blip doesn't raise them.
+  bool flat = micFlatSince != 0;
+  if (micFaulty()) {
+    if (!faultLogged && markCount < MARK_MAX - 1) { marks[markCount].sec = logSecs; strcpy(marks[markCount].text, "Mic fault"); markCount++; }
+    faultLogged = true;
   }
-  faultN = 0;
-  if (faultLogged) {                        // "Mic back" only once it's stayed working for 30 s
-    if (!goodN) backAt = logSecs;
-    goodN += n;
-    if (goodN >= 30u * FS) { if (markCount < MARK_MAX) { marks[markCount].sec = backAt; strcpy(marks[markCount].text, "Mic back"); markCount++; } faultLogged = false; goodN = 0; }
+  if (flat) goodN = 0;
+  else {
+    if (faultLogged) {                      // "Mic back" only once it's stayed working for 30 s
+      if (!goodN) backAt = logSecs;
+      goodN += n;
+      if (goodN >= 30u * FS) { if (markCount < MARK_MAX) { marks[markCount].sec = backAt; strcpy(marks[markCount].text, "Mic back"); markCount++; } faultLogged = false; goodN = 0; }
+    }
+    gigGood(blockSum, n, peakC);
   }
+  clockN += n;                              // the log's clock counts every sample, good or not, so it never drifts
+  while (clockN >= (uint32_t)FS) {
+    clockN -= FS;
+    if (secN) { float ms[3]; for (int w = 0; w < 3; w++) { ms[w] = (float)(secSum[w] / secN); secSum[w] = 0; } secN = 0; gigSecond(ms); }
+    else logTick();                         // no good sound at all this second: an empty second
+  }
+}
+void gigGood(const float blockSum[3], int n, float peakC) {
   if (pendingMarkSet && markCount < MARK_MAX) {   // event name from the schedule goes in the log
     int cut = 24; while (cut > 0 && ((uint8_t)pendingMark[cut] & 0xC0) == 0x80) cut--;   // don't split a UTF-8 character
     memcpy(marks[markCount].text, pendingMark, cut); marks[markCount].text[cut] = 0; markCount++;
@@ -8635,12 +8683,6 @@ void gigBlock(const float blockSum[3], int n, float peakC) {
   doseE += blockSum[W_A] / FS; doseSecs += (double)n / FS;
   if (msqF[W_A] > minMaxFA) minMaxFA = msqF[W_A];
   if (peakC > minPeakC) minPeakC = peakC;
-  if (secN >= (uint32_t)FS) {
-    float ms[3];
-    for (int w = 0; w < 3; w++) { ms[w] = (float)(secSum[w] / secN); secSum[w] = 0; }
-    secN = 0;
-    gigSecond(ms);
-  }
 }
 
 void processAudio() {
@@ -8693,11 +8735,13 @@ void processAudio() {
     for (int w = 0; w < 3; w++) { leqSum[w] = 0; maxF[w] = 0; }
     leqN = 0; resetRequested = false;
   }
-  for (int w = 0; w < 3; w++) {
-    leqSum[w] += blockSum[w];
-    if (msqF[w] > maxF[w]) maxF[w] = msqF[w];
+  if (!micFlatSince) {                      // dead-flat mic: not sound, kept out of the Leq
+    for (int w = 0; w < 3; w++) {
+      leqSum[w] += blockSum[w];
+      if (msqF[w] > maxF[w]) maxF[w] = msqF[w];
+    }
+    leqN += n;
   }
-  leqN += n;
   frCount += n;
   while (frCount >= FS / 20) {
     frCount -= FS / 20; float m = msqF[wMode]; frBuf[frSeq % FR_N] = m; frSeq++;
