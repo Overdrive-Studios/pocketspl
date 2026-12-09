@@ -290,10 +290,11 @@ esp-web-install-button button{font:inherit}
   <section data-page="firmware" hidden>
     <div class="tb"><h1>Firmware</h1><span class="pill plain">Latest <b id="latestVer" style="margin-left:4px">…</b></span><div class="sp"></div>
       <button class="b ghost" type="button" id="fwBrowser" hidden title="Load the firmware from the website in your browser instead">Open in browser</button>
+      <button class="b" type="button" id="btnLoadMode" title="Restart the plugged-in meter or sign into load mode (dark screen), ready for Load firmware">Load mode</button>
       <button class="b" type="button" id="btnFlashDone" title="Mark the firmware step done">Done</button></div>
     <div class="canvas">
       <div class="notice bad" id="fwMsg" hidden></div>
-      <div class="notice">The Workshop lets go of the meter by itself when you press Load firmware. New board: choose <b>Erase</b>. A meter that's already set up: <b>don't erase</b>, which keeps its calibration, licences, WiFi and logs. Erase deletes them.</div>
+      <div class="notice">Press <b>Load firmware</b>: the Workshop first restarts a running meter or sign into load mode (its screen goes dark), then press <b>Load firmware</b> again and pick the port. If it ever sits on <i>Preparing installation</i>: reload the page and press Load firmware again (the board is already in load mode). New board: choose <b>Erase</b>. A meter that's already set up: <b>don't erase</b>, which keeps its calibration, licences, WiFi and logs. Erase deletes them.</div>
       <div class="cols">
         <div class="blk"><div class="bh">8MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5323</span></div><div class="bb"><esp-web-install-button manifest="manifest-8mb.json" data-m="manifest-8mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
         <div class="blk"><div class="bh">4MB board <span class="sp"></span><span class="hint" style="text-transform:none;letter-spacing:0;font-weight:400">ADA5477</span></div><div class="bb"><esp-web-install-button manifest="manifest-4mb.json" data-m="manifest-4mb.json"><button slot="activate" class="b pri" type="button">Load firmware</button><span slot="unsupported" class="hint">Needs Chrome, Edge or the Mac app.</span></esp-web-install-button></div></div>
@@ -603,9 +604,36 @@ function fwMsg(t){const e=$("fwMsg");if(e){e.textContent=t;e.hidden=!t;}}
 addEventListener("unhandledrejection",e=>{if(!$("fwMsg"))return;const page=document.querySelector('[data-page="firmware"]');if(page&&!page.hidden)fwMsg("Firmware loader error: "+((e.reason&&e.reason.message)||e.reason||"unknown"));});
 if(window.workshopApp){$("fwBrowser").hidden=false;$("fwBrowser").onclick=()=>window.workshopApp.openExternal("https://overdrive-studios.github.io/pocketspl/workshop.html#firmware");}
 /* ---------- firmware version ---------- */
-document.querySelectorAll("esp-web-install-button").forEach(b=>b.addEventListener("click",async e=>{
-  if(!port&&!opening)return;e.stopImmediatePropagation();e.preventDefault();      // still holding the port: let go, then a real click
-  await disconnect();fwMsg("The meter was still connected here. It's free now: press Load firmware again.");},true));
+/* A running meter or sign must restart into the chip's load mode before the loader can write to it. The loader's own
+   restart works, but the board comes back as a different USB port and the loader waits on the old one for ever
+   ("Preparing installation"). So the Workshop does it first: opening the port at 1200 baud restarts the board into
+   load mode (the standard Arduino signal), then the loader is pointed at the load-mode port. */
+const RUNNING_VID=0x239A, LOADER_VID=0x303A;   // Adafruit (our software running) / Espressif (load mode)
+const usbInfo=p=>{try{return p.getInfo()||{};}catch(e){return {};}};
+async function toLoadMode(p){
+  try{await p.open({baudRate:1200});}catch(e){}
+  try{await p.setSignals({dataTerminalReady:false,requestToSend:false});}catch(e){}
+  await new Promise(r=>setTimeout(r,250));try{await p.close();}catch(e){}}
+async function loadMode(ask){
+  if(port||opening)await disconnect();
+  let ps=[];try{ps=await navigator.serial.getPorts();}catch(e){}
+  let run=ps.filter(p=>usbInfo(p).usbVendorId===RUNNING_VID);
+  if(!run.length&&ask){try{const p=await navigator.serial.requestPort();if(usbInfo(p).usbVendorId===LOADER_VID){fwMsg("It's already in load mode. Press Load firmware and pick its port.");return true;}run=[p];}catch(e){return false;}}
+  if(!run.length)return false;
+  for(const p of run)await toLoadMode(p);
+  fwMsg("Restarting into load mode (the screen goes dark)… now press Load firmware again and pick the port.");
+  setTimeout(()=>fwMsg("In load mode. Press Load firmware and pick the port (it may have a new name). When it's done, the board restarts by itself; if the screen stays dark, unplug it and plug it back in."),2500);
+  return true;}
+$("btnLoadMode").onclick=()=>loadMode(true);
+let runningPorts=[];                              // kept fresh, because the click has to be stopped straight away
+async function refreshRunning(){try{const ps=await navigator.serial.getPorts();runningPorts=ps.filter(p=>usbInfo(p).usbVendorId===RUNNING_VID);}catch(e){runningPorts=[];}}
+if("serial" in navigator){refreshRunning();setInterval(()=>{if(fwOpen())refreshRunning();},1000);
+  navigator.serial.addEventListener("connect",refreshRunning);navigator.serial.addEventListener("disconnect",refreshRunning);}
+document.querySelectorAll("esp-web-install-button").forEach(b=>b.addEventListener("click",e=>{
+  if(b.dataset.armed&&Date.now()-b.dataset.armed<120000)return;                      // second press: let the loader run
+  if(!port&&!opening&&!runningPorts.length)return;                                    // nothing running that we know of: loader as usual
+  e.stopImmediatePropagation();e.preventDefault();
+  loadMode(false).then(ok=>{if(ok)b.dataset.armed=Date.now();else fwMsg("Press Load mode first and pick the meter, then Load firmware.");});},true));
 document.querySelectorAll("esp-web-install-button[data-m]").forEach(b=>b.setAttribute("manifest",   // always the newest manifest, not a cached one
   (window.workshopApp?"https://overdrive-studios.github.io/pocketspl/":"")+b.dataset.m+"?t="+Date.now()));
 fetch((window.workshopApp?"https://overdrive-studios.github.io/pocketspl/":"")+"latest.json",{cache:"no-store"}).then(r=>r.json()).then(j=>$("latestVer").textContent="v"+j.version).catch(()=>$("latestVer").textContent="unknown (offline?)");
