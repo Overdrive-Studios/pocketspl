@@ -158,7 +158,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.93"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.94"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -11067,15 +11067,23 @@ void drawStandby(uint32_t now) {           // wired model, outside the schedule 
 // Sends only the parts of the screen that changed (in 8-row bands) and answers the phone
 // between them, so the screen never keeps the phone page waiting. Main loop frame only.
 bool pushServe = false, inServer = false;
-static uint16_t lastFrame[128 * 128];
+// A fingerprint of each 8-row band instead of a copy of the whole screen: 64 bytes, not 32 KB. On the 8MB
+// board (no PSRAM) that 32 KB was memory the WiFi needed to send the phone page.
+static uint32_t lastBand[16];
 bool lastFrameOk = false;
+static uint32_t bandHash(const uint16_t* p) {   // FNV-1a over the band's 1024 words (2 pixels each)
+  const uint32_t* w = (const uint32_t*)p; uint32_t h = 2166136261u;
+  for (int i = 0; i < 128 * 8 / 2; i++) { h ^= w[i]; h *= 16777619u; }
+  return h;
+}
 void pushCanvasServed() {
   uint16_t* b = canvas.getBuffer();
   for (int y = 0; y < 128; y += 8) {
     uint16_t* row = b + y * 128;
-    if (lastFrameOk && memcmp(row, lastFrame + y * 128, 128 * 8 * 2) == 0) continue;   // band unchanged
+    uint32_t h = bandHash(row);
+    if (lastFrameOk && h == lastBand[y / 8]) continue;   // band unchanged
     oled.drawRGBBitmap(0, y, row, 128, 8);
-    memcpy(lastFrame + y * 128, row, 128 * 8 * 2);
+    lastBand[y / 8] = h;
   }
   lastFrameOk = true;
   if (wifiOn && !inServer) { inServer = true; server.handleClient(); inServer = false; }   // answer the phone between frames
