@@ -7,7 +7,7 @@
 //   RESTART     the board's reset button
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
-#define SIGN_VERSION "1.0.2"
+#define SIGN_VERSION "1.0.3"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -16,6 +16,7 @@ const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <Adafruit_Protomatter.h>
 
 // ---------- panel (Matrix Portal S3 pins, from Adafruit) ----------
@@ -82,9 +83,10 @@ int fails = 0;
 WiFiClient tcp;
 HTTPClient http;
 
+String serialNo;
 bool getLive(IPAddress ip, String& body, uint16_t timeout) {
   http.setReuse(true); http.setTimeout(timeout); http.setConnectTimeout(timeout);
-  if (!http.begin(tcp, ip.toString(), 80, "/api/live")) return false;
+  if (!http.begin(tcp, ip.toString(), 80, String("/api/live?sign=") + serialNo + "&v=" SIGN_VERSION)) return false;
   int code = http.GET();
   bool ok = code == 200;
   if (ok) body = http.getString();
@@ -221,7 +223,6 @@ void startSetup() {
 }
 
 // ---------- USB commands (the PocketSPL Workshop) ----------
-String serialNo;
 String chipId() {                               // 12 hex characters from the chip's factory MAC: can't be changed
   uint64_t mac = ESP.getEfuseMac(); char b[13];
   for (int i = 0; i < 6; i++) snprintf(b + i * 2, 3, "%02X", (uint8_t)(mac >> (8 * i)));
@@ -279,6 +280,63 @@ void serialIn() {
   }
 }
 
+// ---------- software updates, sent by the phone from the meter's Software page ----------
+bool updating = false, updOk = false, updSawId = false; String updErr; size_t updGot = 0, updTotal = 0; uint32_t updAt = 0;
+String updTail;                                   // end of the last chunk, so the ID check works across chunks
+void cors() { web.sendHeader("Access-Control-Allow-Origin", "*"); web.sendHeader("Access-Control-Allow-Headers", "*"); web.sendHeader("Cache-Control", "no-store"); }
+void updPaint() {
+  matrix.fillScreen(0);
+  char b[12]; snprintf(b, sizeof(b), "%d%%", updTotal ? (int)(updGot * 100 / updTotal) : 0);
+  textLines("UPDATING", b, nullptr, cWhite());
+  if (updTotal) matrix.fillRect(2, 28, (int)(60 * updGot / updTotal), 2, cGreen());
+  matrix.show();
+}
+void updUpload() {
+  HTTPUpload& up = web.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    updating = true; updOk = false; updSawId = false; updErr = ""; updGot = 0; updTail = ""; updAt = millis();
+    updTotal = web.hasArg("size") ? web.arg("size").toInt() : 0;
+    if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
+    updPaint();
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (updErr.length()) return;
+    if (updGot == 0 && up.currentSize && up.buf[0] != 0xE9) { updErr = "That isn't stage sign software."; Update.abort(); return; }
+    if (!updSawId) {                              // only stage sign software carries this
+      String w = updTail; w.reserve(up.currentSize + 40);
+      for (size_t i = 0; i < up.currentSize; i++) w += (char)(up.buf[i] ? up.buf[i] : 1);
+      if (w.indexOf("POCKETSPL-FW SIGN ") >= 0) updSawId = true;
+      updTail = w.substring(w.length() > 24 ? w.length() - 24 : 0);
+    }
+    if (Update.write(up.buf, up.currentSize) != up.currentSize) { updErr = String("Write failed: ") + Update.errorString(); Update.abort(); return; }
+    updGot += up.currentSize;
+    if (millis() - updAt > 250) { updAt = millis(); updPaint(); }
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (updErr.length()) return;
+    if (!updSawId) { updErr = "That isn't stage sign software."; Update.abort(); return; }
+    if (Update.end(true)) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
+  } else if (up.status == UPLOAD_FILE_ABORTED) { Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
+}
+void updDone() {
+  cors();
+  if (updOk) {
+    web.send(200, "application/json", "{\"ok\":true}");
+    matrix.fillScreen(0); textLines("UPDATED", "RESTART", nullptr, cGreen()); matrix.show();
+    delay(800); ESP.restart();
+  }
+  String e = updErr.length() ? updErr : String("Nothing was received.");
+  e.replace("\"", "'");
+  web.send(200, "application/json", "{\"ok\":false,\"err\":\"" + e + "\"}");
+  updating = false;
+}
+void startWeb() {                                 // normal running: details + updates
+  web.on("/api/info", HTTP_GET, []() { cors(); web.send(200, "application/json",
+    String("{\"model\":\"PS-SIGN\",\"serial\":\"") + serialNo + "\",\"v\":\"" SIGN_VERSION "\"}"); });
+  web.on("/api/update", HTTP_POST, updDone, updUpload);
+  web.on("/api/update", HTTP_OPTIONS, []() { cors(); web.sendHeader("Access-Control-Allow-Methods", "POST, OPTIONS"); web.send(204); });
+  web.onNotFound([]() { cors(); web.send(404, "text/plain", "PocketSPL stage sign"); });
+  web.begin();
+}
+
 // ---------- buttons ----------
 uint32_t upSince = 0; bool downWas = false;
 void buttons() {
@@ -308,6 +366,7 @@ void setup() {
   if (wantSetup) { startSetup(); return; }
   WiFi.mode(WIFI_STA); WiFi.setHostname("pocketspl-sign"); WiFi.setAutoReconnect(true); WiFi.setSleep(false);
   WiFi.begin(wSsid.c_str(), wPass.c_str());
+  startWeb();
   show = S_WIFI;
 }
 
@@ -322,6 +381,8 @@ void loop() {
     if (now - lastPaint > 500) { lastPaint = now; matrix.fillScreen(0); textLines("WIFI SETUP", "JOIN WIFI", AP_NAME, cWhite()); matrix.show(); }
     delay(2); return;
   }
+  web.handleClient();
+  if (updating) { if (millis() - updAt > 30000) updating = false; delay(1); return; }   // no polling while an update comes in
   if (WiFi.status() != WL_CONNECTED) {
     if (show != S_WIFI) { show = S_WIFI; held = -1; }
     haveMeter = false; mdnsUp = false;
