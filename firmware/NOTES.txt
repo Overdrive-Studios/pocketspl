@@ -1,3 +1,4 @@
+v1.1.97 - The red "Yes, reset" buttons (Factory reset and Reset gig) show their label in every theme (it was red on red).
 v1.1.96 - Venue overview: with several meters on one WiFi, http://pocketspl.local shows them all with their live level and colour; tap one for its own page. Each meter's page gets an "All meters" link.
 v1.1.95 - Every meter also answers to http://pocketspl.local, whatever its WiFi is called (its own name, e.g. pocketspl-0007.local, still works too).
 v1.1.94 - Frees 32 KB of memory (the screen keeps a small fingerprint of what it shows instead of a full copy). On the 8MB board that memory is what WiFi needs to send the phone page.
