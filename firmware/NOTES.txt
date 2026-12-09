@@ -1,3 +1,4 @@
+v1.1.87 - WiFi: when the venue WiFi drops, the meter's own WiFi now lets phones and laptops join (it stops searching non-stop; it retries once a minute when nobody's on it). If the venue WiFi isn't there at switch-on (router slower after a power cut), the meter now joins it when it appears.
 v1.1.86 - New USB command "wifi": the Workshop's Show WiFi button shows the name and password the meter's own WiFi is really using, and whether it's on.
 v1.1.85 - The meter's own WiFi takes up to 5 devices at once (was 2), so a laptop or a second phone no longer stops another from joining.
 v1.1.84 - Stage signs: the meter lists the signs showing its level (Settings > Software) and can update them from the phone.
