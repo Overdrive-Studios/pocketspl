@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.88"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.89"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -6112,8 +6112,6 @@ NetMode netMode = NET_OFF;
 bool apOn = false;                         // the meter's own network is running
 int joinOrder[MAX_NETS]; int joinCount = 0, joinPos = 0;
 uint32_t joinT0 = 0, staLostAt = 0, apOffAt = 0;
-uint32_t staRetryAt = 0, staTryT0 = 0, apScanAt = 0; bool staTrying = false, apScanning = false;
-const uint32_t STA_RETRY_MS = 60000, AP_SCAN_MS = 120000;
 bool joinFromPhone = false;
 String joinSsid, joinPass, netMsg;
 
@@ -6197,7 +6195,7 @@ void apEvents() {                                   // every join / leave on the
 void startAP(bool keepSta) {
   apEvents();
   wifiMode(keepSta ? WIFI_AP_STA : WIFI_AP);
-  WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 5);           // up to 5 at once: a phone, a tablet, a laptop, signs
+  WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 2);
   apLocalOnly();
   WiFi.setSleep(false);                              // radio always awake: no dropped phones
   if (!keepSta) WiFi.setTxPower(WIFI_POWER_15dBm);    // own network: strong enough to hold the phone through the case
@@ -8542,7 +8540,6 @@ void startMdns() {                         // lets an iPhone use http://pocketsp
 
 void wifiStart() {
   wifiOn = true; staLostAt = 0; apOffAt = 0; joinFromPhone = false; lastAppAt = millis();
-  staRetryAt = 0; staTrying = false; apScanning = false; apScanAt = millis() + AP_SCAN_MS; WiFi.setAutoReconnect(true);
   WiFi.persistent(false);                  // passwords live in our own settings, not the WiFi chip's
   if (!beginJoinSaved()) { startAP(false); netMode = NET_AP; }
   startServer();
@@ -8562,7 +8559,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
   bool up = WiFi.status() == WL_CONNECTED;
   if (netMode == NET_JOINING) {
     if (up) {
-      netMode = NET_STA; staLostAt = 0; staRetryAt = 0; staTrying = false; WiFi.setAutoReconnect(true);
+      netMode = NET_STA; staLostAt = 0;
       if (joinFromPhone) { rememberNet(joinSsid, joinPass, joinIp, joinMask, joinGw); apOffAt = now + AP_LINGER_MS; }
       else if (apOn) apOffAt = now + AP_LINGER_MS;
       startMdns();
@@ -8579,7 +8576,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
         tryJoinSaved(joinOrder[joinPos]);
         netMsg = "Joining " + joinSsid + "...";
       } else {
-        WiFi.disconnect(); startAP(false); netMode = NET_AP; apScanAt = now + AP_SCAN_MS;
+        WiFi.disconnect(); startAP(false); netMode = NET_AP;
         netMsg = "Couldn't join " + joinSsid + ". " + joinWhy() + " Using the meter's own WiFi.";
         Serial.println(netMsg);
         toast("WiFi on", apName.substring(0, 21).c_str(), 2500);
@@ -8590,46 +8587,13 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       if (!staLostAt) staLostAt = now;
       if (!apOn && now - staLostAt > NET_LOST_MS) {    // network gone: open the meter's own as well
         startAP(true); apOffAt = 0;
-        // Stop hunting for the lost network: while the chip searches every channel, phones can't finish joining the
-        // meter's own WiFi ("Connection timeout" / "incorrect password"). Look again once a minute, only while nobody's on it.
-        WiFi.setAutoReconnect(false); WiFi.disconnect(false); staTrying = false; staRetryAt = now + STA_RETRY_MS;
         netMsg = "Lost " + joinSsid + ", meter's own WiFi is on too";
         toast("Network lost", (apName.substring(0, 18) + " on").c_str(), 2500);
       }
-      if (apOn && staRetryAt) {
-        if (staTrying) {
-          if (now - staTryT0 > JOIN_TIMEOUT_MS) { WiFi.disconnect(false); staTrying = false; staRetryAt = now + STA_RETRY_MS; }
-        } else if ((int32_t)(now - staRetryAt) >= 0) {
-          if (WiFi.softAPgetStationNum() == 0) { WiFi.begin(joinSsid.c_str(), joinPass.c_str()); staTrying = true; staTryT0 = now; }
-          else staRetryAt = now + STA_RETRY_MS;          // someone's using the meter's WiFi: don't disturb them
-        }
-      }
     } else {
-      if (staRetryAt) { staRetryAt = 0; staTrying = false; WiFi.setAutoReconnect(true); }
       if (staLostAt && apOn) apOffAt = now + AP_LINGER_MS;   // back again: close our own network later
       staLostAt = 0;
       if (apOffAt && (int32_t)(now - apOffAt) >= 0) { apOffAt = 0; joinFromPhone = false; stopAP(); netMsg = "Joined " + joinSsid; }
-    }
-  } else if (netMode == NET_AP && joinSaved) {
-    if (apScanning) {
-      int n = WiFi.scanComplete();
-      if (n == WIFI_SCAN_RUNNING) return;
-      apScanning = false; apScanAt = now + AP_SCAN_MS;
-      bool seen = false;
-      for (int k = 0; k < n && !seen; k++) for (int i = 0; i < MAX_NETS; i++) if (netSsid[i].length() && WiFi.SSID(k) == netSsid[i]) { seen = true; break; }
-      WiFi.scanDelete();
-      if (seen && WiFi.softAPgetStationNum() == 0) {
-        Serial.println("A saved network is back: joining it");
-        stopAP();
-        if (!beginJoinSaved()) { startAP(false); netMode = NET_AP; }
-      } else if (WiFi.getMode() == WIFI_AP_STA) wifiMode(WIFI_AP);
-    } else if ((int32_t)(now - apScanAt) >= 0) {
-      bool any = false;
-      for (int i = 0; i < MAX_NETS; i++) if (netSsid[i].length()) any = true;
-      if (!any || WiFi.softAPgetStationNum() > 0 || WiFi.scanComplete() == WIFI_SCAN_RUNNING) { apScanAt = now + AP_SCAN_MS; return; }   // nothing saved, or someone's on: leave it
-      wifiMode(WIFI_AP_STA);
-      apScanning = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING;            // in the background, the screen keeps going
-      if (!apScanning) { apScanAt = now + AP_SCAN_MS; wifiMode(WIFI_AP); }
     }
   }
 }

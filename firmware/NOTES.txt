@@ -1,3 +1,4 @@
+v1.1.89 - WiFi put back exactly as it was before 1.1.85 (own WiFi settings and venue WiFi joining). Keeps Show WiFi and the join log.
 v1.1.88 - Every join on the meter's own WiFi is reported over USB (Workshop console): who joined, and why a device was refused.
 v1.1.87 - WiFi: when the venue WiFi drops, the meter's own WiFi now lets phones and laptops join (it stops searching non-stop; it retries once a minute when nobody's on it). If the venue WiFi isn't there at switch-on (router slower after a power cut), the meter now joins it when it appears.
 v1.1.86 - New USB command "wifi": the Workshop's Show WiFi button shows the name and password the meter's own WiFi is really using, and whether it's on.
