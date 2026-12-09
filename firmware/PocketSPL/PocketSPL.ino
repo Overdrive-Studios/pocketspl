@@ -157,7 +157,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.87"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.88"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -6183,7 +6183,19 @@ void apLocalOnly() {
   esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &off, sizeof(off));            // no DNS server
   esp_netif_dhcps_start(ap);
 }
+bool apEvtOn = false;
+void apEvents() {                                   // every join / leave on the meter's own WiFi goes to USB (Workshop console)
+  if (apEvtOn) return; apEvtOn = true;
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t i) { const uint8_t* m = i.wifi_ap_staconnected.mac;
+    Serial.printf("Own WiFi: %02X:%02X:%02X:%02X:%02X:%02X joined (password OK)\n", m[0], m[1], m[2], m[3], m[4], m[5]); }, ARDUINO_EVENT_WIFI_AP_STACONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t i) { const uint8_t* m = i.wifi_ap_stadisconnected.mac; uint8_t r = i.wifi_ap_stadisconnected.reason;
+    Serial.printf("Own WiFi: %02X:%02X:%02X:%02X:%02X:%02X left or refused (reason %u%s)\n", m[0], m[1], m[2], m[3], m[4], m[5], r,
+      r == 15 || r == 204 || r == 210 ? ": password handshake failed" : r == 2 || r == 4 ? ": timed out" : ""); }, ARDUINO_EVENT_WIFI_AP_STADISCONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t i) {
+    Serial.printf("Own WiFi: gave out address %s\n", IPAddress(i.wifi_ap_staipassigned.ip.addr).toString().c_str()); }, ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED);
+}
 void startAP(bool keepSta) {
+  apEvents();
   wifiMode(keepSta ? WIFI_AP_STA : WIFI_AP);
   WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 5);           // up to 5 at once: a phone, a tablet, a laptop, signs
   apLocalOnly();
