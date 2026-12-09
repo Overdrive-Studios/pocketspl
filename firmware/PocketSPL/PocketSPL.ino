@@ -60,7 +60,7 @@
 
   CONTROLS (one button)
     Double-click, then tap : dB A -> dB C -> dB Z   (locks again 3 s after the last tap)
-    Hold 1 s, let go       : FAST -> SLOW -> LEQ -> RTA -> GIG   (LEQ restarts LEQ and MAX)
+    Hold 1 s, let go       : FAST -> SLOW -> LEQ -> GIG   (LEQ restarts LEQ and MAX)
     Hold 3 s               : WiFi on / off
     A single tap on its own does nothing, so a knock can't change anything.
 
@@ -107,7 +107,7 @@
     router). From then on the meter joins it at switch-on and shows its address, e.g. 192.168.1.47
     (an iPhone can also use http://pocketspl.local). No saved network in range = its own network again.
     Networks with no DHCP server: set a fixed address for that network (Network > Address) on the phone.
-    Shows the live level, 60 s graph, RTA (31 bands, 1/3 octave), MAX and Leq, and every setting.
+    Shows the live level, 60 s graph, MAX and Leq, and every setting.
     Tip: in Safari, Share > Add to Home Screen makes it open like an app.
 
   SERIAL MONITOR (115200), type a command and press Enter:
@@ -158,7 +158,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.90"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.91"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3706,8 +3706,9 @@ void savePrefs() {
 
 // ---------------- Actions (from the button or the phone) ----------------
 void setWeighting(int w) { wMode = constrain(w, 0, 2); savePrefs(); }
+int nextResp(int r) { r = (r + 1) % NUM_R; return r == R_RTA ? R_GIG : r; }   // the RTA was removed: skip its slot
 void setResponse(int r) {
-  rMode = constrain(r, 0, NUM_R - 1); savePrefs();
+  rMode = constrain(r, 0, NUM_R - 1); if (rMode == R_RTA) rMode = R_GIG; savePrefs();
   if (rMode == R_LEQ) resetRequested = true;
 }
 void startCal94() {
@@ -3716,153 +3717,6 @@ void startCal94() {
   Serial.println("Calibrating, keep the 94 dB calibrator on...");
 }
 
-// ---------------- RTA (1/3-octave real-time analyser) ----------------
-// 31 bands, 20 Hz - 20 kHz, FAST (125 ms) averaging. Two 8192-point FFTs:
-//   bands 250 Hz - 20 kHz from the full 48 kHz signal   (5.9 Hz resolution, every ~43 ms)
-//   bands  20 Hz - 200 Hz from a copy slowed to 6 kHz   (0.7 Hz resolution, every ~85 ms)
-// so even the narrow bottom bands read correctly. Bands are measured flat; the dB A / dB C
-// curve is added at each band centre when shown.
-const int RTA_N = 8192, RTA_BANDS = 31, RTA_SPLIT = 11;   // bands 0..10 use the slow copy
-const int RTA_HOP_HI = 2048, RTA_HOP_LO = 512, RTA_DECIM = 8;
-const char* RTA_LABEL[RTA_BANDS] = {"20","25","31.5","40","50","63","80","100","125","160","200","250","315","400","500",
-  "630","800","1k","1.25k","1.6k","2k","2.5k","3.15k","4k","5k","6.3k","8k","10k","12.5k","16k","20k"};
-float *rtaRingHi = nullptr, *rtaRingLo = nullptr;          // newest RTA_N samples of each stream
-volatile uint32_t rtaWriteHi = 0, rtaWriteLo = 0;           // samples written so far
-float *rtaRe, *rtaIm, *rtaWin, *rtaCos, *rtaSin;
-float rtaWinPow = 0;
-float rtaMs[RTA_BANDS];                                     // smoothed band mean-square (flat)
-bool rtaDoneHi = false, rtaDoneLo = false;
-volatile bool rtaReady = false;
-Biquad decim[2];                                            // 1 kHz low-pass before slowing to 6 kHz
-int decimCount = 0;
-
-float bandCentre(int b) { return 1000.0f * powf(2.0f, (b - 17) / 3.0f); }
-
-float weightDb(float f, int w) {          // IEC 61672 A / C curves
-  double f2 = (double)f * f;
-  if (w == W_A) {
-    double ra = (148693636.0 * f2 * f2) / ((f2 + 424.36) * sqrt((f2 + 11599.29) * (f2 + 544496.41)) * (f2 + 148693636.0));
-    return (float)(20.0 * log10(ra) + 2.00);
-  }
-  if (w == W_C) {
-    double rc = (148693636.0 * f2) / ((f2 + 424.36) * (f2 + 148693636.0));
-    return (float)(20.0 * log10(rc) + 0.06);
-  }
-  return 0;
-}
-
-float rtaBandDb(int b) {                  // band level in the current weighting, as shown
-  float ms = rtaMs[b];
-  if (ms < 1e-20f) ms = 1e-20f;
-  return 10.0f * log10f(ms) + MIC_REF_DB + calOffset + weightDb(bandCentre(b), wMode);
-}
-
-static float* bigAlloc(size_t n) {
-  float* p = nullptr;
-  if (psramFound()) p = (float*)ps_malloc(n * sizeof(float));
-  if (!p) p = (float*)malloc(n * sizeof(float));
-  return p;
-}
-
-static Biquad lowpass(double fc, double q) {   // RBJ cookbook low-pass at FS
-  double w0 = 2 * M_PI * fc / FS, c = cos(w0), al = sin(w0) / (2 * q), a0 = 1 + al;
-  Biquad b;
-  b.b0 = (1 - c) / 2 / a0; b.b1 = (1 - c) / a0; b.b2 = (1 - c) / 2 / a0;
-  b.a1 = -2 * c / a0; b.a2 = (1 - al) / a0;
-  return b;
-}
-
-inline void rtaPush(float e) {             // called by the audio task for every sample
-  if (!rtaRingHi) return;
-  rtaRingHi[rtaWriteHi & (RTA_N - 1)] = e; rtaWriteHi = rtaWriteHi + 1;
-  float l = decim[1].process(decim[0].process(e));
-  if (++decimCount >= RTA_DECIM) { decimCount = 0; rtaRingLo[rtaWriteLo & (RTA_N - 1)] = l; rtaWriteLo = rtaWriteLo + 1; }
-}
-
-void fft(float* re, float* im) {          // in-place radix-2, N = RTA_N
-  for (int i = 1, j = 0; i < RTA_N; i++) {
-    int bit = RTA_N >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) { float t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
-  }
-  for (int len = 2; len <= RTA_N; len <<= 1) {
-    int half = len >> 1, step = RTA_N / len;
-    for (int i = 0; i < RTA_N; i += len) {
-      for (int k = 0; k < half; k++) {
-        float c = rtaCos[k * step], s = rtaSin[k * step];
-        int a = i + k, b = a + half;
-        float tr = re[b] * c + im[b] * s, ti = im[b] * c - re[b] * s;
-        re[b] = re[a] - tr; im[b] = im[a] - ti;
-        re[a] += tr;        im[a] += ti;
-      }
-    }
-  }
-}
-
-bool rtaInit() {
-  // The RTA needs ~196 KB. Only the 4MB board has PSRAM for that. On the 8MB board (no PSRAM) it can never fit, and
-  // trying used to take most of the memory WiFi needs: phones and laptops then couldn't join the meter at all.
-  if (!psramFound()) { rtaRingHi = nullptr; Serial.println("RTA off: this board has no PSRAM"); return false; }
-  rtaRingHi = bigAlloc(RTA_N); rtaRingLo = bigAlloc(RTA_N); rtaRe = bigAlloc(RTA_N); rtaIm = bigAlloc(RTA_N);
-  rtaWin = bigAlloc(RTA_N); rtaCos = bigAlloc(RTA_N / 2); rtaSin = bigAlloc(RTA_N / 2);
-  if (!rtaRingHi || !rtaRingLo || !rtaRe || !rtaIm || !rtaWin || !rtaCos || !rtaSin) {   // give back whatever was taken
-    float** all[] = {&rtaRingHi, &rtaRingLo, &rtaRe, &rtaIm, &rtaWin, &rtaCos, &rtaSin};
-    for (float** p : all) { free(*p); *p = nullptr; }
-    return false;
-  }
-  for (int i = 0; i < RTA_N; i++) {
-    rtaRingHi[i] = rtaRingLo[i] = 0;
-    rtaWin[i] = 0.5f - 0.5f * cosf(2 * M_PI * i / RTA_N); rtaWinPow += rtaWin[i] * rtaWin[i];
-  }
-  for (int k = 0; k < RTA_N / 2; k++) { rtaCos[k] = cosf(2 * M_PI * k / RTA_N); rtaSin[k] = sinf(2 * M_PI * k / RTA_N); }
-  for (int b = 0; b < RTA_BANDS; b++) rtaMs[b] = 0;
-  decim[0] = lowpass(1000, 0.5411961); decim[1] = lowpass(1000, 1.3065630);   // 4th-order Butterworth
-  return true;
-}
-
-// one analysis frame of the newest RTA_N samples of a stream, for bands bFrom..bTo-1
-void rtaAnalyse(const float* ring, uint32_t end, float fs, int hop, int bFrom, int bTo, bool first) {
-  for (int i = 0; i < RTA_N; i++) { rtaRe[i] = ring[(end + i) & (RTA_N - 1)] * rtaWin[i]; rtaIm[i] = 0; }
-  fft(rtaRe, rtaIm);
-  const float binHz = fs / RTA_N, norm = 2.0f / (RTA_N * rtaWinPow);
-  const float alpha = 1.0f - expf(-(float)hop / fs / TAU_FAST);
-  for (int b = bFrom; b < bTo; b++) {
-    float fc = bandCentre(b), lo = fc * 0.8908987f, hi = fc * 1.1224620f;   // fc * 2^(-+1/6)
-    int k0 = (int)floorf(lo / binHz), k1 = (int)ceilf(hi / binHz);
-    if (k0 < 1) k0 = 1;
-    if (k1 > RTA_N / 2 - 1) k1 = RTA_N / 2 - 1;
-    double ms = 0;
-    for (int k = k0; k <= k1; k++) {       // each bin counts by how much of it falls in the band
-      float bl = (k - 0.5f) * binHz, bh = (k + 0.5f) * binHz;
-      float ov = fminf(bh, hi) - fmaxf(bl, lo);
-      if (ov > 0) ms += (double)(rtaRe[k] * rtaRe[k] + rtaIm[k] * rtaIm[k]) * (ov / binHz);
-    }
-    float v = (float)(ms * norm);
-    rtaMs[b] = first ? v : rtaMs[b] + alpha * (v - rtaMs[b]);
-  }
-}
-
-void rtaStep() {                           // run whichever analysis is due
-  static uint32_t lastHi = 0, lastLo = 0;
-  uint32_t wh = rtaWriteHi, wl = rtaWriteLo;
-  if (wh >= (uint32_t)RTA_N && wh - lastHi >= (uint32_t)RTA_HOP_HI) {
-    lastHi = wh; rtaAnalyse(rtaRingHi, wh, (float)FS, RTA_HOP_HI, RTA_SPLIT, RTA_BANDS, !rtaDoneHi); rtaDoneHi = true;
-  }
-  if (wl >= (uint32_t)RTA_N && wl - lastLo >= (uint32_t)RTA_HOP_LO) {
-    lastLo = wl; rtaAnalyse(rtaRingLo, wl, (float)FS / RTA_DECIM, RTA_HOP_LO, 0, RTA_SPLIT, !rtaDoneLo); rtaDoneLo = true;
-  }
-  rtaReady = rtaDoneHi && rtaDoneLo;
-}
-
-void rtaTask(void*) {
-  for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (warmup <= 0) rtaStep();
-  }
-}
-
-// ---------------- WiFi + phone page ----------------
 WebServer server(80);
 bool serverStarted = false;
 uint32_t wifiOffAt = 0;
@@ -4424,13 +4278,8 @@ const char PAGE[] PROGMEM =
 "    </div>\n"
 "    <div class=\"ctl\"><span>Weighting</span><div class=\"seg\" id=\"segW\"><button data-v=\"0\">A</button><button data-v=\"1\">C</button><button data-v=\"2\">Z</button></div></div>\n"
 "    <div class=\"ctl\"><span>Response</span><div class=\"seg\" id=\"segR\"><button data-v=\"0\">Fast</button><button data-v=\"1\">Slow</button><button data-v=\"2\">Leq</button></div></div>\n"
-"    <div class=\"ctl\"><span>Meter screen</span><div class=\"seg\" id=\"segScr\"><button data-v=\"lvl\">Level</button><button data-v=\"3\">RTA</button><button data-v=\"4\">Gig</button></div></div>\n"
+"    <div class=\"ctl\"><span>Meter screen</span><div class=\"seg\" id=\"segScr\"><button data-v=\"lvl\">Level</button><button data-v=\"4\">Gig</button></div></div>\n"
 "    <button class=\"btn wide\" id=\"reset\">Reset Max and Leq</button>\n"
-"  </div>\n"
-"\n"
-"  <div class=\"card\" data-tab=\"rta\">\n"
-"    <div class=\"rtahead\"><h2 id=\"rtaTitle\">RTA</h2><div class=\"rtactl\"><div class=\"seg\" id=\"segRtaV\"><button data-v=\"0\">Bars</button><button data-v=\"1\">Line</button><button data-v=\"2\">Both</button></div><button class=\"btn small\" id=\"freeze\">Freeze</button></div></div>\n"
-"    <canvas id=\"rta\" width=\"900\" height=\"560\" class=\"rtac\"></canvas>\n"
 "  </div>\n"
 "\n"
 "  <div class=\"card\" data-tab=\"gig\" id=\"gigCard\">\n"
@@ -4807,7 +4656,7 @@ const char PAGE[] PROGMEM =
 "    </div>\n"
 "  </div>\n"
 "</div>\n"
-"<nav class=\"tabs\" id=\"tabs\"><button type=\"button\" data-t=\"meter\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><path d=\"M4 17a8 8 0 1 1 16 0\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/><path d=\"M12 17l4-5\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Meter</span></button><button type=\"button\" data-t=\"rta\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><path d=\"M5 19V13M9 19V9M13 19V5M17 19V11M21 19V15M1 19V16\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\"/></svg><span>RTA</span></button><button type=\"button\" data-t=\"gig\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><path d=\"M3 17l5-6 4 3 5-7 4 4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M3 21h18\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Gig</span></button><button type=\"button\" data-t=\"settings\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"3.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/><path d=\"M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Settings</span></button></nav>\n"
+"<nav class=\"tabs\" id=\"tabs\"><button type=\"button\" data-t=\"meter\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><path d=\"M4 17a8 8 0 1 1 16 0\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/><path d=\"M12 17l4-5\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Meter</span></button><button type=\"button\" data-t=\"gig\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><path d=\"M3 17l5-6 4 3 5-7 4 4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M3 21h18\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Gig</span></button><button type=\"button\" data-t=\"settings\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"3.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/><path d=\"M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Settings</span></button></nav>\n"
 "<div class=\"toast\" id=\"toast\"></div>\n"
 "\n"
 "<script>\n"
@@ -4994,63 +4843,6 @@ const char PAGE[] PROGMEM =
 "  renderNet();\n"
 "}\n"
 "\n"
-"const RTA_LBL=[\"20\",\"25\",\"31.5\",\"40\",\"50\",\"63\",\"80\",\"100\",\"125\",\"160\",\"200\",\"250\",\"315\",\"400\",\"500\",\"630\",\"800\",\"1k\",\"1.25k\",\"1.6k\",\"2k\",\"2.5k\",\"3.15k\",\"4k\",\"5k\",\"6.3k\",\"8k\",\"10k\",\"12.5k\",\"16k\",\"20k\"];\n"
-"let rtaShown=null, rtaPeak=[], rtaPeakT=[], frozen=false, rtaVis=[], rtaAt=0;\n"
-"let rtaView=2; try{ const v=localStorage.getItem(\"rtaView\"); if(v!==null) rtaView=+v; }catch(e){}   // 0 bars, 1 line, 2 both\n"
-"function rtaViewUi(){ document.querySelectorAll(\"#segRtaV button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===rtaView)); }\n"
-"document.querySelectorAll(\"#segRtaV button\").forEach(b=>b.onclick=()=>{ rtaView=+b.dataset.v; try{ localStorage.setItem(\"rtaView\",rtaView); }catch(e){} rtaViewUi(); drawRta(); });\n"
-"rtaViewUi();\n"
-"function drawRta(){\n"
-"  const c=$(\"rta\"); if(!c) return;\n"
-"  const t=$(\"rtaTitle\"), tt=\"RTA \"+(st?W[st.w]:\"dB\"); if(t.textContent!==tt) t.textContent=tt;\n"
-"  const dpr=window.devicePixelRatio||1, w=c.clientWidth||300, h=c.clientHeight||200;\n"
-"  const bw0=Math.round(w*dpr), bh0=Math.round(h*dpr); if(c.width!==bw0||c.height!==bh0){ c.width=bw0; c.height=bh0; }   // drawn at the real screen size\n"
-"  const g=c.getContext(\"2d\"); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,w,h);\n"
-"  // bars glide: quick to rise, slower to fall, like a hardware analyser; peaks hold 1.5 s then drop\n"
-"  const now=performance.now(), dt=Math.min(250, rtaAt?now-rtaAt:0); rtaAt=now;\n"
-"  const live=!frozen && st && st.rta && st.rta[0]!==null;\n"
-"  if(live){\n"
-"    for(let i=0;i<31;i++){ const v=st.rta[i]; if(v===null||v===undefined) continue;\n"
-"      if(rtaVis[i]===undefined) rtaVis[i]=v;\n"
-"      rtaVis[i]+=(v-rtaVis[i])*(1-Math.exp(-dt/(v>rtaVis[i]?50:220)));\n"
-"      if(rtaPeak[i]===undefined||rtaVis[i]>=rtaPeak[i]){ rtaPeak[i]=rtaVis[i]; rtaPeakT[i]=now; }\n"
-"      else if(now-rtaPeakT[i]>1500) rtaPeak[i]=Math.max(rtaVis[i], rtaPeak[i]-dt*0.02); }\n"
-"    rtaShown=rtaVis;\n"
-"  }\n"
-"  const n=31, L=30, bw=(w-L-2)/n, allFlat=bw>=24, B=h-(allFlat?20:36), T=6, lo=20, hi=110, gap=Math.max(1,Math.min(3,bw*0.18));   // every band labelled: flat if there's room, else turned on their side\n"
-"  const y=v=>B-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*(B-T);\n"
-"  g.font=\"500 11px \"+cvFont(); g.textAlign=\"right\"; g.fillStyle=cv(\"--mute\"); g.strokeStyle=cv(\"--rule\"); g.lineWidth=1;\n"
-"  for(let v=20; v<=100; v+=20){ g.beginPath(); g.moveTo(L,y(v)); g.lineTo(w,y(v)); g.stroke(); g.fillText(v,L-5,y(v)+4); }\n"
-"  g.textAlign=\"center\";\n"
-"  const OCT=[2,5,8,11,14,17,20,23,26,29], OCTL={2:\"31\"};   // a label every octave: 31, 63, 125, 250, 500, 1k, 2k, 4k, 8k, 16k\n"
-"  g.save(); g.strokeStyle=cv(\"--rule\"); g.globalAlpha=.45; OCT.forEach(i=>{ const x=L+bw*i+bw/2; g.beginPath(); g.moveTo(x,T); g.lineTo(x,B); g.stroke(); }); g.restore();\n"
-"  g.font=\"500 \"+(bw<11?10:11)+\"px \"+cvFont();\n"
-"  const ink=cv(\"--ink\"), mute=cv(\"--mute\");\n"
-"  for(let i=0;i<n;i++){ const x=L+bw*i+bw/2, oct=OCT.includes(i), t=RTA_LBL[i];\n"
-"    g.fillStyle=oct?ink:mute; g.font=(oct?\"600 \":\"500 \")+(allFlat?11:10)+\"px \"+cvFont();\n"
-"    if(allFlat){ g.textAlign=\"center\"; g.fillText(t, x, h-5); }\n"
-"    else { g.save(); g.translate(x+3.5, B+5); g.rotate(-Math.PI/2); g.textAlign=\"right\"; g.fillText(t,0,0); g.restore(); } }\n"
-"  g.fillStyle=mute; g.font=\"500 11px \"+cvFont(); g.textAlign=\"right\"; g.fillText(\"Hz\", L-5, h-5); g.textAlign=\"center\";\n"
-"  if(st){ for(const [v,cl] of [[st.amber,cv(\"--amber\")],[st.red,cv(\"--red\")]]){ g.setLineDash([4,4]); g.strokeStyle=cl; g.globalAlpha=.5;\n"
-"    g.beginPath(); g.moveTo(L,y(v)); g.lineTo(w,y(v)); g.stroke(); g.setLineDash([]); g.globalAlpha=1; } }\n"
-"  if(!rtaShown||!st) return;\n"
-"  const rr=Math.min(3,(bw-gap)/2), fy=v=>Math.max(0,Math.min(1,(v-lo)/(hi-lo)));\n"
-"  const grad=g.createLinearGradient(0,B,0,T), fa=fy(st.amber), fr=Math.max(fa,fy(st.red)), Gc=cv(\"--green\"), Ac=cv(\"--amber\"), Rc=cv(\"--red\");\n"
-"  grad.addColorStop(0,Gc); grad.addColorStop(fa,Gc); grad.addColorStop(fa,Ac); grad.addColorStop(fr,Ac); grad.addColorStop(fr,Rc); grad.addColorStop(1,Rc);   // like a hardware analyser: each bar turns amber then red as it climbs\n"
-
-"  if(rtaView!==1) for(let i=0;i<n;i++){ const v=rtaShown[i]; if(v===undefined||v===null) continue;\n"
-"    const x=L+bw*i+gap/2, ww=bw-gap, top=y(v), hh=B-top;\n"
-"    g.fillStyle = grad; if(rtaView===2) g.globalAlpha=.55;\n"
-"    if(hh>0){ g.beginPath(); if(g.roundRect) g.roundRect(x,top,ww,hh,[rr,rr,0,0]); else g.rect(x,top,ww,hh); g.fill(); }\n"
-"    g.globalAlpha=1;\n"
-"    if(rtaPeak[i]!==undefined){ g.fillStyle=cv(\"--ink\"); g.fillRect(x, y(rtaPeak[i])-1.5, ww, 2); } }\n"
-"  if(rtaView!==0){ const pts=[]; for(let i=0;i<n;i++){ const v=rtaShown[i]; if(v!==undefined&&v!==null) pts.push([L+bw*i+bw/2, y(v)]); }\n"
-"    if(pts.length>1){ const path=()=>{ g.beginPath(); g.moveTo(pts[0][0],pts[0][1]);\n"
-"        for(let k=1;k<pts.length-1;k++){ const mx=(pts[k][0]+pts[k+1][0])/2, my=(pts[k][1]+pts[k+1][1])/2; g.quadraticCurveTo(pts[k][0],pts[k][1],mx,my); }\n"
-"        g.lineTo(pts[pts.length-1][0],pts[pts.length-1][1]); };\n"
-"      if(rtaView===1){ path(); g.lineTo(pts[pts.length-1][0],B); g.lineTo(pts[0][0],B); g.closePath(); g.globalAlpha=.25; g.fillStyle=grad; g.fill(); g.globalAlpha=1; }   // soft fill under the line\n"
-"      path(); g.lineJoin=\"round\"; g.lineCap=\"round\"; g.lineWidth=3; g.strokeStyle=cv(\"--ink\"); g.stroke(); g.lineWidth=1; } }\n"
-"}\n"
 "/* ---- gig mode ---- */\n"
 "const WIN=[\"1 min\",\"5 min\",\"15 min\"];\n"
 "function renderGig(){\n"
@@ -5166,7 +4958,6 @@ const char PAGE[] PROGMEM =
 "document.querySelectorAll(\"#segSsMode button\").forEach(b=>b.onclick=()=>set(\"ssmode=\"+b.dataset.v,b.dataset.v===\"1\"?\"Dims the screen\":\"Turns the screen off\"));\n"
 "document.querySelectorAll(\".ssWk\").forEach(c=>c.onchange=()=>{ let m=0; document.querySelectorAll(\".ssWk\").forEach(x=>{ if(x.checked) m|=+x.dataset.b; }); set(\"sswake=\"+m, m?\"Wakes by itself too\":\"Wakes with the button only\"); });\n"
 "\n"
-"$(\"freeze\").onclick=()=>{ frozen=!frozen; $(\"freeze\").textContent=frozen?\"Frozen\":\"Freeze\"; $(\"freeze\").classList.toggle(\"on\",frozen); render(); };\n"
 "\n"
 "/* level graph: 20 readings a second from the meter, follows the level automatically.\n"
 "   Pinch to zoom (where your fingers are), drag sideways to look back, double-tap to go back to live. */\n"
@@ -5290,7 +5081,6 @@ const char PAGE[] PROGMEM =
 "  drawRing(); drawLadder();\n"
 "  if(live && now-vis.numAt>=100){ vis.numAt=now; const big=$(\"db\"), t=f1(vis.db); if(big.textContent!==t) big.textContent=t; big.style.color=col(vis.db); }\n"
 "  const gr=$(\"graph\"); if(gr.offsetParent!==null) drawGraph();\n"
-"  const ra=$(\"rta\"); if(ra && ra.offsetParent!==null) drawRta(); else rtaAt=0;\n"
 "}\n"
 "requestAnimationFrame(frame);\n"
 "\n"
@@ -6024,7 +5814,7 @@ const char PAGE[] PROGMEM =
 "    toast(\"Logo removed\"); logoSeen=null; await call(\"/api/state\"); render(); }catch(_){ toast(\"Not connected\"); } };\n"
 "$(\"logoShow\").onclick=async()=>{ try{ await fetch(\"/api/logoshow\",{cache:\"no-store\"}); toast(\"Showing the logo on the meter\"); }catch(_){ toast(\"Not connected\"); } };\n"
 "/* ---- pages ---- */\n"
-"const TABS=[\"meter\",\"rta\",\"gig\",\"settings\"], SUBS=[\"general\",\"wifi\",\"software\"];\n"
+"const TABS=[\"meter\",\"gig\",\"settings\"], SUBS=[\"general\",\"wifi\",\"software\"];\n"
 "let sub=\"general\"; try{ sub=localStorage.getItem(\"pocketspl-sub\")||\"general\"; }catch(e){} if(!SUBS.includes(sub)) sub=\"general\";\n"
 "function showSub(s){\n"
 "  sub=SUBS.includes(s)?s:\"general\"; gpage=\"\";\n"
@@ -6360,13 +6150,6 @@ void sendState() {
     s += "],";
   }
   jnum(s, "leq", !warm && snap.leqN > 0, snapLeqDb());
-  s += "\"rta\":[";
-  for (int b = 0; b < RTA_BANDS; b++) {
-    char t2[12];
-    if (rtaReady && !warm) snprintf(t2, sizeof(t2), "%s%.1f", b ? "," : "", rtaBandDb(b)); else snprintf(t2, sizeof(t2), "%snull", b ? "," : "");
-    s += t2;
-  }
-  s += "],";
   char t[200];
   snprintf(t, sizeof(t),
     "\"leqs\":%lu,\"w\":%d,\"r\":%d,\"warm\":%s,\"over\":%s,\"clip\":%s,\"calst\":%d,\"cal\":%.2f,"
@@ -8731,7 +8514,6 @@ void processAudio() {
     blockRaw += d * d;
     float e = d;
     if (USE_MIC_EQ) { e = micEq[0].process(e); e = micEq[1].process(e); }
-    rtaPush(e);
     float a = e; for (int k = 0; k < 3; k++) a = filtA[k].process(a);
     float c = e; for (int k = 0; k < 2; k++) c = filtC[k].process(c);
     float s2[3] = {a * a, c * c, e * e};
@@ -10757,50 +10539,6 @@ void clMeter(uint32_t now, float db, float fastDb) {
   clLimitFrame();
 }
 
-// ---- RTA: 31 bands, 20 Hz - 20 kHz, 30 - 110 dB ----
-void clRta(uint32_t now, float fastDb) {
-  const int top = 30, bottom = 86, x0 = 2;
-  const float lo = 30, hi = 110;
-  bool warm = warmup > 0;
-  char buf[24], rb[8];
-  canvas.fillScreen(C_BG);
-  clHeader(now);
-  for (float g = 50; g < hi; g += 20) {
-    int y = bottom - (int)((g - lo) / (hi - lo) * (bottom - top));
-    for (int x = x0; x < x0 + 124; x += 2) canvas.drawPixel(x, y, CL_SURFACE2);   // dotted guides
-  }
-  for (int b = 0; b < RTA_BANDS; b++) {
-    int x = x0 + b * 4;
-    canvas.fillRect(x, bottom, 3, 1, CL_SURFACE2);
-    if (warm || !rtaReady) continue;
-    float d = rtaBandDb(b);
-    int h = (int)((constrain(d, lo, hi) - lo) / (hi - lo) * (bottom - top) + 0.5f);
-    if (h > 0) fillRRAA(x, bottom - h, 3, h + 1, 1, levelColourSmooth(d));
-  }
-  if (!warm && rtaReady) {                                     // line joining the bar tops: the shape at a glance
-    int px = -1, py = 0;
-    for (int b = 0; b < RTA_BANDS; b++) {
-      float d = rtaBandDb(b);
-      int yy = bottom - (int)((constrain(d, lo, hi) - lo) / (hi - lo) * (bottom - top) + 0.5f);
-      int xx = x0 + b * 4 + 1;
-      if (px >= 0) { canvas.drawLine(px, py, xx, yy, CL_TEXT); canvas.drawLine(px, py - 1, xx, yy - 1, CL_TEXT); }
-      px = xx; py = yy;
-    }
-  }
-  for (int b = 2; b < RTA_BANDS; b += 3) canvas.drawFastVLine(x0 + b * 4 + 1, bottom + 1, 3, CL_TEXT3);   // a tick every octave
-  const int lab[] = {5, 11, 17, 23, 29};                        // 63, 250, 1k, 4k, 16k
-  for (int i = 0; i < 5; i++) {
-    int cx = x0 + lab[i] * 4 + 1, w = textW(FT9, RTA_LABEL[lab[i]]);
-    if (cx + w / 2 > 125) textAAr(FT9, RTA_LABEL[lab[i]], 125, 98, CL_TEXT3);
-    else textAAc(FT9, RTA_LABEL[lab[i]], cx, 98, CL_TEXT3);
-  }
-  if (warm) strcpy(buf, "--"); else if (fastDb > OVERLOAD_DB) strcpy(buf, "OVER"); else snprintf(buf, sizeof(buf), "%.1f", fastDb);
-  uint16_t rc; const char* right = clRightWord(rb, sizeof(rb), rc);
-  clFooter("LEVEL", buf, warm ? CL_TEXT3 : levelColourSmooth(fastDb), right, rc);
-  clToast(now);
-  clLimitFrame();
-}
-
 // ---- GIG: the limit (or 15 min) Leq, the bar against the limit, dose ----
 void clGig(uint32_t now) {
   char buf[32], rb[8];
@@ -11107,52 +10845,6 @@ void drawMeter(uint32_t now, float db, float fastDb) {
   drawToast(now);
 }
 
-// RTA screen: 31 bars (20 Hz - 20 kHz), 30-110 dB, colours follow the amber / red settings
-void drawRta(uint32_t now, float fastDb) {
-  const int top = 26, bottom = 84, x0 = 2;
-  const float lo = 30, hi = 110;
-  bool warm = warmup > 0;
-  char buf[24];
-  canvas.fillScreen(C_BG);
-  drawHeader(now);
-  for (float g = 50; g < hi; g += 20) {                         // faint guide lines at 50 / 70 / 90 dB
-    int y = bottom - (int)((g - lo) / (hi - lo) * (bottom - top));
-    canvas.drawFastHLine(x0, y, 124, C_FAINT);
-  }
-  for (int b = 0; b < RTA_BANDS; b++) {
-    int x = x0 + b * 4;
-    canvas.drawFastHLine(x, bottom, 3, C_FAINT);
-    if (warm || !rtaReady) continue;
-    float d = rtaBandDb(b);
-    int h = (int)((constrain(d, lo, hi) - lo) / (hi - lo) * (bottom - top));
-    if (h > 0) canvas.fillRect(x, bottom - h, 3, h, levelColour(d));
-  }
-  if (!warm && rtaReady) {                                     // line joining the bar tops
-    int px = -1, py = 0;
-    for (int b = 0; b < RTA_BANDS; b++) {
-      float d = rtaBandDb(b);
-      int yy = bottom - (int)((constrain(d, lo, hi) - lo) / (hi - lo) * (bottom - top));
-      int xx = x0 + b * 4 + 1;
-      if (px >= 0) { canvas.drawLine(px, py, xx, yy, C_TEXT); canvas.drawLine(px, py - 1, xx, yy - 1, C_TEXT); }
-      px = xx; py = yy;
-    }
-  }
-  canvas.setFont(L.small); canvas.setTextSize(1); canvas.setTextColor(C_DIM);
-  for (int b = 2; b < RTA_BANDS; b += 3) canvas.drawFastVLine(x0 + b * 4 + 1, bottom + 1, 2, C_DIM);   // a tick every octave
-  const int lab[] = {5, 11, 17, 23, 29};                        // 63, 250, 1k, 4k, 16k
-  for (int i = 0; i < 5; i++) {
-    int cx = x0 + lab[i] * 4 + 1;
-    if (i == 0) { canvas.setCursor(x0, 87); canvas.print(RTA_LABEL[lab[i]]); }
-    else if (i == 4) textRight(RTA_LABEL[lab[i]], 126, 87);
-    else textCentered(RTA_LABEL[lab[i]], cx, 87);
-  }
-  canvas.drawFastHLine(4, 103, 120, C_FAINT);
-  if (warm) strcpy(buf, "--"); else if (fastDb > OVERLOAD_DB) strcpy(buf, "OVER"); else snprintf(buf, sizeof(buf), "%.1f", fastDb);
-  drawFooterReading("Level", buf, warm ? C_DIM : levelColour(fastDb));
-  drawBatteryCorner(now);
-  drawToast(now);
-}
-
 void drawCalibration(uint32_t now) {
   canvas.fillScreen(C_BG);
   canvas.setFont(L.label); canvas.setTextColor(C_TEXT);
@@ -11379,7 +11071,6 @@ void drawFrame(uint32_t now) {             // draw whichever screen is showing a
   bool clean = theme == TH_CLEAN;
   if (standby) { if (clean) clStandby(now); else drawStandby(now); }
   else if (calState != CAL_IDLE) { if (clean) clCalibration(now); else drawCalibration(now); }
-  else if (rMode == R_RTA) { if (clean) clRta(now, snapFastDb()); else drawRta(now, snapFastDb()); }
   else if (rMode == R_GIG) { if (clean) clGig(now); else drawGig(now); }
   else { if (clean) clMeter(now, snapDb(), snapFastDb()); else drawMeter(now, snapDb(), snapFastDb()); }
   if (pushServe) pushCanvasServed(); else pushCanvas();
@@ -11691,7 +11382,7 @@ void setup() {
 
   prefs.begin("pocketspl", false);
   wMode = constrain(prefs.getUChar("w", W_A), 0, 2);
-  rMode = constrain(prefs.getUChar("r", R_FAST), 0, NUM_R - 1);
+  rMode = constrain(prefs.getUChar("r", R_FAST), 0, NUM_R - 1); if (rMode == R_RTA) rMode = R_FAST;   // RTA removed
   calOffset = prefs.getFloat("cal", DEFAULT_CAL_OFFSET);
   if (!isfinite(calOffset) || fabsf(calOffset) > 20) calOffset = DEFAULT_CAL_OFFSET;   // never start from a broken value
   amberFrom = prefs.getUChar("amb", DEFAULT_AMBER);
@@ -11847,8 +11538,6 @@ void setup() {
   aFast = 1.0f - expf(-1.0f / (TAU_FAST * FS));
   aSlow = 1.0f - expf(-1.0f / (TAU_SLOW * FS));
   i2sInit();
-  if (rtaInit()) xTaskCreatePinnedToCore(rtaTask, "rta", 4096, NULL, 2, NULL, 0);
-  else Serial.println("RTA: not enough memory");
   xTaskCreatePinnedToCore(audioTask, "audio", 6144, NULL, 5, NULL, 1);
   xTaskCreatePinnedToCore(mtxTask, "mtx", 6144, NULL, 1, NULL, 0);   // Yamaha MTX plugin (idles unless unlocked and on)
   xTaskCreatePinnedToCore(mixTask, "mix", 8192, NULL, 1, NULL, 0);   // mixer control plugins (idle unless unlocked and on)
@@ -11895,7 +11584,7 @@ void loop() {
     }
   } else if (m == 2) {                                             // held 1-3 s and let go
     tapPending = false; editUntil = 0;
-    setResponse((rMode + 1) % NUM_R);
+    setResponse(nextResp(rMode));
     toast(R_NAME[rMode], rMode == R_LEQ ? "Leq and Max reset" : "", 900);
   } else if (m == 3) {                                             // held 3 s
     tapPending = false; editUntil = 0;
@@ -11910,7 +11599,7 @@ void loop() {
   }
   if (btn.down && !btn.longDone) {                                 // show what letting go will do
     int32_t held = (int32_t)(millis() - btn.downAt);   // millis(), not the loop's 'now': the press can be stamped after 'now'
-    if (held >= (int32_t)HOLD_RESPONSE_MS) toast(R_NAME[(rMode + 1) % NUM_R], wifiOn ? "Hold 3 s: WiFi off" : "Hold 3 s: WiFi on", 150);
+    if (held >= (int32_t)HOLD_RESPONSE_MS) toast(R_NAME[nextResp(rMode)], wifiOn ? "Hold 3 s: WiFi off" : "Hold 3 s: WiFi on", 150);
   }
   if (tapPending && now - lastTapAt > DOUBLE_CLICK_MS) {
     tapPending = false;
