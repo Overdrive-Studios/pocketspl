@@ -121,6 +121,7 @@
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include <mdns.h>
 #include <SPI.h>
 #include <Wire.h>
 #include <WiFi.h>
@@ -158,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.94"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.95"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -8334,9 +8335,19 @@ void startServer() {
   server.begin();
 }
 
-void startMdns() {                         // lets an iPhone use http://pocketspl.local (name follows the meter's WiFi name)
+void startMdns() {                         // http://<its own name>.local, and http://pocketspl.local on every meter
   MDNS.end();
-  if (MDNS.begin(mdnsName().c_str())) MDNS.addService("http", "tcp", 80);
+  String n = mdnsName();
+  if (!MDNS.begin(n.c_str())) return;
+  MDNS.addService("http", "tcp", 80);
+  if (n != "pocketspl") {                   // answer to the plain name too, whatever the meter is called
+    IPAddress ip = netMode == NET_STA ? WiFi.localIP() : WiFi.softAPIP();
+    static mdns_ip_addr_t addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.addr.type = ESP_IPADDR_TYPE_V4;
+    addr.addr.u_addr.ip4.addr = (uint32_t)ip;
+    mdns_delegate_hostname_add("pocketspl", &addr);
+  }
 }
 
 void wifiStart() {
