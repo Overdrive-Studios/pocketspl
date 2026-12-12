@@ -15,13 +15,8 @@ jobs:
           A="$(ls -d a/*.app)"; B="$(ls -d b/*.app)"
           codesign -d -r- "$A" 2>&1 | tail -2
           D="$RUNNER_TEMP/sig"
-          bash workshop-app/resign.sh "$D" "$A" || true
-          security find-identity "$D/pspl-sign.keychain-db"; security find-identity -p codesigning "$D/pspl-sign.keychain-db"
-          security find-certificate -a "$D/pspl-sign.keychain-db" | head -5
-          echo "--- with search list"; OLD="$(security list-keychains -d user | xargs)"; security list-keychains -d user -s $OLD "$D/pspl-sign.keychain-db"
-          security find-identity -p codesigning
-          codesign --force --deep --sign "$(cat $D/id.sha1)" "$A" && echo SIGN-VIA-SEARCHLIST-OK
-          security list-keychains -d user -s $OLD
+          bash workshop-app/resign.sh "$D" "$A"
+          security list-keychains -d user
           bash workshop-app/resign.sh "$D" "$B"
           codesign -d -r- "$A" > ra.txt 2>&1; codesign -d -r- "$B" > rb.txt 2>&1; cat ra.txt
           diff <(grep designated ra.txt) <(grep designated rb.txt) && echo "SAME DR"

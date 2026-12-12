@@ -40,6 +40,12 @@ fi
 
 P="$(cat "$PASSF")"; ID="$(cat "$IDF")"
 security unlock-keychain -p "$P" "$KC"
-codesign --force --deep --sign "$ID" --keychain "$KC" "$APP"
+# codesign only finds the certificate through the keychain list: add ours for the moment, then put the list back
+OLD=(); while IFS= read -r k; do k="${k#"${k%%[![:space:]]*}"}"; k="${k%\"}"; k="${k#\"}"; [ -n "$k" ] && [ "$k" != "$KC" ] && OLD+=("$k"); done < <(security list-keychains -d user)
+restore() { security list-keychains -d user -s "${OLD[@]}"; }
+trap 'restore; rm -rf "${T:-/nonexistent}"' EXIT
+security list-keychains -d user -s "${OLD[@]}" "$KC"
+codesign --force --deep --sign "$ID" "$APP"
+restore
 codesign --verify --deep "$APP"
 echo "signed $ID"
