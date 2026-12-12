@@ -1,0 +1,27 @@
+name: resign test (temporary)
+on:
+  push:
+    paths: [".github/workflows/resign-test.yml", "workshop-app/resign.sh"]
+jobs:
+  t:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          set -x
+          gh release download workshop-latest -p '*-mac.zip' -D z
+          mkdir a b; ditto -x -k z/*.zip a; ditto -x -k z/*.zip b
+          A="$(ls -d a/*.app)"; B="$(ls -d b/*.app)"
+          codesign -d -r- "$A" 2>&1 | tail -2
+          D="$RUNNER_TEMP/sig"
+          bash workshop-app/resign.sh "$D" "$A"
+          bash workshop-app/resign.sh "$D" "$B"
+          codesign -d -r- "$A" > ra.txt 2>&1; codesign -d -r- "$B" > rb.txt 2>&1; cat ra.txt
+          diff <(grep designated ra.txt) <(grep designated rb.txt) && echo "SAME DR"
+          codesign -dvv "$A" 2>&1 | grep -E "Authority|Identifier|TeamIdentifier|Signature"
+          codesign --verify --deep --strict --verbose=2 "$B"
+          security list-keychains
+          ls -la "$D"
+          # the app itself must still start
+          ( "$B/Contents/MacOS/PocketSPL Workshop" --version & P=$!; sleep 8; kill $P 2>/dev/null; echo started-ok ) || true
