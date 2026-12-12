@@ -19,7 +19,7 @@
   "build": {
     "appId": "com.overdrivemusic.pocketspl.workshop",
     "productName": "PocketSPL Workshop",
-    "files": ["main.js", "preload.js", "app/**"],
+    "files": ["main.js", "preload.js", "resign.sh", "app/**"],
     "directories": { "buildResources": "build", "output": "dist" },
     "mac": {
       "category": "public.app-category.utilities",

@@ -916,7 +916,7 @@ async function pullMerge(quiet){if(!SYNC||!vault)return;const r=await SYNC.vault
     if(vaultSig(vault)!==vaultSig(theirs)){schedulePush();return;}  // we have changes GitHub doesn't: send them
     if(!quiet)setSync("Synced "+new Date().toLocaleTimeString("en-AU",{hour:"numeric",minute:"2-digit"}),"ok");}
   catch(e){setSync("Couldn't read the register on GitHub","bad");}}
-async function lock(){await flushSave();if(!APP)SYNC=null;vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
+async function lock(){sessPw=null;await flushSave();if(!APP)SYNC=null;vault=null;vkey=null;signKey=null;remote=null;remoteSha=null;clearInterval(pullTimer);clearTimeout(pushT);
   keyState("No key loaded","");$("code").value="";$("regBody").innerHTML="";$("regEdit").hidden=true;setSync("Locked","");showLock();}
 function lockStep(which){["lkCid","lkGh","lockPwBox"].forEach(id=>$(id).hidden=id!==which);}
 async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2").value="";["lkPw","lkPw2"].forEach(id=>$(id).type="password");$("pwEye").setAttribute("aria-pressed","false");$("lkErr").textContent="";
@@ -931,8 +931,12 @@ async function showLock(){$("lockScr").hidden=false;$("lkPw").value="";$("lkPw2"
   const has=!!localStorage.getItem("pspl_vault")||!!(remote&&remote.exists);
   $("lkPw2").hidden=has;$("lkReset").hidden=!has||!!(remote&&remote.exists);$("lkGo").textContent=has?"Unlock":"Set password";
   $("lkSub").textContent=has?"Enter your password.":"Create a password. Use the same one on every Mac. It can't be recovered.";
-  setTimeout(()=>$("lkPw").focus(),50);}
-$("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)return;const pw=$("lkPw").value,err=$("lkErr");err.textContent="";
+  setTimeout(()=>$("lkPw").focus(),50);
+  if(APP&&APP.takeResume&&has){const rs=await APP.takeResume();
+    if(rs&&rs.pw){$("lkSub").textContent="Updated. Opening…";$("lkPw").value=rs.pw;resumeTab=rs.tab||"";$("lockForm").requestSubmit();}}}
+let resumeTab="";
+let pendPw=null,sessPw=null;   // the app only: kept in memory so an update can restart straight back in (handed to the app, never stored by the page)
+$("lockForm").onsubmit=async e=>{e.preventDefault();if($("lockPwBox").hidden)return;const pw=$("lkPw").value,err=$("lkErr");err.textContent="";pendPw=APP?pw:null;
   const raw=localStorage.getItem("pspl_vault");$("lkGo").disabled=true;
   try{
     const t=!APP&&webTok();
@@ -963,12 +967,13 @@ $("pwEye").onclick=()=>{const show=$("lkPw").type==="password";["lkPw","lkPw2"].
 let resetArm=0;$("lkReset").onclick=()=>{if(Date.now()-resetArm>4000){resetArm=Date.now();$("lkErr").textContent="Press again to delete the register, codes and key on this computer. A backup can be restored afterwards.";return;}
   localStorage.removeItem("pspl_vault");localStorage.removeItem("pspl_gh");showLock();
   if(!APP)setTimeout(()=>{$("lkErr").textContent="Started again. Choose a password; to sync with the app again, connect GitHub on the Register page.";},50);};
-function afterUnlock(){$("lockScr").hidden=true;const k=V.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}
+function afterUnlock(){$("lockScr").hidden=true;sessPw=pendPw;pendPw=null;const k=V.get("key",null);if(k){$("keyRemember").checked=true;loadKeyText(k,true);}
   renderCodes();renderReg();bump();
   if(SYNC){setSync(remoteSha?"Synced":"Saving…",remoteSha?"ok":"warn");clearInterval(pullTimer);pullTimer=setInterval(()=>pullMerge(),60000);
     SYNC.ghStatus().then(st=>{$("ghLine").hidden=false;$("ghLogin").textContent=st.login;});if(!remoteSha)pullMerge();}
   updWebSyncUi();$("oldReg").hidden=!localStorage.getItem("pspl_vault_old");
   if(!$("oldReg").hidden)toast("An older register with a different password was kept aside: see Register");
+  if(resumeTab){const t=resumeTab;resumeTab="";if(document.querySelector('nav.rail button[data-tab="'+CSS.escape(t)+'"]'))show(t);APP.version().then(v=>toast("Updated to v"+v+". Ready to go"));}
   if(APP)checkForUpdate();}
 $("btnOldMerge").onclick=async()=>{const raw=localStorage.getItem("pspl_vault_old");if(!raw||!vault)return;
   try{const b=JSON.parse(raw);const d=await openWith(await deriveKey($("oldPw").value,ub64(b.salt)),b);
@@ -985,7 +990,7 @@ async function checkForUpdate(){if(!APP||!APP.checkUpdate)return;const u=await A
     $(btn).textContent=u.canInstall?"Update":"Download";
     $(btn).onclick=async()=>{if(!u.canInstall){APP.openExternal(u.url);return;}
       document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>{b.disabled=true;b.textContent="Updating";});updProgress("Starting…");
-      const r=await APP.installUpdate();if(!r.ok){document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>{b.disabled=false;b.textContent="Try again";});
+      await flushSave();const r=await APP.installUpdate(vault&&sessPw?{pw:sessPw,tab:location.hash.slice(1)}:null);if(!r.ok){document.querySelectorAll("#updBtn,#lkUpdBtn").forEach(b=>{b.disabled=false;b.textContent="Try again";});
         ["updProg","lkProg"].forEach(id=>$(id).hidden=true);$("updMsg").textContent=$("lkUpdMsg").textContent=r.error;}};}}
 function updProgress(t){$("updMsg").textContent=$("lkUpdMsg").textContent=t;const m=/(\d+)%/.exec(t);
   for(const id of ["updProg","lkProg"]){const p=$(id);p.hidden=false;p.classList.toggle("busy",!m);p.firstElementChild.style.width=m?m[1]+"%":"";}}

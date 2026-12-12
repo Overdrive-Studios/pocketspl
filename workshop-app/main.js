@@ -9,7 +9,7 @@ const path = require("path");
 const fs = require("fs");
 const { pathToFileURL } = require("url");
 const os = require("os");
-const { spawn, execFileSync } = require("child_process");
+const { spawn, execFileSync, execFile } = require("child_process");
 
 const DATA_REPO = "pocketspl-workshop-data";      // private repo made on the user's own account
 const VAULT_FILE = "vault.pocketspl";
@@ -187,7 +187,33 @@ function canSelfUpdate() {
   return { ok: true };
 }
 ipcMain.handle("app:checkUpdate", checkUpdate);
-ipcMain.handle("app:installUpdate", async (e) => {
+// After an update the app reopens straight into the Workshop: the page hands over the password it was unlocked with,
+// kept here for a few minutes, encrypted with the Mac's keychain, and handed back (once) when the new version opens.
+ipcMain.handle("app:takeResume", () => {
+  const c = readCfg(), r = c.resume; if (!r) return null;
+  delete c.resume; writeCfg(c);
+  if (!r.box || Date.now() > r.until) return null;
+  try { return JSON.parse(safeStorage.decryptString(Buffer.from(r.box, "base64"))); } catch (e) { return null; }
+});
+function keepResume(resume) {
+  if (!resume || typeof resume.pw !== "string" || !safeStorage.isEncryptionAvailable()) return;
+  const c = readCfg();
+  c.resume = { box: safeStorage.encryptString(JSON.stringify({ pw: resume.pw, tab: String(resume.tab || "").slice(0, 20) })).toString("base64"), until: Date.now() + 5 * 60000 };
+  writeCfg(c);
+}
+function dropResume() { const c = readCfg(); if (c.resume) { delete c.resume; writeCfg(c); } }
+// Sign the new version with this Mac's own certificate (made once, see resign.sh), so macOS sees the same app every
+// update and doesn't ask for permission again. If that fails for any reason the update still goes in as it is.
+async function resign(appPath, work) {
+  try {
+    const sh = path.join(work, "resign.sh");
+    fs.writeFileSync(sh, fs.readFileSync(path.join(__dirname, "resign.sh")), { mode: 0o755 });
+    await new Promise((res, rej) => execFile("/bin/bash", [sh, path.join(app.getPath("userData"), "signing"), appPath], { timeout: 180000 },
+      (err) => err ? rej(err) : res()));    // in the background, so the window doesn't freeze while it signs
+    return true;
+  } catch (e) { console.error("re-sign failed:", e.message); return false; }
+}
+ipcMain.handle("app:installUpdate", async (e, resume) => {
   const send = (t) => { try { e.sender.send("upd:progress", t); } catch (x) {} };
   let work = null, handedOver = false;
   try {
@@ -214,6 +240,9 @@ ipcMain.handle("app:installUpdate", async (e) => {
     const newApp = fs.readdirSync(unz).find((n) => n.endsWith(".app"));
     if (!newApp) return { ok: false, error: "The update file was empty." };
     execFileSync("/usr/bin/codesign", ["--verify", "--deep", path.join(unz, newApp)]);   // refuse a damaged download
+    send("Installing… (signing for this Mac)");
+    await resign(path.join(unz, newApp), work);
+    keepResume(resume);
     const target = appBundle();
     const script = path.join(work, "swap.sh");
     fs.writeFileSync(script, `#!/bin/bash
@@ -230,7 +259,7 @@ rm -rf "${work}"
     send("Restarting…");
     setTimeout(() => app.quit(), 400);
     return { ok: true };
-  } catch (err) { return { ok: false, error: "Update failed: " + err.message }; }
+  } catch (err) { dropResume(); return { ok: false, error: "Update failed: " + err.message }; }
   finally { if (work && !handedOver) { try { fs.rmSync(work, { recursive: true, force: true }); } catch (x) {} } }   // tidy up a failed try
 });
 
