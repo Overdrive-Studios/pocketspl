@@ -7,7 +7,7 @@
 //   RESTART     the board's reset button
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
-#define SIGN_VERSION "1.0.3"
+#define SIGN_VERSION "1.0.4"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -84,9 +84,10 @@ WiFiClient tcp;
 HTTPClient http;
 
 String serialNo;
+char updKey[17];                                  // made fresh each start and given only to the meter: updates must carry it
 bool getLive(IPAddress ip, String& body, uint16_t timeout) {
   http.setReuse(true); http.setTimeout(timeout); http.setConnectTimeout(timeout);
-  if (!http.begin(tcp, ip.toString(), 80, String("/api/live?sign=") + serialNo + "&v=" SIGN_VERSION)) return false;
+  if (!http.begin(tcp, ip.toString(), 80, String("/api/live?sign=") + serialNo + "&v=" SIGN_VERSION "&k=" + updKey)) return false;
   int code = http.GET();
   bool ok = code == 200;
   if (ok) body = http.getString();
@@ -296,8 +297,11 @@ void updUpload() {
   if (up.status == UPLOAD_FILE_START) {
     updating = true; updOk = false; updSawId = false; updErr = ""; updGot = 0; updTail = ""; updAt = millis();
     updTotal = web.hasArg("size") ? web.arg("size").toInt() : 0;
-    if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
-    updPaint();
+    // Only the meter's Software page knows this sign's key (and only gives it out when its settings are unlocked),
+    // so another device on the venue WiFi can't load its own software onto the sign.
+    if (web.arg("k") != updKey) updErr = "Locked. Update the sign from the meter's Software page.";
+    else if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
+    if (updErr.length()) updating = false; else updPaint();
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (updErr.length()) return;
     if (updGot == 0 && up.currentSize && up.buf[0] != 0xE9) { updErr = "That isn't stage sign software."; Update.abort(); return; }
@@ -352,6 +356,7 @@ void buttons() {
 }
 
 void setup() {
+  snprintf(updKey, sizeof(updKey), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
   Serial.begin(115200);
   pinMode(BTN_UP, INPUT_PULLUP); pinMode(BTN_DOWN, INPUT_PULLUP);
   prefs.begin("sign", false);

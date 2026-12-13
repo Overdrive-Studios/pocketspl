@@ -192,7 +192,7 @@ Venue venues[VEN_MAX]; int venCount = 0; int venAct = -1;
 struct MuxLock { SemaphoreHandle_t m; MuxLock(SemaphoreHandle_t x) : m(x) { if (m) xSemaphoreTake(m, portMAX_DELAY); } ~MuxLock() { if (m) xSemaphoreGive(m); } };
 SemaphoreHandle_t plugMux = nullptr;       // guards the plugin settings shared by the web server and the plugin tasks
 struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr; };
-struct SignSeen { char sn[16]; char v[12]; uint32_t ip; uint32_t at; };   // stage signs reading this meter
+struct SignSeen { char sn[16]; char v[12]; char k[17]; uint32_t ip; uint32_t at; };   // k: the sign's update key   // stage signs reading this meter
 SignSeen signsSeen[6];
 struct Peer { char name[34]; char host[40]; uint32_t ip; uint32_t at; };   // other meters on the same WiFi
 Peer peers[16]; int peerN = 0;
@@ -3445,6 +3445,7 @@ void saveCurrentLog(bool force);
 void archiveCurrentLog();
 void factoryReset();
 void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colour);
+bool fromOwnPage();
 void handleUpdateUpload();
 void handleUpdateDone();
 void wake(uint32_t now);
@@ -5289,8 +5290,11 @@ const char PAGE[] PROGMEM =
 "  try{ signMsg(\"Downloading the sign update…\");\n"
 "    let blob; try{ blob=await fetchFirmware(Object.assign({},signInfo,{url:new URL(signInfo.url,SIGN_URL).href}),null); }\n"
 "    catch(e){ throw new Error(\"Couldn't download it: the phone needs internet (mobile data, or a WiFi with internet).\"); }\n"
+"    let kr={}; try{ kr=await (await fetch(\"/api/signkey?sn=\"+encodeURIComponent(g.sn)+pinQ(),{cache:\"no-store\"})).json(); }catch(e){}\n"
+"    if(kr.denied) throw new Error(\"Settings are locked. Unlock them in Settings first.\");\n"
+"    if(!kr.k && verCmp(g.v,\"1.0.4\")>=0) throw new Error(\"The sign hasn't checked in yet. Wait a few seconds and try again.\");\n"
 "    signMsg(\"Sending to \"+g.sn+\"… 0%\");\n"
-"    const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size);\n"
+"    const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size+(kr.k?\"&k=\"+kr.k:\"\"));\n"
 "      x.upload.onprogress=e=>{ if(e.lengthComputable) signMsg(\"Sending to \"+g.sn+\"… \"+Math.round(e.loaded/e.total*100)+\"%\"); };\n"
 "      x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The sign gave an odd answer.\"}); } };\n"
 "      x.onerror=()=>res({ok:false,err:\"Couldn't reach the sign. Check the phone is on the same WiFi as the sign.\"});\n"
@@ -5384,7 +5388,7 @@ const char PAGE[] PROGMEM =
 "function sendFirmware(blob, onProg){\n"
 "  if(window.__simUpload) return window.__simUpload(blob,onProg);\n"
 "  return new Promise((res)=>{\n"
-"    const x=new XMLHttpRequest(); x.open(\"POST\",\"/api/update?size=\"+blob.size+(upd.toVer?\"&ver=\"+encodeURIComponent(upd.toVer):\"\")+pinQ());\n"
+"    const x=new XMLHttpRequest(); x.open(\"POST\",\"/api/update?size=\"+blob.size+(upd.toVer?\"&ver=\"+encodeURIComponent(upd.toVer):\"\")+pinQ()); x.setRequestHeader(\"X-PSPL\",\"1\");\n"
 "    x.upload.onprogress=e=>{ if(e.lengthComputable) onProg(e.loaded/e.total); };\n"
 "    x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The meter gave an odd answer.\"}); } };\n"
 "    x.onerror=()=>res({ok:false,err:\"Lost the connection to the meter. Nothing was changed unless the meter shows UPDATED.\"});\n"
@@ -5806,7 +5810,7 @@ const char PAGE[] PROGMEM =
 "  for(let i=0;i<w*h;i++) v.setUint16(8+i*2,((d[i*4]>>3)<<11)|((d[i*4+1]>>2)<<5)|(d[i*4+2]>>3),true);\n"
 "  const fd=new FormData(); fd.append(\"logo\",new Blob([buf]),\"logo.bin\");\n"
 "  toast(\"Sending the logo…\");\n"
-"  try{ const r=await fetch(\"/api/logo?x=1\"+pinQ(),{method:\"POST\",body:fd}); const j=await r.json();\n"
+"  try{ const r=await fetch(\"/api/logo?x=1\"+pinQ(),{method:\"POST\",body:fd,headers:{\"X-PSPL\":\"1\"}}); const j=await r.json();\n"
 "    if(!j.ok){ toast(j.msg||\"Couldn't save the logo\"); return; }\n"
 "    toast(\"Logo saved. Showing it on the meter now\"); logoSeen=null; await call(\"/api/state\"); render();\n"
 "  }catch(_){ toast(\"Not connected\"); }\n"
@@ -7734,7 +7738,8 @@ void handleLogoUpload() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
     logoErr = "";
-    if (!pinOk()) logoErr = "Settings are locked. Unlock them in Settings first.";
+    if (!fromOwnPage()) logoErr = "Send the logo from the meter's own page.";
+    else if (!pinOk()) logoErr = "Settings are locked. Unlock them in Settings first.";
     else if (!fsOk) logoErr = "This meter has no storage for a logo. Load it once by USB with the Partition Scheme from the build guide.";
     else { LittleFS.remove(LOGO_TMP); logoUp = LittleFS.open(LOGO_TMP, "w"); if (!logoUp) logoErr = "Couldn't save the logo."; }
   } else if (up.status == UPLOAD_FILE_WRITE) {
@@ -8275,7 +8280,7 @@ bool tokenOk(const String& t, unsigned maxLen, bool dots) {
   for (unsigned i = 0; i < t.length(); i++) { char c = t[i]; if (!(isalnum((unsigned char)c) || c == '-' || (dots && c == '.'))) return false; }
   return true;
 }
-void noteSign(const String& sn, const String& v, IPAddress ip) {     // a stage sign reading the level: remember it for the Software page
+void noteSign(const String& sn, const String& v, const String& k, IPAddress ip) {     // a stage sign reading the level: remember it for the Software page
   if (!tokenOk(sn, 15, false) || !tokenOk(v, 11, true)) return;
   int slot = -1, oldest = 0;
   for (int i = 0; i < 6; i++) {
@@ -8283,10 +8288,20 @@ void noteSign(const String& sn, const String& v, IPAddress ip) {     // a stage 
     if (signsSeen[i].at < signsSeen[oldest].at || !signsSeen[i].sn[0]) oldest = i;
   }
   if (slot < 0) { slot = oldest; memset(&signsSeen[slot], 0, sizeof(SignSeen)); strlcpy(signsSeen[slot].sn, sn.c_str(), 16); }
-  strlcpy(signsSeen[slot].v, v.c_str(), 12); signsSeen[slot].ip = (uint32_t)ip; signsSeen[slot].at = millis() | 1;
+  strlcpy(signsSeen[slot].v, v.c_str(), 12);
+  if (tokenOk(k, 16, false)) strlcpy(signsSeen[slot].k, k.c_str(), 17); else signsSeen[slot].k[0] = 0;
+  signsSeen[slot].ip = (uint32_t)ip; signsSeen[slot].at = millis() | 1;
+}
+void handleSignKey() {                      // a sign's update key, for the Software page: only with the settings unlocked
+  server.sendHeader("Cache-Control", "no-store");
+  if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
+  String sn = server.arg("sn");
+  for (int i = 0; i < 6; i++) if (signsSeen[i].sn[0] && sn == signsSeen[i].sn) {
+    server.send(200, "application/json", String("{\"k\":\"") + signsSeen[i].k + "\"}"); return; }
+  server.send(200, "application/json", "{\"k\":\"\"}");
 }
 void handleLive() {
-  if (server.hasArg("sign")) noteSign(server.arg("sign"), server.arg("v"), server.client().remoteIP());
+  if (server.hasArg("sign")) noteSign(server.arg("sign"), server.arg("v"), server.arg("k"), server.client().remoteIP());
   lastAppAt = millis();                    // a stage screen counts as the app: keeps the meter's own WiFi on
   takeSnapshot();
   bool warm = warmup > 0, live = !warm && !standby;
@@ -8403,10 +8418,14 @@ setInterval(function(){flash^=1;Object.keys(tiles).forEach(function(k){if(tiles[
 load();setInterval(load,15000);
 </script></body></html>)VEN";
 
+// Uploads (software, logo) must come from the meter's own page. A web page on another site can make a phone post a
+// file to the meter, but it can't add this header (the browser would ask the meter first, and the meter says no).
+bool fromOwnPage() { return server.header("X-PSPL") == "1"; }
 void handleStage() { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html", STAGE); }
 
 void startServer() {
   if (!serverStarted) {
+    static const char* hdrs[] = { "X-PSPL" }; server.collectHeaders(hdrs, 1);
     server.on("/", []() {
       String h = server.hostHeader(); h.toLowerCase();
       if (peerN > 0 && (h == "pocketspl.local" || h.startsWith("pocketspl.local:")) && !server.hasArg("meter")) {
@@ -8416,6 +8435,7 @@ void startServer() {
     server.on("/api/meters", sendMeters);
     server.on("/api/state", sendState);
     server.on("/api/live", handleLive);
+    server.on("/api/signkey", handleSignKey);
     server.on("/stage", handleStage);
     server.on("/api/set", handleSet);
     server.on("/api/scan", handleScan);
@@ -11525,7 +11545,8 @@ void handleUpdateUpload() {
     tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
     updTotal = server.hasArg("size") ? (size_t)server.arg("size").toInt() : 0;
     updToVer = validVersion(server.arg("ver")) ? server.arg("ver") : String("");
-    if (!pinOk()) updErr = "Settings are locked. Unlock them in Settings first.";
+    if (!fromOwnPage()) updErr = "Send updates from the meter's own Software page.";
+    else if (!pinOk()) updErr = "Settings are locked. Unlock them in Settings first.";
     else if (!otaReady()) updErr = "This meter has no room for updates. Load it once by USB with the Partition Scheme from the build guide.";
     else if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
     else { updBusy = true; drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT); }
