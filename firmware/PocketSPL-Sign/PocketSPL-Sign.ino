@@ -7,7 +7,7 @@
 //   RESTART     the board's reset button
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
-#define SIGN_VERSION "1.0.4"
+#define SIGN_VERSION "1.0.5"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -60,10 +60,25 @@ void digit(int x, int y, int d, uint16_t c) {
   if (s & 0x20) matrix.fillRect(x, y, t, m + 1, c);             // f
   if (s & 0x40) matrix.fillRect(x, y + m - t / 2, w, t, c);     // g
 }
+// A "1" is drawn narrow (a 4-wide bar with a small flag at the top, like a printed 1) instead of the right-hand side
+// of a full-width digit, so the digits stay evenly spaced: "101" reads as 101, not "|  0  |" with big gaps, and the
+// flag stops "111" or "71" looking like plain bars.
+int glyphW(char ch) { return ch == '1' ? 8 : 18; }
+void one(int x, int y, uint16_t c) {
+  matrix.fillRect(x + 4, y, 4, 28, c);          // the bar, on the right like a 7-segment 1
+  matrix.fillRect(x, y + 2, 4, 3, c);           // the flag, sloping down to the left
+  matrix.fillRect(x + 2, y, 2, 2, c);
+}
 void number(int v, uint16_t fg) {               // 2 or 3 big digits, centred
   char b[5]; snprintf(b, sizeof(b), "%d", v);
-  int n = strlen(b), W = n * 18 + (n - 1) * 3, x = (64 - W) / 2;
-  for (int i = 0; i < n; i++) digit(x + i * 21, 2, b[i] - '0', fg);
+  int n = strlen(b), W = (n - 1) * 3;
+  for (int i = 0; i < n; i++) W += glyphW(b[i]);
+  int x = (64 - W) / 2;
+  for (int i = 0; i < n; i++) {
+    if (b[i] == '1') one(x, 2, fg);
+    else digit(x, 2, b[i] - '0', fg);
+    x += glyphW(b[i]) + 3;
+  }
 }
 void dashes(uint16_t fg) { int x = (64 - 39) / 2; digit(x, 2, -1, fg); digit(x + 21, 2, -1, fg); }
 void textLines(const char* a, const char* b, const char* c, uint16_t fg) {   // up to 3 centred lines

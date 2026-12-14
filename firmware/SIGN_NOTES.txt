@@ -1,3 +1,4 @@
+v1.0.5 - Clearer numbers: a 1 is now a narrow bar with even spacing, so readings of 100 and over (and any with a 1 in them) read cleanly, including while it flashes red.
 v1.0.4 - Security: the sign only takes updates sent from its meter's Software page (with the meter's settings unlocked), not from any device on the WiFi.
 v1.0.3 - Updates from the meter: the meter's Settings > Software page lists the signs and can update them from the phone.
 v1.0.2 - Talks to the PocketSPL Workshop over USB (info, serial number, WiFi reset) so signs go in the register.
