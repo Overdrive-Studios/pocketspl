@@ -7,7 +7,7 @@
 //   RESTART     the board's reset button
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
-#define SIGN_VERSION "1.0.6"
+#define SIGN_VERSION "2.0.0"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -468,8 +468,8 @@ uint32_t autoTriedAt = 0; String autoLast;
 bool autoGet(const String& url, String& out) {
   NetworkClientSecure c; c.useBuiltinCACertBundle(); HTTPClient h; h.setTimeout(10000);
   if (!h.begin(c, url)) return false;
-  int code = h.GET(); bool ok = code == 200 && h.getSize() > 0 && h.getSize() < 4096;
-  if (ok) out = h.getString();
+  int code = h.GET(); bool ok = code == 200 && h.getSize() < 4096;   // -1 = no size given: fine, capped below
+  if (ok) { out = h.getString(); ok = out.length() > 0 && out.length() < 4096; }
   h.end(); return ok;
 }
 void autoUpdate() {                                // called when the meter says now's a good time
@@ -482,7 +482,7 @@ void autoUpdate() {                                // called when the meter says
   NetworkClientSecure c; c.useBuiltinCACertBundle(); HTTPClient h; h.setTimeout(15000);
   if (!h.begin(c, String(AUTO_BASE) + r.file)) return;
   int code = h.GET();
-  if (code != 200 || h.getSize() != r.size || !Update.begin(r.size)) { h.end(); autoLast = String("download refused (") + code + ")"; return; }
+  if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size) || !Update.begin(r.size)) { h.end(); autoLast = String("download refused (") + code + ")"; return; }
   updating = true; updGot = 0; updTotal = r.size; updPaint();
   mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
   NetworkClient* st = h.getStreamPtr(); static uint8_t buf[4096]; bool sawId = false; String tail; uint32_t last = millis(), drawn = 0;

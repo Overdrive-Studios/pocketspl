@@ -1,3 +1,4 @@
+v2.0.0 - PocketSPL 2.0: goes dark while the venue is closed, updates itself (approved in the Workshop) when the meter says it is a good time, clearer 1s for readings of 100 and over, and only takes updates from its own meter.
 v1.0.6 - Goes dark while the meter is in standby (venue closed), and installs updates you've approved in the Workshop by itself when the meter says it's a good time (automatic updates on, venue closed, quiet). Updates are signed with the PocketSPL key and checked before the sign switches over.
 v1.0.5 - Clearer numbers: a 1 is now a narrow bar with even spacing, so readings of 100 and over (and any with a 1 in them) read cleanly, including while it flashes red.
 v1.0.4 - Security: the sign only takes updates sent from its meter's Software page (with the meter's settings unlocked), not from any device on the WiFi.

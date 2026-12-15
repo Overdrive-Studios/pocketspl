@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.106"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.0.0"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -11682,7 +11682,7 @@ bool autoInstall(const AutoRel& r) {        // download, check, switch; false = 
   HTTPClient h; h.setTimeout(15000);
   if (!h.begin(c, String(AUTO_BASE) + r.file)) { autoSay("Couldn't reach the update server"); return false; }
   int code = h.GET();
-  if (code != 200 || h.getSize() != r.size) { h.end(); autoSay(String("Download refused (") + code + ")"); return false; }
+  if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size)) { h.end(); autoSay(String("Download refused (") + code + ")"); return false; }   // no size given: the bytes are counted below
   if (!Update.begin(r.size)) { h.end(); autoSay(String("Couldn't start: ") + Update.errorString()); return false; }
   tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
   mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
@@ -11744,7 +11744,8 @@ void autoUpdTick(uint32_t now) {
   {
     NetworkClientSecure c; c.useBuiltinCACertBundle();
     HTTPClient h; h.setTimeout(10000);
-    if (h.begin(c, String(AUTO_BASE) + "auto.json")) { int code = h.GET(); if (code == 200 && h.getSize() < 4096) j = h.getString(); h.end(); }
+    if (h.begin(c, String(AUTO_BASE) + "auto.json")) { int code = h.GET(); if (code == 200 && h.getSize() < 4096) j = h.getString(); h.end(); }   // -1 = no size given: fine
+    if (j.length() > 4096) j = "";
   }
   if (!j.length()) return;                                  // offline tonight: quietly try tomorrow
   AutoRel r = autoParse(j);
