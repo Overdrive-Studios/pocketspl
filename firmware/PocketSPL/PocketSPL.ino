@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.101"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.102"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3445,6 +3445,7 @@ void saveCurrentLog(bool force);
 void archiveCurrentLog();
 void factoryReset();
 void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colour);
+bool signedBy(const String& msg, const String& code);
 bool fromOwnPage();
 void handleUpdateUpload();
 void handleUpdateDone();
@@ -6594,10 +6595,10 @@ int b64urlDecode(const String& in, uint8_t* out, int max) {
   }
   return n;
 }
-bool licenceValid(const char* plugId, const String& code) {
+bool licenceValid(const char* plugId, const String& code) { return signedBy(String("PocketSPL|") + licenceId() + "|" + plugId, code); }
+bool signedBy(const String& msg, const String& code) {   // a P-256 signature of msg from one of the PocketSPL keys
   uint8_t sig[64];
   if (b64urlDecode(code, sig, 64) != 64) return false;
-  String msg = String("PocketSPL|") + licenceId() + "|" + plugId;
   uint8_t h[32];
   if (mbedtls_sha256((const unsigned char*)msg.c_str(), msg.length(), h, 0) != 0) return false;
   mbedtls_ecp_group grp; mbedtls_ecp_point Q; mbedtls_mpi r, s;
@@ -11156,9 +11157,34 @@ void productionCheck() {
   lastActivity = millis();
 }
 
+// Setting up a meter (serial number, model, calibration) needs the PocketSPL Workshop: it proves it holds the
+// PocketSPL key by signing a one-time challenge from the meter. Anything else (an old copy of the app, a serial
+// terminal) gets "Locked". The challenge changes every time and is used once, so a recorded answer can't be replayed.
+char adminNonce[17] = ""; uint32_t adminUntil = 0;
+bool adminOk() { return adminUntil && (int32_t)(adminUntil - millis()) > 0; }
+bool needsAdmin(const String& s) {
+  return s.startsWith("sn ") || s == "factory cal" || s.startsWith("cal94") || s.startsWith("cal ") || s == "model wired" || s == "model battery";
+}
+bool adminCmd(const String& s) {             // nonce / auth; true if it was one of them
+  if (s == "nonce") {
+    snprintf(adminNonce, sizeof(adminNonce), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    Serial.printf("Nonce %s %s\n", adminNonce, licenceId().c_str());
+    return true;
+  }
+  if (s.startsWith("auth ")) {
+    bool ok = adminNonce[0] && signedBy(String("PocketSPL|ADMIN|") + licenceId() + "|" + adminNonce, s.substring(5));
+    adminNonce[0] = 0;                       // one answer per challenge
+    if (ok) adminUntil = millis() + 15UL * 60000;
+    Serial.println(ok ? "Admin OK" : "Admin refused");
+    return true;
+  }
+  return false;
+}
 void handleSerial() {
   if (!Serial.available()) return;
   String s = Serial.readStringUntil('\n'); s.trim();
+  if (adminCmd(s)) return;
+  if (needsAdmin(s) && !adminOk()) { Serial.println("Locked. Set up meters with the PocketSPL Workshop app."); return; }
   if (s == "help") {
     Serial.printf("PocketSPL  model %s  software v%s  serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
     Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | info | level | lic <plugin> <code> | wifi reset | scan");
