@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.0.0"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.0.1"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -6431,7 +6431,8 @@ void handleSet() {
   if (server.hasArg("wake")) {                                  // wake from standby for a while (0 = back to the schedule)
     int mins = server.arg("wake").toInt();
     bool was = wakeForever || wakeUntilU >= 0;
-    if (mins == -1 || (mins > 0 && mins <= 12 * 60 && clockSet)) {   // -1 = stays on until "Back to the schedule"
+    if (!scheduleActive() && mins != 0) toast("Wake", "no schedule on", 1500);   // nothing to wake from: it's on all the time
+    else if (mins == -1 || (mins > 0 && mins <= 12 * 60 && clockSet)) {   // -1 = stays on until "Back to the schedule"
       wakeForever = mins == -1; wakeUntilU = wakeForever ? -1 : (long)(clockNowMs() / 60000) + mins;
       prefs.putBool("wakeFv", wakeForever);  // kept through a power cut
       if (!was && standby) { strlcpy(pendingMark, "Woken from the phone", sizeof(pendingMark)); pendingMarkSet = true; }
@@ -7398,6 +7399,8 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
   long U = clockSet ? (long)(clockNowMs() / 60000) : -1;          // UTC minute (see activeEventUtc for daylight saving)
   int ev = (scheduleActive() && U >= 0) ? activeEventUtc(U) : -1;
   if (wakeUntilU >= 0 && (U < 0 || U >= wakeUntilU || ev >= 0)) wakeUntilU = -1;   // wake time over (or an event took over)
+  if (!scheduleActive() && (wakeForever || wakeUntilU >= 0)) {      // schedule switched off or emptied: nothing to stay woken from
+    wakeUntilU = -1; if (wakeForever) { wakeForever = false; prefs.putBool("wakeFv", false); } }
   bool want = scheduleActive() && U >= 0 && ev < 0 && wakeUntilU < 0 && !wakeForever;   // no clock = stay on
   if (ev != curEvent) {                     // a new event started (or the last one finished, or the schedule was edited)
     bool edited = curEvent == -2;
