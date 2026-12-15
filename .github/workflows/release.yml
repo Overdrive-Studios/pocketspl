@@ -91,7 +91,7 @@ jobs:
             '{version:$v, notes:$n, url:$u, size:$s, url_4mb:$u4, size_4mb:$s4}' > site/latest.json
           cat site/latest.json
           sed "s/__VERSION__/$VER/g" web/index.html > site/index.html          # the help page
-          # the Workshop's firmware loader, served from this site instead of a third-party CDN (pinned version)
+          # the firmware loader (USB repair), served from this site instead of a third-party CDN (pinned version)
           (cd /tmp && npm pack esp-web-tools@10.1.1 >/dev/null && tar xzf esp-web-tools-10.1.1.tgz) && cp -r /tmp/package/dist/web site/ewt
           test -f site/ewt/install-button.js
           # USB repair and the Workshop loader (ESP Web Tools): the four pieces at their own addresses, NOT a whole-flash
