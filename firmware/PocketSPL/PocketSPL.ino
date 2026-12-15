@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.105"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.106"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -203,7 +203,7 @@ int curEvent = -1, editEv = -1; uint8_t editLim = 0; char pendingMark[28] = ""; 
 bool schEnabled = false;
 volatile bool standby = false;              // outside the schedule: no logging, screen dark
 uint32_t standbyShowUntil = 0;              // a press in standby shows the standby screen for a few seconds
-long wakeUntilU = -1;                       // woken from the phone: on (logging, sign showing) until this UTC minute
+long wakeUntilU = -1; bool wakeForever = false;   // woken from the phone: on (logging, sign showing) until this UTC minute, or until stopped
 int weekMinuteNow();
 void fmtWeekMinute(int wm, char* out, size_t n);
 String scheduleString();
@@ -4628,7 +4628,7 @@ const char PAGE[] PROGMEM =
 "    <p class=\"note\" id=\"schLocked\" hidden>The Scheduler is a plugin. Unlock it on the Plugins page (Settings → Plugins).</p>\n"
 "    <div id=\"schBody\">\n"
 "    <p class=\"note\" id=\"schState\"></p>\n"
-"    <div class=\"schbtns\" id=\"wakeBtns\" hidden><button class=\"btn\" type=\"button\" data-wake=\"60\">Wake for 1 hour</button><button class=\"btn\" type=\"button\" data-wake=\"180\">Wake for 3 hours</button><button class=\"btn\" type=\"button\" data-wake=\"0\" id=\"wakeEnd\" hidden>Back to the schedule</button></div>\n"
+"    <div class=\"schbtns\" id=\"wakeBtns\" hidden><button class=\"btn\" type=\"button\" data-wake=\"60\">Wake for 1 hour</button><button class=\"btn\" type=\"button\" data-wake=\"180\">Wake for 3 hours</button><button class=\"btn\" type=\"button\" data-wake=\"-1\">Stay on until I stop it</button><button class=\"btn\" type=\"button\" data-wake=\"0\" id=\"wakeEnd\" hidden>Back to the schedule</button></div>\n"
 "    <div data-lock>\n"
 "    <label class=\"check\"><input type=\"checkbox\" id=\"schOn\"> Turn on and off by itself</label>\n"
 "    <div id=\"schList\"></div>\n"
@@ -5554,9 +5554,11 @@ const char PAGE[] PROGMEM =
 "  let t=\"\";\n"
 "  if(st.schon && st.sch){ t = !st.clk ? \"Waiting for the time: it stays on until it knows it.\" : st.standby ? \"Standby now. Comes on \"+(st.next||\"--\")+\".\" : \"On now\"+(st.ev?\": \"+st.ev:\"\")+(st.evlim&&st.lim?(st.lim.on?\" (limit \"+st.lim.db+\" dB)\":\" (no limit alarm)\"):\"\")+(st.next?\". Goes to standby \"+st.next+\".\":\".\"); }\n"
 "  else t = \"Off: the meter runs all the time.\";\n"
-"  if(st.wokeuntil) t=\"Woken from the phone: on until \"+st.wokeuntil+\", then back to the schedule.\";\n"
+"  if(st.wokeforever) t=\"Woken from the phone: stays on (and logging) until you press Back to the schedule.\";\n"
+"  else if(st.wokeuntil) t=\"Woken from the phone: on until \"+st.wokeuntil+\", then back to the schedule.\";\n"
 "  $(\"schState\").textContent=t;\n"
-"  $(\"wakeBtns\").hidden=!(st.schon&&st.sch&&st.clk&&(st.standby||st.wokeuntil)); $(\"wakeEnd\").hidden=!st.wokeuntil;\n"
+"  const woke=st.wokeuntil||st.wokeforever; $(\"wakeBtns\").hidden=!(st.schon&&st.sch&&(st.standby||woke)); $(\"wakeEnd\").hidden=!woke;\n"
+"  document.querySelectorAll(\"[data-wake]\").forEach(b=>{ if(b.dataset.wake!==\"0\") b.hidden=!st.clk&&b.dataset.wake!==\"-1\"; });\n"
 "  $(\"schClock\").textContent = st.clk ? \"Meter clock: \"+st.clock+\". Set from the internet on the venue's WiFi, and by this phone.\" : \"The meter doesn't know the time yet. It gets it from the internet on the venue's WiFi, or from this phone.\";\n"
 "}\n"
 "$(\"schAdd\").onclick=()=>{ if(!schRows) schRows=[]; const last=schRows[schRows.length-1]; schRows.push(last&&!last.date?{d:(last.d+1)%7,date:0,on:last.on,off:last.off,lim:last.lim,name:\"\"}:{d:5,date:0,on:1110,off:120,lim:255,name:\"\"}); schDirty=true; schDraw(); };\n"
@@ -6222,6 +6224,7 @@ void sendState() {
     s += "\"schon\":"; s += schEnabled ? "true," : "false,";
     s += "\"sch\":\""; s += jsonEsc(scheduleString()); s += "\",";
     s += "\"standby\":"; s += standby ? "true," : "false,";
+    if (wakeForever) s += "\"wokeforever\":true,";
     if (wakeUntilU >= 0) { long T = localMinNow(); if (T >= 0) { char wb[24]; fmtLocalMin(T + (wakeUntilU - (long)(clockNowMs() / 60000)), wb, sizeof(wb)); s += "\"wokeuntil\":\""; s += wb; s += "\","; } }
     { long T = localMinNow(); s += "\"today\":"; s += String(T >= 0 ? T / 1440 : -1); s += ",";
       s += "\"ev\":\""; s += (curEvent >= 0 && curEvent < schN) ? jsonEsc(schName[curEvent]) : String(""); s += "\",";
@@ -6427,8 +6430,13 @@ void handleSet() {
   if (server.hasArg("alrep"))   { int v = server.arg("alrep").toInt(); if (v == 15 || v == 30 || v == 60) { alRep = v; prefs.putUChar("alRep", v); } }
   if (server.hasArg("wake")) {                                  // wake from standby for a while (0 = back to the schedule)
     int mins = server.arg("wake").toInt();
-    if (mins > 0 && mins <= 12 * 60 && clockSet) { wakeUntilU = (long)(clockNowMs() / 60000) + mins; strlcpy(pendingMark, "Woken from the phone", sizeof(pendingMark)); pendingMarkSet = true; toast("Awake", "from phone", 1500); }
-    else if (mins == 0) { wakeUntilU = -1; toast("Schedule", "back on", 1500); }
+    bool was = wakeForever || wakeUntilU >= 0;
+    if (mins == -1 || (mins > 0 && mins <= 12 * 60 && clockSet)) {   // -1 = stays on until "Back to the schedule"
+      wakeForever = mins == -1; wakeUntilU = wakeForever ? -1 : (long)(clockNowMs() / 60000) + mins;
+      prefs.putBool("wakeFv", wakeForever);  // kept through a power cut
+      if (!was && standby) { strlcpy(pendingMark, "Woken from the phone", sizeof(pendingMark)); pendingMarkSet = true; }
+      toast("Awake", "from phone", 1500);
+    } else if (mins == 0) { wakeUntilU = -1; wakeForever = false; prefs.putBool("wakeFv", false); toast("Schedule", "back on", 1500); }
   }
   if (server.hasArg("autoupd")) { autoUpd = server.arg("autoupd").toInt() != 0; prefs.putBool("autoUpd", autoUpd); }
   if (server.hasArg("alback"))  { alBack = server.arg("alback").toInt() != 0; prefs.putBool("alBack", alBack); }
@@ -6442,7 +6450,8 @@ void handleSet() {
     if (sendAlert(t, b, "default")) alLast = "Sending a test...";
     toast("Alerts", "Test", 1200);
   }
-  if (server.hasArg("schon")) { schEnabled = server.arg("schon").toInt() != 0; prefs.putBool("schon", schEnabled); }
+  if (server.hasArg("schon")) { schEnabled = server.arg("schon").toInt() != 0; prefs.putBool("schon", schEnabled);
+                               if (!schEnabled && wakeForever) { wakeForever = false; prefs.putBool("wakeFv", false); } }   // scheduler off: nothing to stay woken from
   // during a scheduled event with its own limit, a change made on the phone is also kept for after the event
   if (server.hasArg("limOn"))  { limOn = server.arg("limOn").toInt() != 0; if (limOverride) baseLimOn = limOn; limState = 0; savePrefs(); }
   if (server.hasArg("limDb"))  { limDb = constrain(server.arg("limDb").toInt(), 60, 125); if (limOverride) baseLimDb = limDb; limState = 0; savePrefs(); }
@@ -7389,7 +7398,7 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
   long U = clockSet ? (long)(clockNowMs() / 60000) : -1;          // UTC minute (see activeEventUtc for daylight saving)
   int ev = (scheduleActive() && U >= 0) ? activeEventUtc(U) : -1;
   if (wakeUntilU >= 0 && (U < 0 || U >= wakeUntilU || ev >= 0)) wakeUntilU = -1;   // wake time over (or an event took over)
-  bool want = scheduleActive() && U >= 0 && ev < 0 && wakeUntilU < 0;   // no clock = stay on
+  bool want = scheduleActive() && U >= 0 && ev < 0 && wakeUntilU < 0 && !wakeForever;   // no clock = stay on
   if (ev != curEvent) {                     // a new event started (or the last one finished, or the schedule was edited)
     bool edited = curEvent == -2;
     if (!(edited && ev >= 0 && ev == editEv && schLim[ev] == editLim)) { applyEventLimit(-1); applyEventLimit(ev); }   // same event, same limit: leave it
@@ -7403,7 +7412,7 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
   } else if (!want && standby) {
     Serial.println("Schedule: on");
     standby = false; newLogRequested = true;
-    wake(now); toast("On", wakeUntilU >= 0 ? "From the phone" : "Schedule", 2500);
+    wake(now); toast("On", wakeUntilU >= 0 || wakeForever ? "From the phone" : "Schedule", 2500);
   }
 }
 
@@ -11708,7 +11717,7 @@ bool autoInstall(const AutoRel& r) {        // download, check, switch; false = 
 bool autoWindowOk() {
   if (!clockSet) return false;
   if (scheduleActive()) {
-    if (!standby || wakeUntilU >= 0 || curEvent >= 0) return false;
+    if (!standby || wakeUntilU >= 0 || wakeForever || curEvent >= 0) return false;
     long U = (long)(clockNowMs() / 60000);
     for (int m = 5; m <= 60; m += 5) if (activeEventUtc(U + m) >= 0) return false;
     for (int m = 5; m <= 30; m += 5) if (activeEventUtc(U - m) >= 0) return false;
@@ -11817,6 +11826,7 @@ void setup() {
   if (!parseSchedule(prefs.getString("sch", ""))) schN = 0;
   schEnabled = prefs.getBool("schon", false);
   loadAlerts();
+  wakeForever = prefs.getBool("wakeFv", false);
   autoUpd = prefs.getBool("autoUpd", wiredModel); autoLast = prefs.getString("autoLast", "");   // on by default for installed (wired) meters
   Serial.printf("%s %s  serial %s\n", FW_TAG, FLASH_TAG, serialNo.c_str());   // e.g. POCKETSPL-FW PS-1 1.0.0  serial PSPL-0007
   fsOk = LittleFS.begin(true);             // flash storage for saved gig logs (formats itself the first time)
