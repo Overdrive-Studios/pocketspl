@@ -22,6 +22,7 @@ const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 #include "mbedtls/ecdsa.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/sha256.h"
+struct AutoRel { String v, file, sha; long size = -1; };   // an approved update (up here so Arduino's own declarations see it)
 
 // ---------- panel (Matrix Portal S3 pins, from Adafruit) ----------
 uint8_t rgbPins[]  = {42, 41, 40, 38, 39, 37};
@@ -456,7 +457,6 @@ bool validVer(const String& v) {
   for (unsigned i = 0; i < v.length(); i++) if (!(v[i] == '.' || (v[i] >= '0' && v[i] <= '9'))) return false;
   return true;
 }
-struct AutoRel { String v, file, sha; long size = -1; };
 AutoRel autoParse(const String& j) {
   AutoRel r; String v = jStr(j, "vs"), f = jStr(j, "fs"), h = jStr(j, "hs"), g = jStr(j, "gs"); long n = jLong(j, "ss");
   if (!validVer(v) || h.length() != 64 || n < 100000 || n > 4000000 || !f.length()) return r;
