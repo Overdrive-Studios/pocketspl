@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.102"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.103"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -213,6 +213,7 @@ void fmtLocalMin(long T, char* out, size_t n);
 bool parseSchedule(const String& in);
 // alerts (see "Alerts" further down)
 bool alOn = false, alBack = false;
+bool autoUpd = false; String autoLast;      // automatic updates (see "Automatic updates" further down)
 String alTopic, alLast;                     // ntfy topic, result of the last send
 int alHold = 5, alRep = 30;                 // minutes over before the first alert / minutes between repeats
 uint32_t alOverSince = 0, alLastAt = 0; bool alAlerted = false;
@@ -4592,6 +4593,8 @@ const char PAGE[] PROGMEM =
 "    <input type=\"file\" id=\"updFile\" accept=\".bin,application/octet-stream\" hidden>\n"
 "    <p class=\"note\" id=\"updNoOta\" hidden><b>This meter can't update itself yet.</b> Load the software once by USB with the <b>Partition Scheme</b> from the build guide. After that, updates work from here.</p>\n"
 "    <p class=\"note\">Updates keep your settings, calibration, saved networks and saved gigs. The meter restarts and starts a new gig log. Checking online needs the phone to have internet.</p>\n"
+"    <label class=\"check\"><input type=\"checkbox\" id=\"autoUpd\"> Install approved updates by itself</label>\n"
+"    <p class=\"note\">On venue WiFi with internet, the meter checks once a night between 3 and 5 am, only when no event is on and it's quiet, and installs an update once Overdrive has approved it. <span id=\"autoLast\"></span></p>\n"
 "  </div>\n"
 "\n"
 "  <div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
@@ -5455,6 +5458,7 @@ const char PAGE[] PROGMEM =
 "let alDirty=false;\n"
 "function renderAlerts(){\n"
 "  $(\"alOn\").checked=!!st.alon; $(\"alBack\").checked=!!st.alback;\n"
+"  $(\"autoUpd\").checked=!!st.autoupd; $(\"autoLast\").textContent=st.autolast?(\"Last: \"+st.autolast+\".\"):\"\";\n"
 "  document.querySelectorAll(\"#segAlHold button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===st.alhold));\n"
 "  document.querySelectorAll(\"#segAlRep button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===st.alrep));\n"
 "  if(!alDirty && document.activeElement!==$(\"alTopic\")){ $(\"alTopic\").value=st.altopic||\"\"; }\n"
@@ -5464,6 +5468,7 @@ const char PAGE[] PROGMEM =
 "}\n"
 "$(\"alTopic\").addEventListener(\"input\",()=>alDirty=true);\n"
 "$(\"alOn\").onchange=()=>set(\"alon=\"+($(\"alOn\").checked?1:0), $(\"alOn\").checked?\"Alerts on\":\"Alerts off\");\n"
+"$(\"autoUpd\").onchange=()=>set(\"autoupd=\"+($(\"autoUpd\").checked?1:0), $(\"autoUpd\").checked?\"Automatic updates on\":\"Automatic updates off\");\n"
 "$(\"alBack\").onchange=()=>set(\"alback=\"+($(\"alBack\").checked?1:0));\n"
 "document.querySelectorAll(\"#segAlHold button\").forEach(b=>b.onclick=()=>set(\"alhold=\"+b.dataset.v));\n"
 "document.querySelectorAll(\"#segAlRep button\").forEach(b=>b.onclick=()=>set(\"alrep=\"+b.dataset.v));\n"
@@ -6218,6 +6223,8 @@ void sendState() {
     if (nx >= 0) { fmtLocalMin(nx, cb, sizeof(cb)); s += "\"next\":\""; s += cb; s += "\","; }
   }
   s += "\"alon\":"; s += alOn ? "true," : "false,";
+  s += "\"autoupd\":"; s += autoUpd ? "true," : "false,";
+  s += "\"autolast\":\""; s += jsonEsc(autoLast); s += "\",";
   s += "\"alback\":"; s += alBack ? "true," : "false,";
   s += "\"alhold\":"; s += String(alHold); s += ",\"alrep\":"; s += String(alRep); s += ",";
   s += "\"altopic\":\""; s += jsonEsc(alTopic); s += "\",";
@@ -6411,6 +6418,7 @@ void handleSet() {
   if (server.hasArg("alnew"))   { alTopic = newTopic(); prefs.putString("alTopic", alTopic); }
   if (server.hasArg("alhold"))  { int v = server.arg("alhold").toInt(); if (v == 0 || v == 2 || v == 5 || v == 10) { alHold = v; prefs.putUChar("alHold", v); } }
   if (server.hasArg("alrep"))   { int v = server.arg("alrep").toInt(); if (v == 15 || v == 30 || v == 60) { alRep = v; prefs.putUChar("alRep", v); } }
+  if (server.hasArg("autoupd")) { autoUpd = server.arg("autoupd").toInt() != 0; prefs.putBool("autoUpd", autoUpd); }
   if (server.hasArg("alback"))  { alBack = server.arg("alback").toInt() != 0; prefs.putBool("alBack", alBack); }
   if (server.hasArg("alon"))    { alOn = server.arg("alon").toInt() != 0; prefs.putBool("alOn", alOn); alOverSince = 0; alAlerted = false;
                                   if (alOn && !limOn) { limOn = true; limState = 0; savePrefs(); }     // alerts use the limit alarm
@@ -11612,6 +11620,99 @@ void handleUpdateUpload() {
   }
 }
 
+// ================= Automatic updates (installed meters on venue WiFi with internet) =================
+// Nothing installs by itself until you approve it: the Workshop signs the exact update files with the PocketSPL key
+// and puts them with a small auto.json on the "auto" branch of the public repo. A meter with automatic updates on
+// looks once a night between 3 and 5 am, only when no scheduled event is running and the room is quiet. A newer
+// approved version is downloaded straight into the spare update slot; its size and SHA-256 must match the signed ones
+// (and it must carry this model's and board's tags) before the meter switches to it. Anything wrong: nothing changes,
+// and it tries again the next night.
+#define AUTO_BASE "https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/"
+uint32_t autoNextTry = 0; long autoDoneDay = -1;
+int jVal(const String& j, const char* key) {             // where the value of "key" starts in a flat JSON object, -1 = none
+  String k = String("\"") + key + "\""; int a = j.indexOf(k); if (a < 0) return -1;
+  a += k.length(); while (a < (int)j.length() && (j[a] == ' ' || j[a] == '\t' || j[a] == '\r' || j[a] == '\n')) a++;
+  if (a >= (int)j.length() || j[a] != ':') return -1;
+  a++; while (a < (int)j.length() && (j[a] == ' ' || j[a] == '\t' || j[a] == '\r' || j[a] == '\n')) a++;
+  return a;
+}
+String jStr(const String& j, const char* key) {
+  int a = jVal(j, key); if (a < 0 || j[a] != '"') return "";
+  int b = j.indexOf('"', a + 1); return b > a ? j.substring(a + 1, b) : String("");
+}
+long jNum(const String& j, const char* key) { int a = jVal(j, key); return a < 0 ? -1 : j.substring(a).toInt(); }
+// What an approved update for this board looks like, checked against the PocketSPL key. Empty v = nothing usable.
+struct AutoRel { String v, file, sha; long size = -1; };
+AutoRel autoParse(const String& j) {
+  AutoRel r; const char* b = (strcmp(BOARD_FLASH, "8MB") == 0) ? "8" : "4";
+  String v = jStr(j, "v"), f = jStr(j, (String("f") + b).c_str()), h = jStr(j, (String("h") + b).c_str()), g = jStr(j, (String("g") + b).c_str());
+  long n = jNum(j, (String("s") + b).c_str());
+  if (!validVersion(v) || h.length() != 64 || n < 100000 || n > 3342336) return r;
+  for (unsigned i = 0; i < f.length(); i++) { char c = f[i]; if (!(isalnum((unsigned char)c) || c == '-' || c == '.' || c == '_')) return r; }
+  if (!f.length() || !signedBy(String("PocketSPL|FW|") + v + "|" + BOARD_FLASH + "|" + n + "|" + h, g)) return r;
+  r.v = v; r.file = f; r.sha = h; r.size = n; return r;
+}
+void autoSay(const String& t) { autoLast = t; prefs.putString("autoLast", t); Serial.println("Auto update: " + t); }
+bool autoInstall(const AutoRel& r) {        // download, check, switch; false = nothing changed
+  NetworkClientSecure c; c.useBuiltinCACertBundle();
+  HTTPClient h; h.setTimeout(15000);
+  if (!h.begin(c, String(AUTO_BASE) + r.file)) { autoSay("Couldn't reach the update server"); return false; }
+  int code = h.GET();
+  if (code != 200 || h.getSize() != r.size) { h.end(); autoSay(String("Download refused (") + code + ")"); return false; }
+  if (!Update.begin(r.size)) { h.end(); autoSay(String("Couldn't start: ") + Update.errorString()); return false; }
+  tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
+  mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
+  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[2048]; long got = 0, drawn = 0; uint32_t last = millis();
+  drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT);
+  while (got < r.size && (int32_t)(millis() - last) < 20000) {
+    int n = st->available(); if (n <= 0) { delay(2); continue; }
+    n = st->readBytes(buf, min((long)sizeof(buf), min((long)n, r.size - got)));
+    if (n <= 0) continue;
+    last = millis(); mbedtls_sha256_update(&sc, buf, n); scanUpdTag(buf, n);
+    if (Update.write(buf, n) != (size_t)n) break;
+    got += n;
+    if (got - drawn >= 65536) { drawn = got; drawUpdateScreen("Updating", "Don't switch off", (int)(got * 99 / r.size), C_ACCENT); }
+  }
+  h.end();
+  uint8_t d[32]; mbedtls_sha256_finish(&sc, d); mbedtls_sha256_free(&sc);
+  char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
+  String why = got != r.size ? "the download stopped part way" : !r.sha.equalsIgnoreCase(hex) ? "the file didn't match the approved one"
+             : !(tagModel.seen && tagFlash.seen) ? "the file isn't for this meter" : "";
+  if (why.length() || !Update.end(true)) {
+    Update.abort(); if (!why.length()) why = String("it didn't check out: ") + Update.errorString();
+    drawUpdateScreen("Not updated", "Nothing was changed", -1, C_RED); lastFrameOk = false;
+    autoSay("v" + r.v + " not installed: " + why); return false;
+  }
+  char when[24] = ""; int wm = weekMinuteNow(); if (wm >= 0) fmtWeekMinute(wm, when, sizeof(when));
+  autoSay("Updated to v" + r.v + (when[0] ? String(" (") + when + ")" : String("")));
+  drawUpdateScreen("Updated", "Restarting", 100, C_GREEN);
+  return true;
+}
+void autoUpdTick(uint32_t now) {
+  if (!autoUpd || !netOnline() || !clockSet || updBusy || calState != CAL_IDLE) return;
+  if (autoNextTry && (int32_t)(now - autoNextTry) < 0) return;
+  autoNextTry = now + 10UL * 60000;                         // look again in 10 minutes at the most
+  long T = localMinNow(); if (T < 0) return;
+  long day = T / 1440, m = T % 1440;
+  if (m < 180 || m >= 300 || day == autoDoneDay) return;   // 3 to 5 am, once a night
+  if (curEvent >= 0 || snapFastDb() >= 75.0f) return;      // an event is on, or someone's there: not now
+  if (ESP.getFreeHeap() < 60000 || heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 40000) { autoSay("Skipped tonight: not enough free memory"); autoDoneDay = day; return; }
+  autoDoneDay = day;                                        // one go per night, whatever happens
+  String j;
+  {
+    NetworkClientSecure c; c.useBuiltinCACertBundle();
+    HTTPClient h; h.setTimeout(10000);
+    if (h.begin(c, String(AUTO_BASE) + "auto.json")) { int code = h.GET(); if (code == 200 && h.getSize() < 4096) j = h.getString(); h.end(); }
+  }
+  if (!j.length()) return;                                  // offline tonight: quietly try tomorrow
+  AutoRel r = autoParse(j);
+  if (!r.v.length()) { autoSay("The approved update didn't check out (signature)"); return; }
+  if (verCmp(r.v, FW_VERSION) <= 0) return;                // already up to date
+  if (!otaReady()) { autoSay("This meter has no room for updates (load it once by USB)"); return; }
+  saveCurrentLog(true);
+  if (autoInstall(r)) { server.stop(); delay(500); ESP.restart(); }
+}
+
 void handleUpdateDone() {
   String s = updOk ? String("{\"ok\":true}")
                    : "{\"ok\":false,\"err\":\"" + jsonEsc(updErr.length() ? updErr : String("No file arrived.")) + "\"}";
@@ -11683,6 +11784,7 @@ void setup() {
   if (!parseSchedule(prefs.getString("sch", ""))) schN = 0;
   schEnabled = prefs.getBool("schon", false);
   loadAlerts();
+  autoUpd = prefs.getBool("autoUpd", wiredModel); autoLast = prefs.getString("autoLast", "");   // on by default for installed (wired) meters
   Serial.printf("%s %s  serial %s\n", FW_TAG, FLASH_TAG, serialNo.c_str());   // e.g. POCKETSPL-FW PS-1 1.0.0  serial PSPL-0007
   fsOk = LittleFS.begin(true);             // flash storage for saved gig logs (formats itself the first time)
   if (!fsOk) Serial.println("Storage: not available (check Tools > Partition Scheme)");
@@ -11818,6 +11920,7 @@ void loop() {
   if (wiredModel && !scheduleActive()) checkNightOver();   // with a schedule, each session is its own log
   scheduleTick(now);
   alertTick(now);
+  autoUpdTick(now);
 
   // ---- Button ----
   int m = pollButton(btn);
