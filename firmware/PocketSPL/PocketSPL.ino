@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.104"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.105"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -7403,7 +7403,7 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
   } else if (!want && standby) {
     Serial.println("Schedule: on");
     standby = false; newLogRequested = true;
-    wake(now); toast("On", "Schedule", 2500);
+    wake(now); toast("On", wakeUntilU >= 0 ? "From the phone" : "Schedule", 2500);
   }
 }
 
@@ -11342,8 +11342,9 @@ void drawFrame(uint32_t now) {             // draw whichever screen is showing a
   takeSnapshot();
   evalLimit(now);
   bool clean = theme == TH_CLEAN;
-  if (standby) { if (clean) clStandby(now); else drawStandby(now); }
-  else if (calState != CAL_IDLE) { if (clean) clCalibration(now); else drawCalibration(now); }
+  // calibrating shows even in standby (the screen would look dead otherwise)
+  if (calState != CAL_IDLE) { if (clean) clCalibration(now); else drawCalibration(now); }
+  else if (standby) { if (clean) clStandby(now); else drawStandby(now); }
   else if (rMode == R_GIG) { if (clean) clGig(now); else drawGig(now); }
   else { if (clean) clMeter(now, snapDb(), snapFastDb()); else drawMeter(now, snapDb(), snapFastDb()); }
   if (pushServe) pushCanvasServed(); else pushCanvas();
@@ -12025,7 +12026,7 @@ void loop() {
     if (idle && !dimmed) dimmed = true;
     else if (!idle && dimmed) dimmed = false;
     bool off = dimmed && ssMode == 0, dim = dimmed && ssMode == 1;
-    if (standby) { off = !(standbyShowUntil && (int32_t)(now - standbyShowUntil) < 0); dim = false; }
+    if (standby) { off = calState == CAL_IDLE && !(standbyShowUntil && (int32_t)(now - standbyShowUntil) < 0); dim = false; }
     applyScreen(off, dim, tNow, false);
   }
 
