@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "1.1.103"                 // software (firmware) version: change this for every release
+#define FW_VERSION "1.1.104"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -203,6 +203,7 @@ int curEvent = -1, editEv = -1; uint8_t editLim = 0; char pendingMark[28] = ""; 
 bool schEnabled = false;
 volatile bool standby = false;              // outside the schedule: no logging, screen dark
 uint32_t standbyShowUntil = 0;              // a press in standby shows the standby screen for a few seconds
+long wakeUntilU = -1;                       // woken from the phone: on (logging, sign showing) until this UTC minute
 int weekMinuteNow();
 void fmtWeekMinute(int wm, char* out, size_t n);
 String scheduleString();
@@ -214,6 +215,7 @@ bool parseSchedule(const String& in);
 // alerts (see "Alerts" further down)
 bool alOn = false, alBack = false;
 bool autoUpd = false; String autoLast;      // automatic updates (see "Automatic updates" further down)
+bool autoSignOk = false; uint32_t autoSignAt = 0;   // the stage signs may update now (told to them in /api/live)
 String alTopic, alLast;                     // ntfy topic, result of the last send
 int alHold = 5, alRep = 30;                 // minutes over before the first alert / minutes between repeats
 uint32_t alOverSince = 0, alLastAt = 0; bool alAlerted = false;
@@ -4594,7 +4596,7 @@ const char PAGE[] PROGMEM =
 "    <p class=\"note\" id=\"updNoOta\" hidden><b>This meter can't update itself yet.</b> Load the software once by USB with the <b>Partition Scheme</b> from the build guide. After that, updates work from here.</p>\n"
 "    <p class=\"note\">Updates keep your settings, calibration, saved networks and saved gigs. The meter restarts and starts a new gig log. Checking online needs the phone to have internet.</p>\n"
 "    <label class=\"check\"><input type=\"checkbox\" id=\"autoUpd\"> Install approved updates by itself</label>\n"
-"    <p class=\"note\">On venue WiFi with internet, the meter checks once a night between 3 and 5 am, only when no event is on and it's quiet, and installs an update once Overdrive has approved it. <span id=\"autoLast\"></span></p>\n"
+"    <p class=\"note\">On venue WiFi with internet, the meter installs an update once Overdrive has approved it, while the venue is closed (outside the scheduled events, or 3 to 5 am without a schedule) and it's quiet. Its stage signs update at the same time. <span id=\"autoLast\"></span></p>\n"
 "  </div>\n"
 "\n"
 "  <div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
@@ -4626,6 +4628,7 @@ const char PAGE[] PROGMEM =
 "    <p class=\"note\" id=\"schLocked\" hidden>The Scheduler is a plugin. Unlock it on the Plugins page (Settings → Plugins).</p>\n"
 "    <div id=\"schBody\">\n"
 "    <p class=\"note\" id=\"schState\"></p>\n"
+"    <div class=\"schbtns\" id=\"wakeBtns\" hidden><button class=\"btn\" type=\"button\" data-wake=\"60\">Wake for 1 hour</button><button class=\"btn\" type=\"button\" data-wake=\"180\">Wake for 3 hours</button><button class=\"btn\" type=\"button\" data-wake=\"0\" id=\"wakeEnd\" hidden>Back to the schedule</button></div>\n"
 "    <div data-lock>\n"
 "    <label class=\"check\"><input type=\"checkbox\" id=\"schOn\"> Turn on and off by itself</label>\n"
 "    <div id=\"schList\"></div>\n"
@@ -5468,6 +5471,7 @@ const char PAGE[] PROGMEM =
 "}\n"
 "$(\"alTopic\").addEventListener(\"input\",()=>alDirty=true);\n"
 "$(\"alOn\").onchange=()=>set(\"alon=\"+($(\"alOn\").checked?1:0), $(\"alOn\").checked?\"Alerts on\":\"Alerts off\");\n"
+"document.querySelectorAll(\"[data-wake]\").forEach(b=>b.onclick=()=>set(\"wake=\"+b.dataset.wake, b.dataset.wake===\"0\"?\"Back to the schedule\":\"Awake\"));\n"
 "$(\"autoUpd\").onchange=()=>set(\"autoupd=\"+($(\"autoUpd\").checked?1:0), $(\"autoUpd\").checked?\"Automatic updates on\":\"Automatic updates off\");\n"
 "$(\"alBack\").onchange=()=>set(\"alback=\"+($(\"alBack\").checked?1:0));\n"
 "document.querySelectorAll(\"#segAlHold button\").forEach(b=>b.onclick=()=>set(\"alhold=\"+b.dataset.v));\n"
@@ -5550,7 +5554,9 @@ const char PAGE[] PROGMEM =
 "  let t=\"\";\n"
 "  if(st.schon && st.sch){ t = !st.clk ? \"Waiting for the time: it stays on until it knows it.\" : st.standby ? \"Standby now. Comes on \"+(st.next||\"--\")+\".\" : \"On now\"+(st.ev?\": \"+st.ev:\"\")+(st.evlim&&st.lim?(st.lim.on?\" (limit \"+st.lim.db+\" dB)\":\" (no limit alarm)\"):\"\")+(st.next?\". Goes to standby \"+st.next+\".\":\".\"); }\n"
 "  else t = \"Off: the meter runs all the time.\";\n"
+"  if(st.wokeuntil) t=\"Woken from the phone: on until \"+st.wokeuntil+\", then back to the schedule.\";\n"
 "  $(\"schState\").textContent=t;\n"
+"  $(\"wakeBtns\").hidden=!(st.schon&&st.sch&&st.clk&&(st.standby||st.wokeuntil)); $(\"wakeEnd\").hidden=!st.wokeuntil;\n"
 "  $(\"schClock\").textContent = st.clk ? \"Meter clock: \"+st.clock+\". Set from the internet on the venue's WiFi, and by this phone.\" : \"The meter doesn't know the time yet. It gets it from the internet on the venue's WiFi, or from this phone.\";\n"
 "}\n"
 "$(\"schAdd\").onclick=()=>{ if(!schRows) schRows=[]; const last=schRows[schRows.length-1]; schRows.push(last&&!last.date?{d:(last.d+1)%7,date:0,on:last.on,off:last.off,lim:last.lim,name:\"\"}:{d:5,date:0,on:1110,off:120,lim:255,name:\"\"}); schDirty=true; schDraw(); };\n"
@@ -6216,6 +6222,7 @@ void sendState() {
     s += "\"schon\":"; s += schEnabled ? "true," : "false,";
     s += "\"sch\":\""; s += jsonEsc(scheduleString()); s += "\",";
     s += "\"standby\":"; s += standby ? "true," : "false,";
+    if (wakeUntilU >= 0) { long T = localMinNow(); if (T >= 0) { char wb[24]; fmtLocalMin(T + (wakeUntilU - (long)(clockNowMs() / 60000)), wb, sizeof(wb)); s += "\"wokeuntil\":\""; s += wb; s += "\","; } }
     { long T = localMinNow(); s += "\"today\":"; s += String(T >= 0 ? T / 1440 : -1); s += ",";
       s += "\"ev\":\""; s += (curEvent >= 0 && curEvent < schN) ? jsonEsc(schName[curEvent]) : String(""); s += "\",";
       s += "\"evlim\":"; s += limOverride ? "true," : "false,"; }
@@ -6294,7 +6301,7 @@ void sendState() {
 }
 
 // Settings lock: these need the PIN when the meter is locked. Weighting, response, Reset MAX + Leq and markers don't.
-const char* const PROTECTED_ARGS[] = {"bright", "amber", "red", "cal", "cal94", "fcalback", "wifi", "limOn", "limDb", "limWin", "limW", "limAmb", "venSave", "venUse", "venDel", "venOff",
+const char* const PROTECTED_ARGS[] = {"bright", "amber", "red", "cal", "cal94", "fcalback", "wifi", "limOn", "limDb", "limWin", "limW", "limAmb", "autoupd", "wake", "venSave", "venUse", "venDel", "venOff",
                                       "ss", "sssecs", "ssmode", "sswake", "apname", "apdefault", "wifiauto", "newlog", "lockset", "lockoff", "factory", "restart", "sch", "schon", "alon", "altopic", "alhold", "alrep", "alback", "altest", "alnew", "mtxon", "mtxip", "mtxmodel", "mtxtgt", "mtxidx", "mtxstep", "mtxmax", "mtxrec", "mtxadr", "mixon", "mixkind", "mixip", "mixtgt", "mixidx", "mixstep", "mixmax", "mixrec", "mixch", "mixname", "mixuser", "mixpin", "mixadr"};
 int verCmp(const String& a, const String& b) {   // compares "1.0.10" with "1.0.9" the right way
   int pa[3] = {0, 0, 0}, pb[3] = {0, 0, 0};
@@ -6418,6 +6425,11 @@ void handleSet() {
   if (server.hasArg("alnew"))   { alTopic = newTopic(); prefs.putString("alTopic", alTopic); }
   if (server.hasArg("alhold"))  { int v = server.arg("alhold").toInt(); if (v == 0 || v == 2 || v == 5 || v == 10) { alHold = v; prefs.putUChar("alHold", v); } }
   if (server.hasArg("alrep"))   { int v = server.arg("alrep").toInt(); if (v == 15 || v == 30 || v == 60) { alRep = v; prefs.putUChar("alRep", v); } }
+  if (server.hasArg("wake")) {                                  // wake from standby for a while (0 = back to the schedule)
+    int mins = server.arg("wake").toInt();
+    if (mins > 0 && mins <= 12 * 60 && clockSet) { wakeUntilU = (long)(clockNowMs() / 60000) + mins; strlcpy(pendingMark, "Woken from the phone", sizeof(pendingMark)); pendingMarkSet = true; toast("Awake", "from phone", 1500); }
+    else if (mins == 0) { wakeUntilU = -1; toast("Schedule", "back on", 1500); }
+  }
   if (server.hasArg("autoupd")) { autoUpd = server.arg("autoupd").toInt() != 0; prefs.putBool("autoUpd", autoUpd); }
   if (server.hasArg("alback"))  { alBack = server.arg("alback").toInt() != 0; prefs.putBool("alBack", alBack); }
   if (server.hasArg("alon"))    { alOn = server.arg("alon").toInt() != 0; prefs.putBool("alOn", alOn); alOverSince = 0; alAlerted = false;
@@ -7376,7 +7388,8 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
   }
   long U = clockSet ? (long)(clockNowMs() / 60000) : -1;          // UTC minute (see activeEventUtc for daylight saving)
   int ev = (scheduleActive() && U >= 0) ? activeEventUtc(U) : -1;
-  bool want = scheduleActive() && U >= 0 && ev < 0;                // no clock = stay on
+  if (wakeUntilU >= 0 && (U < 0 || U >= wakeUntilU || ev >= 0)) wakeUntilU = -1;   // wake time over (or an event took over)
+  bool want = scheduleActive() && U >= 0 && ev < 0 && wakeUntilU < 0;   // no clock = stay on
   if (ev != curEvent) {                     // a new event started (or the last one finished, or the schedule was edited)
     bool edited = curEvent == -2;
     if (!(edited && ev >= 0 && ev == editEv && schLim[ev] == editLim)) { applyEventLimit(-1); applyEventLimit(ev); }   // same event, same limit: leave it
@@ -8333,6 +8346,7 @@ void handleLive() {
            w == W_A ? 'A' : w == W_C ? 'C' : 'Z', LIM_WIN_NAME[k], have && rollFull(k) ? "true" : "false",
            micFaulty() ? "true" : "false", standby ? "true" : "false", live && f > OVERLOAD_DB ? "true" : "false");
   s += t;
+  if (autoSignOk) s += "\"au\":true,";                     // stage signs: a good time to install an approved update
   s += "\"ven\":\""; s += jsonEsc(vn); s += "\",\"name\":\""; s += jsonEsc(apName); s += "\"}";
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Cache-Control", "no-store");
@@ -11688,14 +11702,32 @@ bool autoInstall(const AutoRel& r) {        // download, check, switch; false = 
   drawUpdateScreen("Updated", "Restarting", 100, C_GREEN);
   return true;
 }
+// When an update may go in. With a schedule: any time the venue is closed (standby), not within an hour before the
+// next event or half an hour after the last one, and not while woken from the phone. Without one: 3 to 5 am.
+bool autoWindowOk() {
+  if (!clockSet) return false;
+  if (scheduleActive()) {
+    if (!standby || wakeUntilU >= 0 || curEvent >= 0) return false;
+    long U = (long)(clockNowMs() / 60000);
+    for (int m = 5; m <= 60; m += 5) if (activeEventUtc(U + m) >= 0) return false;
+    for (int m = 5; m <= 30; m += 5) if (activeEventUtc(U - m) >= 0) return false;
+    return true;
+  }
+  long T = localMinNow(); if (T < 0) return false;
+  long m = T % 1440; return m >= 180 && m < 300;
+}
 void autoUpdTick(uint32_t now) {
+  if (now - autoSignAt >= 60000 || !autoSignAt) {           // once a minute
+    autoSignAt = now | 1;
+    autoSignOk = autoUpd && netOnline() && autoWindowOk() && snapFastDb() < 75.0f;
+  }
   if (!autoUpd || !netOnline() || !clockSet || updBusy || calState != CAL_IDLE) return;
   if (autoNextTry && (int32_t)(now - autoNextTry) < 0) return;
   autoNextTry = now + 10UL * 60000;                         // look again in 10 minutes at the most
   long T = localMinNow(); if (T < 0) return;
-  long day = T / 1440, m = T % 1440;
-  if (m < 180 || m >= 300 || day == autoDoneDay) return;   // 3 to 5 am, once a night
-  if (curEvent >= 0 || snapFastDb() >= 75.0f) return;      // an event is on, or someone's there: not now
+  long day = T / 1440;
+  if (day == autoDoneDay || !autoWindowOk()) return;       // once a day, only while the venue is closed
+  if (snapFastDb() >= 75.0f) return;                        // someone's there: not now
   if (ESP.getFreeHeap() < 60000 || heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 40000) { autoSay("Skipped tonight: not enough free memory"); autoDoneDay = day; return; }
   autoDoneDay = day;                                        // one go per night, whatever happens
   String j;

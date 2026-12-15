@@ -7,7 +7,7 @@
 //   RESTART     the board's reset button
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
-#define SIGN_VERSION "1.0.5"
+#define SIGN_VERSION "1.0.6"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -18,6 +18,10 @@ const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 #include <Preferences.h>
 #include <Update.h>
 #include <Adafruit_Protomatter.h>
+#include <NetworkClientSecure.h>
+#include "mbedtls/ecdsa.h"
+#include "mbedtls/ecp.h"
+#include "mbedtls/sha256.h"
 
 // ---------- panel (Matrix Portal S3 pins, from Adafruit) ----------
 uint8_t rgbPins[]  = {42, 41, 40, 38, 39, 37};
@@ -157,7 +161,7 @@ void paint() {
     case S_FIND:    textLines("FINDING", "METER", nullptr, cGrey()); break;
     case S_NOSIG:   textLines("NO", "SIGNAL", nullptr, cGrey()); break;
     case S_FAULT:   textLines("CHECK", "MIC", nullptr, cGrey()); break;
-    case S_STANDBY: textLines("STANDBY", nullptr, nullptr, cGrey()); break;
+    case S_STANDBY: break;                        // the venue's closed (meter in standby): the panel stays dark
     case S_LEVEL: {
       uint16_t c = held == 2 ? cRed() : held == 1 ? cAmber() : held == 0 ? cGreen() : cGrey();
       int v = haveLevel ? constrain((int)lroundf(level), 0, 199) : -1;
@@ -392,6 +396,118 @@ void setup() {
 
 bool mdnsUp = false;
 uint32_t lastPoll = 0, lastPaint = 0;
+// ---------- automatic updates (approved in the Workshop, signed with the PocketSPL key) ----------
+// The meter says when it's a good time ("au" in its live reading: automatic updates on, venue closed, quiet). Then
+// the sign fetches auto.json from the public repo's "auto" branch, checks the signature for the sign's file, and if
+// it's newer downloads it straight into the spare slot. The file's size and SHA-256 must match the signed ones (and
+// it must be stage sign software) before the sign switches to it. Anything wrong: nothing changes.
+#define AUTO_BASE "https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/"
+static const uint8_t LIC_PUB[65] = { 0x04, 0x01, 0x85, 0x62, 0x5e, 0x91, 0x6f, 0x7e, 0x80, 0xed, 0xbb, 0xc3, 0x3c, 0x95, 0x34, 0x99, 0x46, 0xcc, 0x50, 0xcf, 0x6d, 0x45, 0xe1, 0x90, 0xfc, 0x3c, 0x7c, 0xaf, 0xf6, 0xaf, 0xbf, 0x56, 0x10, 0x27, 0x49, 0x95, 0x62, 0x1c, 0x5d, 0x98, 0xfa, 0x0c, 0xee, 0xd0, 0x2e, 0x7a, 0xde, 0xf1, 0x56, 0xa2, 0x5c, 0x65, 0x32, 0xcc, 0x1f, 0xf8, 0x92, 0x6f, 0x30, 0x42, 0x53, 0x48, 0xd8, 0xb9, 0xf5 };
+static const uint8_t LIC_PUB2[65] = { 0x04, 0x4e, 0x0a, 0xa4, 0x7e, 0x74, 0xc5, 0x39, 0x9a, 0xda, 0x64, 0x14, 0xa3, 0x27, 0x0d, 0x73, 0x56, 0xe5, 0xa6, 0x96, 0xb0, 0x42, 0x5f, 0x17, 0xb7, 0x55, 0x74, 0xe2, 0x8a, 0xf6, 0x6b, 0x6e, 0x93, 0xcb, 0x87, 0xb0, 0xca, 0x0e, 0x89, 0xe6, 0x42, 0xe2, 0x36, 0xe5, 0x06, 0xb0, 0x9d, 0x2c, 0xfa, 0x12, 0xe0, 0x5a, 0xfb, 0x8c, 0x4e, 0xf1, 0xcb, 0x4b, 0x6f, 0x84, 0x6e, 0x99, 0x73, 0xfe, 0xaa };   // second licence key (Dec 2026): codes from either key are valid
+int b64urlDecode(const String& in, uint8_t* out, int max) {
+  int n = 0; uint32_t acc = 0; int bits = 0;
+  for (unsigned i = 0; i < in.length(); i++) {
+    char c = in[i]; int v;
+    if (c >= 'A' && c <= 'Z') v = c - 'A'; else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+    else if (c >= '0' && c <= '9') v = c - '0' + 52; else if (c == '-' || c == '+') v = 62; else if (c == '_' || c == '/') v = 63;
+    else if (c == '=' || c == ' ' || c == '\n' || c == '\r') continue; else return -1;
+    acc = (acc << 6) | v; bits += 6;
+    if (bits >= 8) { bits -= 8; if (n >= max) return -1; out[n++] = (acc >> bits) & 0xFF; }
+  }
+  return n;
+}
+bool signedBy(const String& msg, const String& code) {   // a P-256 signature of msg from one of the PocketSPL keys
+  uint8_t sig[64];
+  if (b64urlDecode(code, sig, 64) != 64) return false;
+  uint8_t h[32];
+  if (mbedtls_sha256((const unsigned char*)msg.c_str(), msg.length(), h, 0) != 0) return false;
+  mbedtls_ecp_group grp; mbedtls_ecp_point Q; mbedtls_mpi r, s;
+  mbedtls_ecp_group_init(&grp); mbedtls_ecp_point_init(&Q); mbedtls_mpi_init(&r); mbedtls_mpi_init(&s);
+  bool ok = false;
+  if (mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0
+      && mbedtls_mpi_read_binary(&r, sig, 32) == 0 && mbedtls_mpi_read_binary(&s, sig + 32, 32) == 0) {
+    const uint8_t* keys[2] = {LIC_PUB, LIC_PUB2};
+    for (int k = 0; k < 2 && !ok; k++)
+      ok = mbedtls_ecp_point_read_binary(&grp, &Q, keys[k], 65) == 0 && mbedtls_ecdsa_verify(&grp, h, 32, &Q, &r, &s) == 0;
+  }
+  mbedtls_mpi_free(&r); mbedtls_mpi_free(&s); mbedtls_ecp_point_free(&Q); mbedtls_ecp_group_free(&grp);
+  return ok;
+}
+int jVal(const String& j, const char* key) {             // where the value of "key" starts in a flat JSON object, -1 = none
+  String k = String("\"") + key + "\""; int a = j.indexOf(k); if (a < 0) return -1;
+  a += k.length(); while (a < (int)j.length() && (j[a] == ' ' || j[a] == '\t' || j[a] == '\r' || j[a] == '\n')) a++;
+  if (a >= (int)j.length() || j[a] != ':') return -1;
+  a++; while (a < (int)j.length() && (j[a] == ' ' || j[a] == '\t' || j[a] == '\r' || j[a] == '\n')) a++;
+  return a;
+}
+String jStr(const String& j, const char* key) {
+  int a = jVal(j, key); if (a < 0 || j[a] != '"') return "";
+  int b = j.indexOf('"', a + 1); return b > a ? j.substring(a + 1, b) : String("");
+}
+long jLong(const String& j, const char* key) { int a = jVal(j, key); return a < 0 ? -1 : j.substring(a).toInt(); }
+int verCmp(const String& a, const String& b) {
+  int x[3] = {0, 0, 0}, y[3] = {0, 0, 0};
+  sscanf(a.c_str(), "%d.%d.%d", &x[0], &x[1], &x[2]); sscanf(b.c_str(), "%d.%d.%d", &y[0], &y[1], &y[2]);
+  for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] > y[i] ? 1 : -1;
+  return 0;
+}
+bool validVer(const String& v) {
+  if (v.length() < 1 || v.length() > 11) return false;
+  for (unsigned i = 0; i < v.length(); i++) if (!(v[i] == '.' || (v[i] >= '0' && v[i] <= '9'))) return false;
+  return true;
+}
+struct AutoRel { String v, file, sha; long size = -1; };
+AutoRel autoParse(const String& j) {
+  AutoRel r; String v = jStr(j, "vs"), f = jStr(j, "fs"), h = jStr(j, "hs"), g = jStr(j, "gs"); long n = jLong(j, "ss");
+  if (!validVer(v) || h.length() != 64 || n < 100000 || n > 4000000 || !f.length()) return r;
+  for (unsigned i = 0; i < f.length(); i++) { char c = f[i]; if (!(isalnum((unsigned char)c) || c == '-' || c == '.' || c == '_')) return r; }
+  if (!signedBy(String("PocketSPL|SIGN|") + v + "|" + n + "|" + h, g)) return r;
+  r.v = v; r.file = f; r.sha = h; r.size = n; return r;
+}
+uint32_t autoTriedAt = 0; String autoLast;
+bool autoGet(const String& url, String& out) {
+  NetworkClientSecure c; c.useBuiltinCACertBundle(); HTTPClient h; h.setTimeout(10000);
+  if (!h.begin(c, url)) return false;
+  int code = h.GET(); bool ok = code == 200 && h.getSize() > 0 && h.getSize() < 4096;
+  if (ok) out = h.getString();
+  h.end(); return ok;
+}
+void autoUpdate() {                                // called when the meter says now's a good time
+  if (autoTriedAt && millis() - autoTriedAt < 6UL * 3600000) return;   // at most every 6 hours
+  autoTriedAt = millis() | 1;
+  String j; if (!autoGet(String(AUTO_BASE) + "auto.json", j)) return;
+  AutoRel r = autoParse(j);
+  if (!r.v.length()) { autoLast = "approved update didn't check out"; return; }
+  if (verCmp(r.v, SIGN_VERSION) <= 0) return;      // up to date
+  NetworkClientSecure c; c.useBuiltinCACertBundle(); HTTPClient h; h.setTimeout(15000);
+  if (!h.begin(c, String(AUTO_BASE) + r.file)) return;
+  int code = h.GET();
+  if (code != 200 || h.getSize() != r.size || !Update.begin(r.size)) { h.end(); autoLast = String("download refused (") + code + ")"; return; }
+  updating = true; updGot = 0; updTotal = r.size; updPaint();
+  mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
+  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[4096]; bool sawId = false; String tail; uint32_t last = millis(), drawn = 0;
+  while ((long)updGot < r.size && millis() - last < 20000) {
+    int n = st->available(); if (n <= 0) { delay(2); continue; }
+    n = st->readBytes(buf, min((size_t)sizeof(buf), min((size_t)n, (size_t)(r.size - updGot))));
+    if (n <= 0) continue;
+    last = millis();
+    if (updGot == 0 && buf[0] != 0xE9) break;
+    if (!sawId) { String w = tail; for (int i = 0; i < n; i++) w += (char)(buf[i] ? buf[i] : 1); if (w.indexOf("POCKETSPL-FW SIGN ") >= 0) sawId = true; tail = w.substring(w.length() > 24 ? w.length() - 24 : 0); }
+    mbedtls_sha256_update(&sc, buf, n);
+    if (Update.write(buf, n) != (size_t)n) break;
+    updGot += n;
+    if (updGot - drawn >= 65536) { drawn = updGot; updPaint(); }
+  }
+  h.end();
+  uint8_t d[32]; mbedtls_sha256_finish(&sc, d); mbedtls_sha256_free(&sc);
+  char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
+  bool good = (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId;
+  if (!good || !Update.end(true)) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
+  Serial.println("Auto update: installed v" + r.v + ", restarting");
+  matrix.fillScreen(0); textLines("UPDATED", nullptr, nullptr, cGreen()); matrix.show(); delay(1500);
+  ESP.restart();
+}
+
 void loop() {
   uint32_t now = millis();
   buttons();
@@ -419,7 +535,7 @@ void loop() {
     } else if (now - lastPoll >= 300) {
       lastPoll = now;
       String b;
-      if (getLive(meterIp, b, 1500)) { fails = 0; lastGoodAt = millis(); takeReading(b); }
+      if (getLive(meterIp, b, 1500)) { fails = 0; lastGoodAt = millis(); takeReading(b); if (jTrue(b, "au")) autoUpdate(); }
       else if (++fails >= 3) { show = S_NOSIG; held = -1; }
       if (fails >= 10) { haveMeter = false; lastFindAt = 0; }     // meter may have a new address: look again
     }
