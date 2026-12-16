@@ -130,6 +130,44 @@ jobs:
               curl -fsS -o "site/fw/$F" "https://overdrive-studios.github.io/pocketspl/fw/$F" || rm -f "site/fw/$F"
             done
           fi
+          # the version archive: the Workshop lets you pick which version installed meters and signs get. Keeps the
+          # newest 12 meter and 12 sign versions (app files only, that's all an over-the-air update needs).
+          SITE=https://overdrive-studios.github.io/pocketspl
+          mkdir -p site/fw/arc
+          OLD=$(curl -fsS "$SITE/versions.json?r=$GITHUB_RUN_ID" || echo '{"meter":[],"sign":[]}')
+          echo "$OLD" | jq -e '.meter and .sign' >/dev/null 2>&1 || OLD='{"meter":[],"sign":[]}'
+          # first run: start the archive with the earlier versions the site still has (the previous live one, and the
+          # version before this one in NOTES.txt), so there's something to pick from straight away
+          if [ "$(echo "$OLD" | jq '.meter|length')" = 0 ]; then
+            for PV in $(printf '%s\n' "$PREV" "$(sed -n 2p firmware/NOTES.txt | grep -oP '^v\K[0-9]+\.[0-9]+\.[0-9]+')" | grep -v "^$VER$" | grep . | sort -u); do
+              [ -f "site/fw/PocketSPL-$PV.bin" ] || curl -fsS -o "site/fw/arc/PocketSPL-$PV-8mb.bin" "$SITE/fw/PocketSPL-$PV.bin" || rm -f "site/fw/arc/PocketSPL-$PV-8mb.bin"
+              [ -f "site/fw/PocketSPL-$PV.bin" ] && cp "site/fw/PocketSPL-$PV.bin" "site/fw/arc/PocketSPL-$PV-8mb.bin"
+              [ -f "site/fw/PocketSPL-$PV-4mb.bin" ] && cp "site/fw/PocketSPL-$PV-4mb.bin" "site/fw/arc/PocketSPL-$PV-4mb.bin" || curl -fsS -o "site/fw/arc/PocketSPL-$PV-4mb.bin" "$SITE/fw/PocketSPL-$PV-4mb.bin" || rm -f "site/fw/arc/PocketSPL-$PV-4mb.bin"
+              if [ -f "site/fw/arc/PocketSPL-$PV-8mb.bin" ] && [ -f "site/fw/arc/PocketSPL-$PV-4mb.bin" ] && grep -q "POCKETSPL-FW PS-1 $PV" "site/fw/arc/PocketSPL-$PV-8mb.bin"; then
+                PN=$(grep -m1 "^v$PV " firmware/NOTES.txt | sed "s/^v$PV - //" || true)
+                OLD=$(echo "$OLD" | jq --arg v "$PV" --arg n "$PN" --argjson s8 $(stat -c%s "site/fw/arc/PocketSPL-$PV-8mb.bin") --argjson s4 $(stat -c%s "site/fw/arc/PocketSPL-$PV-4mb.bin") \
+                  '.meter+=[{v:$v,notes:$n,url8:("fw/arc/PocketSPL-"+$v+"-8mb.bin"),size8:$s8,url4:("fw/arc/PocketSPL-"+$v+"-4mb.bin"),size4:$s4}]')
+              else rm -f "site/fw/arc/PocketSPL-$PV-8mb.bin" "site/fw/arc/PocketSPL-$PV-4mb.bin"; fi
+            done
+          fi
+          cp "site/fw/PocketSPL-$VER.bin" "site/fw/arc/PocketSPL-$VER-8mb.bin"; cp "site/fw/PocketSPL-$VER-4mb.bin" "site/fw/arc/PocketSPL-$VER-4mb.bin"
+          cp "site/fw/Sign-$SVER.bin" "site/fw/arc/Sign-$SVER.bin"
+          MN=$(grep -m1 "^v$VER " firmware/NOTES.txt | sed "s/^v$VER - //" || true)
+          NEW=$(echo "$OLD" | jq --arg v "$VER" --arg n "$MN" --argjson s8 $(stat -c%s "site/fw/arc/PocketSPL-$VER-8mb.bin") --argjson s4 $(stat -c%s "site/fw/arc/PocketSPL-$VER-4mb.bin") \
+               --arg sv "$SVER" --arg sn "$SNOTE" --argjson ss $(stat -c%s "site/fw/arc/Sign-$SVER.bin") \
+            '.meter=([{v:$v,notes:$n,url8:("fw/arc/PocketSPL-"+$v+"-8mb.bin"),size8:$s8,url4:("fw/arc/PocketSPL-"+$v+"-4mb.bin"),size4:$s4}]+[.meter[]|select(.v!=$v)])[:12]
+             |.sign=([{v:$sv,notes:$sn,url:("fw/arc/Sign-"+$sv+".bin"),size:$ss}]+[.sign[]|select(.v!=$sv)])[:12]')
+          # bring the older versions' files over from the live site; drop any that can't be fetched
+          KEEP='{"meter":[],"sign":[]}'
+          while IFS= read -r row; do V=$(echo "$row" | jq -r .v)
+            ok=1; for U in $(echo "$row" | jq -r '.url8,.url4'); do [ -f "site/$U" ] || curl -fsS -o "site/$U" "$SITE/$U" || { rm -f "site/$U"; ok=0; }; done
+            if [ $ok = 1 ]; then KEEP=$(echo "$KEEP" | jq --argjson r "$row" '.meter+=[$r]'); else for U in $(echo "$row" | jq -r '.url8,.url4'); do rm -f "site/$U"; done; echo "::warning::archive: dropped meter $V"; fi
+          done < <(echo "$NEW" | jq -c '.meter[]')
+          while IFS= read -r row; do V=$(echo "$row" | jq -r .v); U=$(echo "$row" | jq -r .url)
+            if [ -f "site/$U" ] || curl -fsS -o "site/$U" "$SITE/$U"; then KEEP=$(echo "$KEEP" | jq --argjson r "$row" '.sign+=[$r]'); else rm -f "site/$U"; echo "::warning::archive: dropped sign $V"; fi
+          done < <(echo "$NEW" | jq -c '.sign[]')
+          echo "$KEEP" | jq . > site/versions.json
+          cat site/versions.json
           ls -la site site/fw
 
       - name: Save the build log (only when something failed)
