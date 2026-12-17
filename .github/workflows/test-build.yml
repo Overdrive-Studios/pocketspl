@@ -1,4 +1,4 @@
-# Compile-only check for test branches: builds the meter firmware for both boards and keeps the files
+# Compile-only check for test branches: builds the meter firmware for both boards and the stage sign and keeps the files
 # as a download on the run. Publishes nothing: no website, no latest.json, no auto-update.
 name: Test build (no release)
 on:
@@ -27,11 +27,17 @@ jobs:
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3 --build-property build.partitions=min_spiffs \
             --build-property upload.maximum_size=1966080 --output-dir out4 firmware/PocketSPL 2>&1 | tee build4.log
           test -f out4/PocketSPL.ino.bin
+      - name: Build the stage sign
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:adafruit_matrixportal_esp32s3 --output-dir outS firmware/PocketSPL-Sign 2>&1 | tee buildS.log
+          test -f outS/PocketSPL-Sign.ino.bin
       - uses: actions/upload-artifact@v4
         with:
           name: test-firmware
           path: |
             out8/
             out4/PocketSPL.ino.bin
+            outS/PocketSPL-Sign.ino.bin
             build8.log
             build4.log
+            buildS.log

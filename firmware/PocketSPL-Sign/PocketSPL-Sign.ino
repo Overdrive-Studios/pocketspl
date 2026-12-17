@@ -7,7 +7,9 @@
 //   RESTART     the board's reset button
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
-#define SIGN_VERSION "2.0.0"
+// The picture is turned upside down by default (the V3 case: the board on the right, USB-C at the top).
+// Change it on the WiFi setup page or over USB: flip on / flip off.
+#define SIGN_VERSION "2.1.0"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -36,6 +38,7 @@ const uint8_t BRI[4] = {60, 110, 170, 255};      // brightness levels (the panel
 Preferences prefs;
 String wSsid, wPass, meterSet;                  // meterSet: blank = find the meter automatically, else its address
 int bri = 2;
+bool flipScreen = true;                         // V3 case: the panel is mounted upside down to the panel's own arrows
 bool setupMode = false;
 
 WebServer web(80);
@@ -213,7 +216,11 @@ void setupPage() {
          "<label>Meter address (optional)</label><input name=meter placeholder='blank = find it automatically' value='");
   p += htmlEsc(meterSet);
   p += F("'><p class=n>Leave the meter address blank and the sign finds the meter by itself. Only fill it in (e.g. 192.168.1.50) "
-         "if there's more than one meter on this WiFi.</p><button>Save and restart</button></form></body></html>");
+         "if there's more than one meter on this WiFi.</p>"
+         "<label style='display:flex;gap:10px;align-items:center;font-weight:600'><input type=checkbox name=flip value=1 style='width:auto'");
+  if (flipScreen) p += F(" checked");
+  p += F("> Turn the picture upside down</label><p class=n>Leave this ticked for the PocketSPL case (USB-C at the top). "
+         "Untick it if the numbers show upside down.</p><button>Save and restart</button></form></body></html>");
   web.send(200, "text/html", p);
 }
 void savePage() {
@@ -222,6 +229,7 @@ void savePage() {
   prefs.putString("ssid", s);
   if (web.arg("pass").length() || s != wSsid) prefs.putString("pass", web.arg("pass"));
   String m = web.arg("meter"); m.trim(); prefs.putString("meter", m);
+  prefs.putBool("flip", web.arg("flip") == "1");
   web.send(200, "text/html", "<meta name=viewport content='width=device-width'><body style='font-family:Arial;background:#111;color:#eee;padding:20px'>"
                              "<h2>Saved</h2><p>The sign is restarting and joining " + htmlEsc(s) + ". You can close this page.");
   delay(800); ESP.restart();
@@ -281,6 +289,11 @@ void command(String s) {
     Serial.println("WiFi reset to setup (PSPL-SIGN). Restarting.");
     delay(300); ESP.restart();
   }
+  if (s == "flip on" || s == "flip off") {          // turn the picture upside down (on) or back the panel's own way (off)
+    flipScreen = s == "flip on"; prefs.putBool("flip", flipScreen); matrix.setRotation(flipScreen ? 2 : 0);
+    Serial.printf("Picture %s\n", flipScreen ? "upside down (PocketSPL case)" : "the panel's own way up");
+    return;
+  }
   if (s == "status") {
     Serial.printf("Sign %s v%s\n", serialNo.c_str(), SIGN_VERSION);
     if (setupMode) Serial.println("WiFi setup: join PSPL-SIGN on a phone");
@@ -289,9 +302,10 @@ void command(String s) {
     Serial.printf("Meter %s\n", haveMeter ? meterIp.toString().c_str() : (meterSet.length() ? ("not found at " + meterSet).c_str() : "not found yet"));
     if (show == S_LEVEL && haveLevel) Serial.printf("Level %.1f (amber %.0f, red %.0f)\n", level, ambAt, redAt);
     Serial.printf("Brightness %d/4\n", bri + 1);
+    Serial.printf("Picture %s\n", flipScreen ? "flipped" : "not flipped");
     return;
   }
-  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset");
+  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, flip on, flip off");
 }
 void serialIn() {
   while (Serial.available()) {
@@ -382,8 +396,10 @@ void setup() {
   prefs.begin("sign", false);
   wSsid = prefs.getString("ssid", ""); wPass = prefs.getString("pass", ""); meterSet = prefs.getString("meter", "");
   bri = constrain(prefs.getUChar("bri", 2), 0, 3);
+  flipScreen = prefs.getBool("flip", true);
   serialNo = makeSerial();
   if (matrix.begin() != PROTOMATTER_OK) { Serial.println("Panel didn't start"); }
+  matrix.setRotation(flipScreen ? 2 : 0);
   paint();
   Serial.println(FW_ID);
   bool wantSetup = prefs.getBool("setup", false) || !wSsid.length() || digitalRead(BTN_UP) == LOW;
