@@ -8792,7 +8792,9 @@ void gigGood(const float blockSum[3], int n, float peakC) {
 
 void processAudio() {
   size_t bytes = 0;
-  i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, portMAX_DELAY);
+  if (i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, pdMS_TO_TICKS(250)) != ESP_OK || !bytes) {
+    vTaskDelay(pdMS_TO_TICKS(10)); return;
+  }
   int n = bytes / 4;
   if (n <= 0) return;
 
@@ -11860,6 +11862,24 @@ void handleUpdateDone() {
 }
 
 // ---------------- Setup / loop ----------------
+// Start optional control tasks only when needed; keep them alive once started to preserve restoration state.
+TaskHandle_t mtxTaskHandle = nullptr, mixTaskHandle = nullptr;
+void ensurePluginTasks() {
+  static uint32_t retryAt = 0;
+  uint32_t now = millis();
+  if (retryAt && (int32_t)(now - retryAt) < 0) return;
+  if (!mtxTaskHandle && (mtxPendSet || (mtxOn && pluginActive("mtx")))) {
+    if (xTaskCreatePinnedToCore(mtxTask, "mtx", 6144, NULL, 1, &mtxTaskHandle, 0) != pdPASS) {
+      mtxTaskHandle = nullptr; mtxSetMsg("Not enough memory to start control"); retryAt = now + 5000;
+    }
+  }
+  if (!mixTaskHandle && (mixPendSet || (mixOn && pluginActive(MIX_PLUG[mixKind])))) {
+    if (xTaskCreatePinnedToCore(mixTask, "mix", 8192, NULL, 1, &mixTaskHandle, 0) != pdPASS) {
+      mixTaskHandle = nullptr; mixSetMsg("Not enough memory to start control"); retryAt = now + 5000;
+    }
+  }
+}
+
 void setup() {
   setCpuFrequencyMhz(160);                 // plenty for the meter, and easier on the battery than 240
   Serial.begin(115200);
@@ -12031,8 +12051,7 @@ void setup() {
   aSlow = 1.0f - expf(-1.0f / (TAU_SLOW * FS));
   i2sInit();
   xTaskCreatePinnedToCore(audioTask, "audio", 6144, NULL, 5, NULL, 1);
-  xTaskCreatePinnedToCore(mtxTask, "mtx", 6144, NULL, 1, NULL, 0);   // Yamaha MTX plugin (idles unless unlocked and on)
-  xTaskCreatePinnedToCore(mixTask, "mix", 8192, NULL, 1, NULL, 0);   // mixer control plugins (idle unless unlocked and on)
+  ensurePluginTasks();
   lastActivity = millis();
   String prevFw = prefs.getString("fwv", "");
   if (prevFw != FW_VERSION) { prefs.putString("fwv", FW_VERSION); if (prevFw.length()) toast("Updated", "Now v" FW_VERSION, 4000); }
@@ -12042,6 +12061,7 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   handleSerial();
+  ensurePluginTasks();
   if (logoShowReq) { logoShowReq = false; showStartLogo(); lastFrameOk = false; }   // phone asked to see the logo
   if (wifiOn) { inServer = true; server.handleClient(); inServer = false; netService(millis()); peerScan(millis()); }
   if (wifiOn && wifiAutoMin && !wiredModel && netMode == NET_AP && (int32_t)(millis() - lastAppAt) > (int32_t)(wifiAutoMin * 60000UL)) {   // millis(), not now: a request in this loop can be newer than now   // no app for a while: save battery
