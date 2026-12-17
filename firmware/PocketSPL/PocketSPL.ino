@@ -8330,6 +8330,8 @@ void factoryReset() {
   String sn = prefs.getString("sn", "");
   bool wired = prefs.getBool("wired", false);
   uint32_t lseq = prefs.getUInt("lseq", 0);
+  bool fsSeen = prefs.getBool("fsSeen", false) || fsOk;
+  String previousFirmware = prefs.getString("fwv", "");
   String lic[NUM_PLUGINS];                  // paid plugin licences are kept: they belong to this meter
   for (int i = 0; i < NUM_PLUGINS; i++) lic[i] = prefs.getString((String("lic_") + PLUGINS[i].id).c_str(), "");
   prefs.clear();
@@ -8338,6 +8340,8 @@ void factoryReset() {
   if (sn.length()) prefs.putString("sn", sn);
   if (wired) prefs.putBool("wired", true);
   prefs.putUInt("lseq", lseq);
+  if (fsSeen) prefs.putBool("fsSeen", true);
+  if (previousFirmware.length()) prefs.putString("fwv", previousFirmware);
   if (fsOk) {
     uint32_t ids[40]; int n = listLogs(ids, 40);
     char p[24];
@@ -11955,7 +11959,12 @@ void setup() {
   wakeForever = prefs.getBool("wakeFv", false);
   autoUpd = prefs.getBool("autoUpd", wiredModel); autoLast = prefs.getString("autoLast", "");   // on by default for installed (wired) meters
   Serial.printf("%s %s  serial %s\n", FW_TAG, FLASH_TAG, serialNo.c_str());   // e.g. POCKETSPL-FW PS-1 1.0.0  serial PSPL-0007
-  fsOk = LittleFS.begin(true);             // flash storage for saved gig logs (formats itself the first time)
+  // Provision only on a fresh installation; never erase existing logs on a mount error.
+  fsOk = LittleFS.begin(false);
+  if (!fsOk && !prefs.getBool("fsSeen", false) && prefs.getString("fwv", "").isEmpty()) {
+    fsOk = LittleFS.begin(true);
+  }
+  if (fsOk && !prefs.getBool("fsSeen", false)) prefs.putBool("fsSeen", true);
   if (!fsOk) Serial.println("Storage: not available (check Tools > Partition Scheme)");
   archiveCurrentLog();                     // the log from before switch-off becomes a saved log
 
