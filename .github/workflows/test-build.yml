@@ -10,7 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check firmware helpers and embedded scripts
-        run: python3 tests/regression.py
+        run: |
+          python3 tests/regression.py
+          python3 tests/scenarios.py
       - uses: arduino/setup-arduino-cli@v2
       - name: Install ESP32 core and libraries (same as the release build)
         run: |

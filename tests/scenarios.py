@@ -33,7 +33,7 @@ common = r"""
 using String=std::string;
 using std::min;
 using std::max;
-struct Console { void println(const char*){} } Serial;
+struct Console { void println(String){} } Serial;
 uint32_t nowMs;
 uint32_t millis(){return nowMs;}
 """
@@ -226,3 +226,159 @@ int main(){
 }
 """
 run(control)
+
+network = common.replace("struct Console {", "struct Console { void printf(const char*,...){}") + r"""
+#define substring substr
+bool wifiOn=true, allowAP=false;
+uint32_t lastApAttempt;
+String apName="meter",joinIp,joinMask,joinGw;
+int apCalls,remembered,retries;
+constexpr int WL_CONNECTED=1,staReason=0,MALLOC_CAP_INTERNAL=0;
+int heap_caps_get_free_size(int){return 1;}
+int heap_caps_get_largest_free_block(int){return 1;}
+struct Radio {
+  bool connected=false;
+  int status(){return connected;}
+  void disconnect(){connected=false;}
+  Radio& localIP(){return *this;}
+  String toString(){return "192.168.1.2";}
+} WiFi;
+"""
+network += part("const int MAX_NETS =", "String jsonEsc(const String& in) {")
+network += r"""
+void startAP(bool){lastApAttempt=millis();++apCalls;apOn=allowAP;}
+void stopAP(){apOn=false;}
+void toast(String,String,int){}
+void rememberNet(String,String,String,String,String){++remembered;}
+void startMdns(){}
+void tryJoin(String,String,String,String,String){++retries;joinT0=millis();}
+void tryJoinSaved(int){++retries;joinT0=millis();}
+String joinWhy(){return "timeout";}
+"""
+network += fn("void netService(uint32_t now) {")
+network += r"""
+void advance(uint32_t dt){nowMs+=dt;netService(nowMs);}
+int main(){
+  nowMs=UINT32_MAX-10000;
+  netMode=NET_AP; lastApAttempt=nowMs;
+  advance(4999);assert(!apCalls);
+  advance(1);assert(apCalls==1 && !apOn);
+  allowAP=true; advance(5000); assert(apOn);
+  netMode=NET_JOINING;joinFromPhone=true;joinT0=nowMs;
+  advance(JOIN_TIMEOUT_MS+1);
+  if(!strcmp(BOARD_FLASH,"8MB")){
+    assert(retries==1 && !apOn && joinStaFallback);
+    advance(JOIN_TIMEOUT_MS+1);
+  }
+  assert(netMode==NET_AP && !remembered && apOn);
+  netMode=NET_JOINING;joinFromPhone=true; WiFi.connected=true;
+  advance(1); assert(netMode==NET_STA && remembered==1);
+  advance(AP_LINGER_MS-1);assert(apOn);
+  advance(1);assert(!apOn);
+  WiFi.connected=false;
+  advance(1);advance(NET_LOST_MS+1);assert(apOn);
+  WiFi.connected=true;advance(1);advance(AP_LINGER_MS);assert(!apOn);
+  printf("%s AP retry, phone join timeout, reconnect and linger passed\n",BOARD_FLASH);
+}
+"""
+for board in ("4MB","8MB"):
+    run('#define BOARD_FLASH "'+board+'"\n'+network)
+
+upload = common + r"""
+enum Status {UPLOAD_FILE_START,UPLOAD_FILE_WRITE,UPLOAD_FILE_END,UPLOAD_FILE_ABORTED};
+struct HTTPUpload {Status status;uint8_t* buf;size_t currentSize;};
+struct Http {
+  HTTPUpload req{};
+  String size,key="test";
+  HTTPUpload& upload(){return req;}
+  String arg(String k){return k=="k"?key:k=="size"?size:"";}
+} web,server;
+struct Updater {
+  size_t remaining=0;
+  int commits=0;
+  bool error=false;
+  bool begin(size_t n){remaining=n;return n<=3342336;}
+  size_t write(uint8_t*,size_t n){
+    if(error || n>remaining)return 0;
+    remaining-=n;return n;
+  }
+  void abort(){remaining=0;}
+  bool end(){if(remaining)return false;++commits;return true;}
+  String errorString(){return "error";}
+} Update;
+namespace display {
+String updKey="test";
+void updPaint(){}
+"""
+upload += part("bool updating = false,", "void cors()",sign)
+upload += part("size_t firmwareLength(", "void updDone() {",sign)
+upload += r"""
+}
+#define MODEL_NO "PS-1"
+#define BOARD_FLASH "8MB"
+String updToVer;
+bool validVersion(String){return false;}
+bool fromOwnPage(){return true;}
+bool pinOk(){return server.key=="test";}
+struct Slot{size_t size=3342336;} slot;
+Slot* esp_ota_get_next_update_partition(void*){return &slot;}
+enum {C_RED,C_ACCENT};
+void drawUpdateScreen(String,String,int,int){}
+"""
+upload += part("bool updBusy = false,", "String updToVer;")
+upload += part("size_t firmwareLength(", "// ================= Automatic updates")
+upload += r"""
+int main(){
+  for(bool isSign:{false,true}){
+    Http& h=isSign?web:server;
+    auto send=[&](Status st,uint8_t* p=nullptr,size_t n=0){
+      h.req={st,p,n};
+      if(isSign) display::updUpload();else handleUpdateUpload();
+    };
+    for(String mode:{"ok","locked","missing","short","over","wrong","abort","write","ok"}){
+      int before=Update.commits;
+      String image(1,char(0xe9));
+      image+=isSign?"POCKETSPL-FW SIGN ":"POCKETSPL-FW PS-1 POCKETSPL-FLASH 8MB;";
+      if(mode=="wrong")image=isSign?"meter":"POCKETSPL-FW PS-1 POCKETSPL-FLASH 4MB;";
+      h.key=mode=="locked"?"bad":"test";
+      h.size=mode=="missing"?"":std::to_string(image.size()+(mode=="short")-(mode=="over"));
+      Update.error=mode=="write";
+      send(UPLOAD_FILE_START);
+      for(char& c:image)send(UPLOAD_FILE_WRITE,(uint8_t*)&c,1);
+      send(mode=="abort"?UPLOAD_FILE_ABORTED:UPLOAD_FILE_END);
+      assert((isSign?display::updOk:updOk)==(mode=="ok"));
+      assert(Update.commits==before+(mode=="ok"));
+    }
+  }
+  puts("Both manual upload handlers passed simulated callback sequences");
+}
+"""
+run(upload)
+
+panel = common.replace("using String=std::string;", r"""
+struct String : std::string {
+  using std::string::string;
+  String(std::string s):std::string(s){}
+  int indexOf(const String& s) const {auto pos=find(s);return pos==npos?-1:(int)pos;}
+  bool startsWith(const char* s,int i) const {return compare(i,strlen(s),s)==0;}
+  String substring(int i,int end) const {return substr(i,end-i);}
+  float toFloat() const {return strtof(c_str(),nullptr);}
+};
+""")
+panel += part("float jNum(", "uint32_t toastUntil",sign)
+panel += fn("void takeReading(",sign)
+panel += r"""
+int main(){
+  nowMs=UINT32_MAX-1500;
+  takeReading(R"({"now":90,"amb":90,"red":98})");
+  assert(show==S_LEVEL && held==1 && haveLevel);
+  takeReading(R"({"now":98})");assert(held==2);
+  nowMs+=2000;takeReading(R"({"now":80})");assert(held==2);
+  ++nowMs;takeReading(R"({"now":80})");assert(held==0);
+  takeReading(R"({"fault":true,"now":110})");assert(show==S_FAULT);
+  takeReading(R"({"standby":true})");assert(show==S_STANDBY);
+  takeReading(R"({"now":null})");assert(!haveLevel && held==-1);
+  puts("Stage sign threshold, hold rollover, fault, standby and null passed");
+}
+"""
+run(panel)
