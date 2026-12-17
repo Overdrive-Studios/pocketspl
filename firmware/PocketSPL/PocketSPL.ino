@@ -145,26 +145,7 @@
 #include <HTTPClient.h>
 #include <StreamString.h>
 
-// Limit decoded bytes even for chunked responses without Content-Length.
-class SmallResponse : public StreamString {
-public:
-  size_t write(const uint8_t* data, size_t n) override {
-    if (n > 4095 - length()) return 0;
-    return StreamString::write(data, n);
-  }
-  size_t write(uint8_t c) override { return write(&c, 1); }
-};
 
-bool readSmallResponse(HTTPClient& client, String& out) {
-  const int expected = client.getSize();
-  if (expected == 0 || expected > 4095) return false;
-  SmallResponse body;
-  int received = client.writeToStream(&body);
-  if (received <= 0 || (expected >= 0 && received != expected) ||
-      body.length() != (size_t)received) return false;
-  out = std::move(static_cast<String&>(body));
-  return out.length() == (size_t)received;
-}
 #endif
 
 // ---------------- Pins (Feather ESP32-S3 GPIO numbers) ----------------
@@ -11912,6 +11893,27 @@ AutoRel autoParse(const String& j) {
   r.v = v; r.file = f; r.sha = h; r.size = n; return r;
 }
 void autoSay(const String& t) { autoLast = t; prefs.putString("autoLast", t); Serial.println("Auto update: " + t); }
+// Limit decoded bytes even for chunked responses without Content-Length.
+class SmallResponse : public StreamString {
+public:
+  size_t write(const uint8_t* data, size_t n) override {
+    if (n > 4095 - length()) return 0;
+    return StreamString::write(data, n);
+  }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+};
+
+bool readSmallResponse(HTTPClient& client, String& out) {
+  const int expected = client.getSize();
+  if (expected == 0 || expected > 4095) return false;
+  SmallResponse body;
+  int received = client.writeToStream(&body);
+  if (received <= 0 || (expected >= 0 && received != expected) ||
+      body.length() != (size_t)received) return false;
+  out = std::move(static_cast<String&>(body));
+  return out.length() == (size_t)received;
+}
+
 bool autoInstall(const AutoRel& r) {        // download, check, switch; false = nothing changed
   NetworkClientSecure c; c.useBuiltinCACertBundle();
   HTTPClient h; h.setTimeout(15000);
