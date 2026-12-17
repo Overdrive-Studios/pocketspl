@@ -7705,8 +7705,10 @@ void checkNightOver() {
 
 void archiveCurrentLog() {                 // the running log becomes a saved log
   if (!fsOk || !LittleFS.exists("/cur.bin")) return;
-  uint32_t seq = prefs.getUInt("lseq", 0) + 1; prefs.putUInt("lseq", seq);
-  char p[24]; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)seq);
+  uint32_t seq = prefs.getUInt("lseq", 0);
+  char p[24];
+  do { if (++seq == 0) seq = 1; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)seq); } while (LittleFS.exists(p));
+  prefs.putUInt("lseq", seq);
   if (!LittleFS.rename("/cur.bin", p)) { Serial.println("Log archive: rename failed"); return; }
   LittleFS.remove(logNamePath(seq));        // an old name left from before a factory reset
   if (LittleFS.exists("/cur.nm")) LittleFS.rename("/cur.nm", logNamePath(seq));   // the gig keeps its name
@@ -11736,7 +11738,8 @@ void handleUpdateUpload() {
       updErr = tagAny.seen ? "That software is for a different PocketSPL model (this one is " MODEL_NO "). Nothing was changed."
                            : "That file isn't PocketSPL software. Nothing was changed.";
     }
-    else if (!Update.end(true)) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
+    else if (updTotal && updDone != updTotal) { Update.abort(); updErr = "Incomplete firmware upload. Nothing was changed."; }
+    else if (!Update.end(updTotal == 0)) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
     else updOk = true;
     if (!updOk) drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   } else if (up.status == UPLOAD_FILE_ABORTED) {
