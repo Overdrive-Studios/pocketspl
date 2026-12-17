@@ -49,8 +49,8 @@ Arduino CLI 1.6.0 on macOS ARM64, ESP32 3.3.13, SSD1351 1.3.4, Protomatter 1.7.1
 
 | Target | Sketch flash | Change | Static RAM | Change | OTA binary bytes | OTA slot free |
 |---|---:|---:|---:|---:|---:|---:|
-| Feather 8 MB | 1,896,003 | −228 | 161,184 | −1,024 | 1,896,256 | 1,446,080 |
-| Feather 4 MB | 1,898,485 | −188 | 161,272 | −1,024 | 1,898,736 | 67,344 |
+| Feather 8 MB | 1,896,079 | −152 | 161,184 | −1,024 | 1,896,336 | 1,446,000 |
+| Feather 4 MB | 1,898,553 | −120 | 161,272 | −1,024 | 1,898,800 | 67,280 |
 | Stage sign | 1,290,293 | +696 | 85,840 | −3,048 | 1,290,448 | 806,704 |
 
 Static RAM excludes task stacks, dynamic allocations and peak TLS use. No measured CPU, fragmentation or free-heap improvement is claimed. The 4 MB target is the limiting image.
@@ -67,3 +67,9 @@ Static RAM excludes task stacks, dynamic allocations and peak TLS use. No measur
 2. **High, recovery.** Test real LittleFS write, close, rename and mount errors and cuts between data and name operations. Separate name and data files are not a single transaction. Check retention, erased NVS, boot retries, full storage, logo replacement and manual reboot paths with expendable fixtures. Do not use customer logs for destructive testing.
 3. **High, system behavior.** Validate calibrated acoustic sweeps, overload, microphone stall/recovery, duration and dose against a reference. Exercise simultaneous Wi-Fi reconnect, AP fallback, web clients, TLS, logging, alert and sign updates on all boards. Record minimum internal heap, largest block, task stack high-water marks and missed audio deadlines.
 4. **High, integrations.** Verify gain restoration and reconnection with Yamaha MTX, X32/X-Air, SQ, Qu, dLive and Q-SYS. Exercise pending configuration changes, plugin licensing, alert delivery and scheduled wake/standby. Host parser coverage does not establish end-to-end desk or licensing behavior.
+
+### Follow-up verification, 2026-12-17
+
+Medium severity, fixed in 6ec1b6e. Scheduled standby announced success before the archive completed and retried forced filesystem writes every second on persistent failure. It now reports failure, stays awake and waits 30 seconds between forced attempts. Normal periodic logging is unchanged. The host regression simulates a failed rename and successful retry across millis rollover and checks that no forced retry occurs at 29,999 ms.
+
+The remote branch still pointed to 536f753 at recheck. Recompiled all three targets locally with the existing build cache and rebuilt both meters again after the fix. The table above reflects the final builds. Rechecked both meter binaries at all three mobile widths, image identities, archive guard, host sanitizers, workflow syntax and bundle integrity. Release gates above remain open.
