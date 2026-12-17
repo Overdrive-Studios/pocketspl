@@ -7505,9 +7505,18 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
     curEvent = ev;
     if (!edited && ev >= 0 && schName[ev][0]) { queueMarker(schName[ev]); }
   }
+  static uint32_t failedAt = 0;
+  if (!want) failedAt = 0;
   if (want && !standby) {
+    // Avoid forcing a filesystem rewrite every second during persistent failures.
+    if (failedAt && now - failedAt < 30000UL) return;
+    if (!finishSession()) {
+      failedAt = now ? now : 1;
+      Serial.println("Schedule: save failed, staying awake");
+      return;
+    }
+    failedAt = 0;
     Serial.println("Schedule: standby (session saved)");
-    if (!finishSession()) return;
     standby = true; limState = 0;
   } else if (!want && standby) {
     Serial.println("Schedule: on");

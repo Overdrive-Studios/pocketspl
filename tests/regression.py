@@ -78,6 +78,13 @@ struct File {
 };
 struct FSStub { File open(const char*,int){return {};} } LittleFS;
 """ + extract(meter,"bool readLogHdr(uint32_t id, LogFileHdr& h, bool loadData) {") + r"""
+struct Console { int messages=0; void println(const char*) { ++messages; } } Serial;
+bool standby=false;
+int limState=1;
+void tryStandby(bool want,uint32_t now) {
+""" + extract(meter,"  static uint32_t failedAt = 0;","    standby = true; limState = 0;") + r"""
+  }
+}
 template<size_t N> void checkTone(Biquad (&filters)[N]) {
   double energy=0;
   for(int i=0;i<2*FS;++i) {
@@ -157,6 +164,16 @@ int main() {
   assert(!finishSession() && attempts==1 && !newLogRequested);
   renameOK=true;
   assert(finishSession() && attempts==2 && newLogRequested);
+  newLogRequested=false;
+  renameOK=false;
+  uint32_t start=UINT32_MAX-10000;
+  tryStandby(true,start);
+  assert(!standby && attempts==3 && Serial.messages==1);
+  renameOK=true;
+  tryStandby(true,start+29999);
+  assert(!standby && attempts==3);
+  tryStandby(true,start+30000);
+  assert(standby && attempts==4 && Serial.messages==2);
 }
 """
 with tempfile.TemporaryDirectory() as d:
