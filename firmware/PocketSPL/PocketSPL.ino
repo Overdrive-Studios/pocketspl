@@ -7825,7 +7825,7 @@ void handleOldLogCsv() {                   // a saved log as a spreadsheet
 // PocketSPL start-up screen. A factory reset keeps it (it's the supplier's branding, like calibration).
 const char* LOGO_PATH = "/logo.bin";
 const char* LOGO_TMP  = "/logo.tmp";
-File logoUp; String logoErr; bool logoShowReq = false;
+File logoUp; String logoErr = "No file arrived."; bool logoShowReq = false;
 bool hasLogo() { return fsOk && LittleFS.exists(LOGO_PATH); }
 bool readLogoHdr(File& f, uint16_t& w, uint16_t& h) {
   uint8_t hd[8];
@@ -7859,6 +7859,7 @@ void handleLogoUpload() {
 void handleLogoDone() {
   if (logoErr.length()) server.send(200, "application/json", "{\"ok\":false,\"msg\":\"" + jsonEsc(logoErr) + "\"}");
   else { server.send(200, "application/json", "{\"ok\":true}"); logoShowReq = true; }   // show it on the meter straight away
+  logoErr = "No file arrived.";
 }
 void handleLogoDel() {
   if (rejectCrossSite()) return;
@@ -11774,7 +11775,7 @@ void handleUpdateUpload() {
     if (!updOk) drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     if (updBusy) Update.abort();
-    updBusy = false; updErr = "The upload stopped part way. Nothing was changed.";
+    updBusy = false; updOk = false; updErr = "The upload stopped part way. Nothing was changed.";
     drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   }
 }
