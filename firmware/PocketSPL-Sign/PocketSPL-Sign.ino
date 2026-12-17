@@ -9,7 +9,9 @@
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
 // The picture is turned upside down by default (the V3 case: the board on the right, USB-C at the top).
 // Change it on the WiFi setup page or over USB: flip on / flip off.
-#define SIGN_VERSION "2.1.0"
+// TEST PICTURE: hold BRIGHTNESS while it starts (or press RESET while holding it), or 'test' over USB.
+//   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
+#define SIGN_VERSION "2.1.1"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -40,6 +42,7 @@ String wSsid, wPass, meterSet;                  // meterSet: blank = find the me
 int bri = 2;
 bool flipScreen = true;                         // V3 case: the panel is mounted upside down to the panel's own arrows
 bool setupMode = false;
+bool testMode = false; uint32_t testFrom = 0;
 
 WebServer web(80);
 DNSServer dns;
@@ -294,6 +297,8 @@ void command(String s) {
     Serial.printf("Picture %s\n", flipScreen ? "upside down (PocketSPL case)" : "the panel's own way up");
     return;
   }
+  if (s == "test") { testMode = true; testFrom = millis(); Serial.println("Test picture on ('test off' or BRIGHTNESS to leave)"); return; }
+  if (s == "test off") { Serial.println("Test picture off. Restarting."); delay(200); ESP.restart(); }
   if (s == "status") {
     Serial.printf("Sign %s v%s\n", serialNo.c_str(), SIGN_VERSION);
     if (setupMode) Serial.println("WiFi setup: join PSPL-SIGN on a phone");
@@ -305,7 +310,7 @@ void command(String s) {
     Serial.printf("Picture %s\n", flipScreen ? "flipped" : "not flipped");
     return;
   }
-  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, flip on, flip off");
+  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, flip on, flip off, test, test off");
 }
 void serialIn() {
   while (Serial.available()) {
@@ -377,9 +382,34 @@ void startWeb() {                                 // normal running: details + u
 
 // ---------- buttons ----------
 uint32_t upSince = 0; bool downWas = false;
+// ---------- test picture: every LED in each colour, then the panel in 4 labelled strips of 8 rows ----------
+void drawTest(uint32_t now) {
+  uint32_t t = (now - testFrom) / 1500 % 6;
+  const uint16_t K[4] = {matrix.color565(90, 0, 0), matrix.color565(0, 90, 0), matrix.color565(0, 0, 90), matrix.color565(70, 70, 70)};
+  matrix.fillScreen(0);
+  if (t < 4) matrix.fillScreen(K[t]);                       // whole panel one colour (kept dim: well inside the supply)
+  else {
+    const char* LBL[4] = {"1 TOP", "2", "3", "4 BOTTOM"};
+    const uint16_t C[4] = {matrix.color565(255, 0, 0), matrix.color565(0, 255, 0), matrix.color565(60, 60, 255), matrix.color565(255, 255, 255)};
+    matrix.setTextSize(1); matrix.setTextWrap(false);
+    for (int i = 0; i < 4; i++) {
+      matrix.drawFastHLine(0, i * 8 + 7, 64, matrix.color565(40, 40, 40));   // a dim line under each strip
+      matrix.setTextColor(C[i]); matrix.setCursor(2, i * 8); matrix.print(LBL[i]);
+      matrix.fillRect(56, i * 8, 7, 7, C[i]);                // a solid block at the right end of each strip
+    }
+    matrix.drawFastVLine(0, 0, 32, matrix.color565(40, 40, 40));          // left and right edges
+    matrix.drawFastVLine(63, 0, 32, matrix.color565(40, 40, 40));
+  }
+  matrix.show();
+}
+
 void buttons() {
   uint32_t now = millis();
   bool up = digitalRead(BTN_UP) == LOW, down = digitalRead(BTN_DOWN) == LOW;
+  if (testMode) {                                   // BRIGHTNESS leaves the test picture (a restart, back to normal)
+    if (down && !downWas && now - testFrom > 1500) ESP.restart();
+    downWas = down; return;
+  }
   if (up) { if (!upSince) upSince = now; if (!setupMode && now - upSince > 3000) { prefs.putBool("setup", true); ESP.restart(); } }
   else upSince = 0;
   if (down && !downWas) {
@@ -400,6 +430,7 @@ void setup() {
   serialNo = makeSerial();
   if (matrix.begin() != PROTOMATTER_OK) { Serial.println("Panel didn't start"); }
   matrix.setRotation(flipScreen ? 2 : 0);
+  if (digitalRead(BTN_DOWN) == LOW) { testMode = true; testFrom = millis(); downWas = true; Serial.println("Test picture (press BRIGHTNESS to leave)"); }
   paint();
   Serial.println(FW_ID);
   bool wantSetup = prefs.getBool("setup", false) || !wSsid.length() || digitalRead(BTN_UP) == LOW;
@@ -528,6 +559,7 @@ void loop() {
   uint32_t now = millis();
   buttons();
   serialIn();
+  if (testMode) { if (now - lastPaint > 100) { lastPaint = now; drawTest(now); } delay(2); return; }
   if (setupMode) {
     dns.processNextRequest(); web.handleClient();
     if (now - lastPaint > 500) { lastPaint = now; matrix.fillScreen(0); textLines("WIFI SETUP", "JOIN WIFI", AP_NAME, cWhite()); matrix.show(); }

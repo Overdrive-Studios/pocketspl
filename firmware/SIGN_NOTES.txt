@@ -1,3 +1,4 @@
+v2.1.1 - Test picture: hold BRIGHTNESS while the sign starts (or 'test' over USB) to light every LED in red, green, blue and white, then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 v2.1.0 - Picture turned upside down to suit the PocketSPL case (board on the right, USB-C at the top). If a sign shows upside down, untick it on the WiFi setup page, or 'flip off' over USB.
 v2.0.0 - PocketSPL 2.0: goes dark while the venue is closed, updates itself (approved in the Workshop) when the meter says it is a good time, clearer 1s for readings of 100 and over, and only takes updates from its own meter.
 v1.0.6 - Goes dark while the meter is in standby (venue closed), and installs updates you've approved in the Workshop by itself when the meter says it's a good time (automatic updates on, venue closed, quiet). Updates are signed with the PocketSPL key and checked before the sign switches over.
