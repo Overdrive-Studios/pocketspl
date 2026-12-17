@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.0"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.1"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -234,6 +234,7 @@ float factoryCal = 0; bool factoryCalSet = false;   // this unit's calibration f
 String lockPin;                             // settings lock PIN, "" = not locked
 String latestFw;                            // newest version the phone has seen online ("" = not known)
 bool fsOk = false;                          // flash storage for saved gig logs is working
+volatile bool audioInitFailed = false;
 volatile uint32_t micFlatSince = 0;         // when the mic signal went completely flat (0 = it's fine)
 bool lastDenied = false, lastPinOk = false; // for the next reply to the phone
 const float   DEFAULT_CAL_OFFSET = 0.0f;
@@ -3373,7 +3374,7 @@ bool seedAverages = true;
 volatile bool resetRequested = false;
 volatile uint32_t clipAt = 0;        // millis() when the mic last hit full scale
 bool micClipping() { uint32_t c = clipAt; return c && millis() - c < 2000; }
-bool micFaulty() { uint32_t c = micFlatSince; return c && millis() - c > 2000; }   // flat for 2 s: mic or wiring problem
+bool micFaulty() { uint32_t c = micFlatSince; return audioInitFailed || (c && millis() - c > 2000); }   // flat for 2 s: mic or wiring problem
 
 enum CalState { CAL_IDLE, CAL_SETTLE, CAL_MEASURE };
 volatile int calState = CAL_IDLE;
@@ -5953,6 +5954,7 @@ bool apOn = false;                         // the meter's own network is running
 int joinOrder[MAX_NETS]; int joinCount = 0, joinPos = 0;
 uint32_t joinT0 = 0, staLostAt = 0, apOffAt = 0;
 bool joinFromPhone = false;
+bool joinStaFallback = false;
 String joinSsid, joinPass, netMsg;
 
 String jsonEsc(const String& in) {          // safe inside "..." in JSON; broken UTF-8 (e.g. a cut-off name) becomes '?'
@@ -6018,7 +6020,7 @@ void forgetNet(int i) {
 }
 
 void wifiMode(wifi_mode_t m) {              // set the WiFi mode, always with Australian channel / power rules
-  WiFi.mode(m);
+  if (!WiFi.mode(m)) Serial.printf("WiFi mode %d failed; internal heap %u, largest %u\n", (int)m, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
   if (m != WIFI_OFF) esp_wifi_set_country_code("AU", true);
 }
 // The meter's own WiFi hands out addresses without a gateway or DNS server. Phones then treat it as a
@@ -6047,11 +6049,11 @@ void apEvents() {                                   // every join / leave on the
 void startAP(bool keepSta) {
   apEvents();
   wifiMode(keepSta ? WIFI_AP_STA : WIFI_AP);
-  WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 2);
+  apOn = WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 2);
+  if (!apOn) { Serial.println("Own WiFi failed to start"); return; }
   apLocalOnly();
   WiFi.setSleep(false);                              // radio always awake: no dropped phones
   if (!keepSta) WiFi.setTxPower(WIFI_POWER_15dBm);    // own network: strong enough to hold the phone through the case
-  apOn = true;
 }
 void stopAP() { WiFi.softAPdisconnect(true); wifiMode(WIFI_STA); apOn = false; }
 
@@ -6135,7 +6137,10 @@ void tryJoin(const String& ss, const String& pw, const String& ip, const String&
   } else {
     WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);     // automatic (DHCP)
   }
-  WiFi.begin(ss.c_str(), pw.length() ? pw.c_str() : nullptr);
+  WiFi.scanDelete();
+  Serial.printf("WiFi join start: internal heap %u, largest %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  wl_status_t beginStatus = WiFi.begin(ss.c_str(), pw.length() ? pw.c_str() : nullptr);
+  Serial.printf("WiFi begin status %d\n", (int)beginStatus);
   joinSsid = ss; joinPass = pw; joinIp = ip; joinMask = mask; joinGw = gw;
   joinT0 = millis(); netMode = NET_JOINING;
 }
@@ -6199,6 +6204,7 @@ void sendState() {
   bool warm = warmup > 0;
   float fast = snapFastDb();
   String s = "{";
+  s.reserve(2048); // reduce repeated reallocations while constructing state
   jnum(s, "db", !warm, snapDb());
   jnum(s, "fast", !warm, fast);
   jnum(s, "peak", !warm, peakDb);
@@ -6580,7 +6586,7 @@ void handleScan() {                        // list nearby networks for the phone
 
 void phoneJoin(const String& ss, const String& pw, const String& ip, const String& mask, const String& gw) {
   if (!apOn) startAP(true); else wifiMode(WIFI_AP_STA);   // keep a way back in while it tries
-  joinFromPhone = true; apOffAt = 0;
+  joinFromPhone = true; joinStaFallback = false; apOffAt = 0;
   tryJoin(ss, pw, ip, mask, gw);
 }
 
@@ -7592,7 +7598,6 @@ void saveCurrentLog(bool force) {
   if (!fsOk) return;
   portENTER_CRITICAL(&audioLock); uint32_t tot = logTotal; int nm = markCount; portEXIT_CRITICAL(&audioLock);
   if (!force && tot == savedTotal && nm == savedMarks && logStartEpochMs == savedT0) return;
-  savedTotal = tot; savedMarks = nm; savedT0 = logStartEpochMs;
   if (tot == 0 && nm == 0) return;
   uint32_t first; int nmk;
   int kept = copyLog(logCopy, first, markCopy, nmk);
@@ -7606,8 +7611,8 @@ void saveCurrentLog(bool force) {
            && fl.write((const uint8_t*)markCopy, sizeof(Marker) * nmk) == sizeof(Marker) * nmk;
   fl.close();
   if (!good) { LittleFS.remove("/cur.tmp"); return; }
-  LittleFS.remove("/cur.bin");
-  LittleFS.rename("/cur.tmp", "/cur.bin");
+  if (!LittleFS.rename("/cur.tmp", "/cur.bin")) { Serial.println("Log save: rename failed"); return; }
+  savedTotal = tot; savedMarks = nm; savedT0 = logStartEpochMs;
 }
 
 // Gig names: a small file next to each log ("/log12.nm"), and "/cur.nm" for the gig running now
@@ -7699,7 +7704,7 @@ void archiveCurrentLog() {                 // the running log becomes a saved lo
   if (!fsOk || !LittleFS.exists("/cur.bin")) return;
   uint32_t seq = prefs.getUInt("lseq", 0) + 1; prefs.putUInt("lseq", seq);
   char p[24]; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)seq);
-  LittleFS.rename("/cur.bin", p);
+  if (!LittleFS.rename("/cur.bin", p)) { Serial.println("Log archive: rename failed"); return; }
   LittleFS.remove(logNamePath(seq));        // an old name left from before a factory reset
   if (LittleFS.exists("/cur.nm")) LittleFS.rename("/cur.nm", logNamePath(seq));   // the gig keeps its name
   uint32_t ids[40]; int n = listLogs(ids, 40);
@@ -8629,11 +8634,23 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       toast("Joined", WiFi.localIP().toString().c_str(), 5000);
       Serial.printf("Joined %s, open http://%s\n", joinSsid.c_str(), WiFi.localIP().toString().c_str());
     } else if (now - joinT0 > JOIN_TIMEOUT_MS) {
+      if (joinFromPhone && apOn && !joinStaFallback && strcmp(BOARD_FLASH, "8MB") == 0) {
+        // The HTTP response has already been sent. Retry without AP memory overhead.
+        joinStaFallback = true;
+        String ss = joinSsid, pw = joinPass, ip = joinIp, mask = joinMask, gw = joinGw;
+        WiFi.disconnect(); stopAP();
+        Serial.println("Retrying WiFi in station-only mode");
+        netMsg = "Retrying " + ss + " without own WiFi";
+        toast("WiFi retry", "Own WiFi pauses", 3000);
+        tryJoin(ss, pw, ip, mask, gw);
+        return;
+      }
       if (joinFromPhone) {                 // wrong password or out of range: stay on the meter's own network
         netMsg = "Couldn't join " + joinSsid + ". " + joinWhy() +
                  (joinIp.length() ? String(" With a fixed address, also check the address and subnet mask.") : String(""));
-        joinFromPhone = false; WiFi.disconnect(); netMode = NET_AP;
-        toast("Not joined", "Check password", 2500);
+        Serial.printf("WiFi join failed: reason %u, status %d, internal heap %u, largest %u\n", (unsigned)staReason, (int)WiFi.status(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        joinFromPhone = false; WiFi.disconnect(); startAP(false); netMode = NET_AP; startMdns();
+        toast("Not joined", "See WiFi settings", 2500);
       } else if (++joinPos < joinCount) {
         tryJoinSaved(joinOrder[joinPos]);
         netMsg = "Joining " + joinSsid + "...";
@@ -8661,7 +8678,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
 }
 
 // ---------------- Audio task ----------------
-void i2sInit() {
+bool i2sInit() {
   i2s_config_t cfg = {};
   cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
   cfg.sample_rate = FS;
@@ -8680,9 +8697,12 @@ void i2sInit() {
   pins.data_out_num = I2S_PIN_NO_CHANGE;
   pins.data_in_num = PIN_I2S_DIN;
 
-  i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
-  i2s_set_pin(I2S_NUM_0, &pins);
+  esp_err_t err = i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
+  if (err != ESP_OK) { Serial.printf("I2S install failed: %d\n", (int)err); return false; }
+  err = i2s_set_pin(I2S_NUM_0, &pins);
+  if (err != ESP_OK) { Serial.printf("I2S pins failed: %d\n", (int)err); i2s_driver_uninstall(I2S_NUM_0); return false; }
   i2s_zero_dma_buffer(I2S_NUM_0);
+  return true;
 }
 
 // called by the audio task (inside audioLock) for every block after warm-up
@@ -8775,7 +8795,9 @@ void gigGood(const float blockSum[3], int n, float peakC) {
 
 void processAudio() {
   size_t bytes = 0;
-  i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, portMAX_DELAY);
+  if (i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, pdMS_TO_TICKS(250)) != ESP_OK || !bytes) {
+    vTaskDelay(pdMS_TO_TICKS(10)); return;
+  }
   int n = bytes / 4;
   if (n <= 0) return;
 
@@ -11843,6 +11865,24 @@ void handleUpdateDone() {
 }
 
 // ---------------- Setup / loop ----------------
+// Start optional control tasks only when needed; keep them alive once started to preserve restoration state.
+TaskHandle_t mtxTaskHandle = nullptr, mixTaskHandle = nullptr;
+void ensurePluginTasks() {
+  static uint32_t retryAt = 0;
+  uint32_t now = millis();
+  if (retryAt && (int32_t)(now - retryAt) < 0) return;
+  if (!mtxTaskHandle && (mtxPendSet || (mtxOn && pluginActive("mtx")))) {
+    if (xTaskCreatePinnedToCore(mtxTask, "mtx", 6144, NULL, 1, &mtxTaskHandle, 0) != pdPASS) {
+      mtxTaskHandle = nullptr; mtxSetMsg("Not enough memory to start control"); retryAt = now + 5000;
+    }
+  }
+  if (!mixTaskHandle && (mixPendSet || (mixOn && pluginActive(MIX_PLUG[mixKind])))) {
+    if (xTaskCreatePinnedToCore(mixTask, "mix", 8192, NULL, 1, &mixTaskHandle, 0) != pdPASS) {
+      mixTaskHandle = nullptr; mixSetMsg("Not enough memory to start control"); retryAt = now + 5000;
+    }
+  }
+}
+
 void setup() {
   setCpuFrequencyMhz(160);                 // plenty for the meter, and easier on the battery than 240
   Serial.begin(115200);
@@ -12012,10 +12052,12 @@ void setup() {
   designFilters();
   aFast = 1.0f - expf(-1.0f / (TAU_FAST * FS));
   aSlow = 1.0f - expf(-1.0f / (TAU_SLOW * FS));
-  i2sInit();
-  xTaskCreatePinnedToCore(audioTask, "audio", 6144, NULL, 5, NULL, 1);
-  xTaskCreatePinnedToCore(mtxTask, "mtx", 6144, NULL, 1, NULL, 0);   // Yamaha MTX plugin (idles unless unlocked and on)
-  xTaskCreatePinnedToCore(mixTask, "mix", 8192, NULL, 1, NULL, 0);   // mixer control plugins (idle unless unlocked and on)
+  audioInitFailed = !i2sInit();
+  if (!audioInitFailed && xTaskCreatePinnedToCore(audioTask, "audio", 6144, NULL, 5, NULL, 1) != pdPASS) {
+    audioInitFailed = true; i2s_driver_uninstall(I2S_NUM_0);
+  }
+  if (audioInitFailed) { Serial.println("Audio unavailable: initialization failed"); toast("MIC ERROR", "Restart meter", 5000); }
+  ensurePluginTasks();
   lastActivity = millis();
   String prevFw = prefs.getString("fwv", "");
   if (prevFw != FW_VERSION) { prefs.putString("fwv", FW_VERSION); if (prevFw.length()) toast("Updated", "Now v" FW_VERSION, 4000); }
@@ -12025,8 +12067,9 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   handleSerial();
+  ensurePluginTasks();
   if (logoShowReq) { logoShowReq = false; showStartLogo(); lastFrameOk = false; }   // phone asked to see the logo
-  if (wifiOn) { inServer = true; server.handleClient(); inServer = false; netService(now); peerScan(now); }
+  if (wifiOn) { inServer = true; server.handleClient(); inServer = false; netService(millis()); peerScan(millis()); }
   if (wifiOn && wifiAutoMin && !wiredModel && netMode == NET_AP && (int32_t)(millis() - lastAppAt) > (int32_t)(wifiAutoMin * 60000UL)) {   // millis(), not now: a request in this loop can be newer than now   // no app for a while: save battery
     wifiStop(); toast("WiFi off", "Hold 3 s to turn on", 3000);   // not saved: WiFi is back on after a restart
   }
