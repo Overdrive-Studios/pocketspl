@@ -143,6 +143,28 @@
 #ifdef ARDUINO_ARCH_ESP32
 #include <NetworkClientSecure.h>           // alerts: HTTPS to ntfy.sh (built-in root certificates)
 #include <HTTPClient.h>
+#include <StreamString.h>
+
+// Limit decoded bytes even for chunked responses without Content-Length.
+class SmallResponse : public StreamString {
+public:
+  size_t write(const uint8_t* data, size_t n) override {
+    if (n > 4095 - length()) return 0;
+    return StreamString::write(data, n);
+  }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+};
+
+bool readSmallResponse(HTTPClient& client, String& out) {
+  const int expected = client.getSize();
+  if (expected == 0 || expected > 4095) return false;
+  SmallResponse body;
+  int received = client.writeToStream(&body);
+  if (received <= 0 || (expected >= 0 && received != expected) ||
+      body.length() != (size_t)received) return false;
+  out = std::move(static_cast<String&>(body));
+  return out.length() == (size_t)received;
+}
 #endif
 
 // ---------------- Pins (Feather ESP32-S3 GPIO numbers) ----------------
@@ -6752,7 +6774,7 @@ String mtxWhat() { return String(mtxTarget ? "Output " : "Zone ") + mtxIdx; }
 String mtxReadLine(NetworkClient& c, uint32_t ms) {          // one line from the MTX (LF-terminated), "" on timeout
   String l; uint32_t t0 = millis();
   while (millis() - t0 < ms) {
-    while (c.available()) { char ch = c.read(); if (ch == '\n') return l; if (ch != '\r' && l.length() < 300) l += ch; }
+    while (c.available() && millis() - t0 < ms) { char ch = c.read(); if (ch == '\n') return l; if (ch != '\r' && l.length() < 300) l += ch; }
     if (!c.connected()) break; delay(5);
   }
   return "";
@@ -6774,7 +6796,10 @@ int mtxParseLevel(const String& l) {        // "... 0 0 -1000 ..." : the number 
   String rest = l.substring(p + a.length()); rest.trim();     // "0 0 -1000 \"-10.00\""
   int s1 = rest.indexOf(' '); int s2 = rest.indexOf(' ', s1 + 1); if (s1 < 0 || s2 < 0) return -32768;
   String v = rest.substring(s2 + 1); int s3 = v.indexOf(' '); if (s3 > 0) v = v.substring(0, s3);
-  return v.toInt();
+  char* end;
+  long value = strtol(v.c_str(), &end, 10);
+  if (end == v.c_str() || *end || value < -32767 || value > 32767) return -32768;
+  return (int)value;
 }
 void mtxNotify(const String& l) {           // someone moved our level on the MTX: that's the new starting point
   if (l.indexOf(mtxAddr()) < 0) return;
@@ -6825,7 +6850,7 @@ void mtxTask(void*) {
       if (keepCut && mtxSameZone(keepCfg, mtxCfgNow()) && v != -32768 && abs(v - (keepBase - keepCut)) <= 50) { mtxBase = keepBase; mtxCut = keepCut; }   // still where we left it
       keepCut = 0;
     }
-    while (c.available()) { String l = mtxReadLine(c, 50); if (l.startsWith("NOTIFY")) mtxNotify(l); }
+    for (int lines = 0; lines < 8 && c.available(); ++lines) { String l = mtxReadLine(c, 50); if (l.startsWith("NOTIFY")) mtxNotify(l); }
     uint32_t now = millis();
     if (now - lastBeat > 2000) { c.print("\n"); lastBeat = now; }                 // heartbeat
     if (mtxTestReq) { mtxTestReq = false; String r; if (mtxCmd(c, "get " + mtxAddr() + " 0 0", r, "get")) { int v = mtxParseLevel(r); if (v != -32768 && mtxCut == 0) { mtxBase = v; mtxLast = v; } } }
@@ -6976,8 +7001,8 @@ void mixTask(void*) {
   auto fromDesk = [&]() { return udp.remoteIP() == deskIp && udp.remotePort() == deskPort; };
   auto drop = [&]() { int hc = (mixKind <= MX_XAIR && heardLv != MIX_NOLEVEL) ? max(0, mixBase - heardLv) : (int)mixCut;   // X32: the cut the desk last confirmed
     if (linked && (mixCut > 0 || hc > 50)) { keepBase = mixBase; keepCut = max((int)mixCut, hc); keepLo = min((int)mixCut, hc); keepCfg = mixCfgNow(); }   // commanded and confirmed can differ by the last step
-    if (c.connected()) { uint32_t t0 = millis(); while (millis() - t0 < 300 && c.connected()) { while (c.available()) c.read(); delay(10); } c.stop(); }
-    if (udpUp) while (udp.parsePacket() > 0) udp.flush();
+    if (c.connected()) { uint32_t t0 = millis(); while (millis() - t0 < 300 && c.connected()) { while (c.available() && millis() - t0 < 300) c.read(); delay(10); } c.stop(); }
+    if (udpUp) for (int i = 0; i < 32 && udp.parsePacket() > 0; ++i) udp.flush();
     linked = false; mixBase = MIX_NOLEVEL; mixCut = 0; };
   auto quWrite = [&](uint8_t st, uint8_t a, uint8_t b) { uint8_t m[3] = {st, a, b}; c.write(m, 3); };
   // read the desk's level (dB x100), MIX_NOLEVEL if it didn't answer; SQ has no absolute read here: 0 = "relative only"
@@ -6992,9 +7017,29 @@ void mixTask(void*) {
         return MIX_NOLEVEL; }
       case MX_QSYS: {
         c.print("cg " + mixName + "\n"); uint32_t t0 = millis(); String l;
-        while (millis() - t0 < 1500) { while (c.available()) { char ch = c.read(); if (ch == '\n') { l.trim();
-              if (l.startsWith("cv")) { int q = l.lastIndexOf('"'); String r = l.substring(q + 1); r.trim(); int sp = r.indexOf(' '); return (int)roundf(r.substring(0, sp).toFloat() * 100); }
-              if (l.startsWith("bad_id")) return MIX_NOLEVEL; l = ""; } else if (ch != '\r') l += ch; } delay(10); }
+        while (millis() - t0 < 1500) {
+          while (c.available() && millis() - t0 < 1500) {
+            char ch = c.read();
+            if (ch == '\n') {
+              l.trim();
+              if (l.startsWith("cv ")) {
+                int q = l.lastIndexOf('"');
+                if (q < 3) return MIX_NOLEVEL;
+                String r = l.substring(q + 1); r.trim();
+                char* end;
+                float db = strtof(r.c_str(), &end);
+                if (end == r.c_str() || (*end && *end != ' ') || !isfinite(db) ||
+                    db < -300 || db > 300) return MIX_NOLEVEL;
+                return (int)roundf(db * 100);
+              }
+              if (l.startsWith("bad_id")) return MIX_NOLEVEL;
+              l = "";
+            } else if (ch != '\r') {
+              if (l.length() >= 512 || !l.concat(ch)) return MIX_NOLEVEL;
+            }
+          }
+          delay(10);
+        }
         return MIX_NOLEVEL; }
       case MX_QU: case MX_DLIVE: {
         uint8_t want = 0, off = 0; int got = -1;
@@ -7003,7 +7048,7 @@ void mixTask(void*) {
         else { dlParam(off, want); uint8_t chn = (mixMidiCh - 1 + off) & 0x0F;
           uint8_t sx[] = {0xF0, 0, 0, 0x1A, 0x50, 0x10, 0x01, 0x00, chn, 0x05, 0x0B, 0x17, want, 0xF7}; c.write(sx, sizeof(sx)); }
         uint32_t t0 = millis(); MidiIn m;
-        while (millis() - t0 < 3000 && got < 0) { while (c.available() && got < 0) m.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
+        while (millis() - t0 < 3000 && got < 0) { while (c.available() && got < 0 && millis() - t0 < 3000) m.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
               if (vf == 0xFF && M == want && L == 0x17) got = vc; }); delay(5); }
         if (got < 0) return MIX_NOLEVEL;
         return (int)roundf((mixKind == MX_QU ? quToDb(got) : dlToDb(got)) * 100); }
@@ -7051,11 +7096,11 @@ void mixTask(void*) {
       mixConn = 1; mixSetMsg(String("Connecting to the ") + MIX_NAME[mixKind] + " at " + mixIp + "…");
       bool ok = true; String why;
       if (mixKind == MX_X32 || mixKind == MX_XAIR) { if (!udpUp) udpUp = udp.begin(10050);
-        deskIp.fromString(mixIp); deskPort = mixKind == MX_XAIR ? 10024 : 10023; while (udp.parsePacket() > 0) udp.flush(); }
+        deskIp.fromString(mixIp); deskPort = mixKind == MX_XAIR ? 10024 : 10023; for (int i = 0; i < 32 && udp.parsePacket() > 0; ++i) udp.flush(); }
       else {
         uint16_t port = mixKind == MX_QSYS ? 1702 : 51325;
         ok = c.connect(mixIp.c_str(), port, 2000); if (!ok) why = "Can't reach it";
-        if (ok && mixKind == MX_QSYS && mixUser.length()) { c.print("login " + mixUser + " " + mixPin + "\n"); delay(400); String l; while (c.available()) l += (char)c.read(); if (l.indexOf("login_failed") >= 0) { ok = false; why = "Q-SYS login failed"; } }
+        if (ok && mixKind == MX_QSYS && mixUser.length()) { c.print("login " + mixUser + " " + mixPin + "\n"); delay(400); String l; while (c.available() && l.length() < 512) l += (char)c.read(); if (l.indexOf("login_failed") >= 0) { ok = false; why = "Q-SYS login failed"; } }
       }
       int lv = ok ? readLevel() : MIX_NOLEVEL;
       if (ok && mixKind != MX_SQ && lv == MIX_NOLEVEL) { ok = false; why = String("No answer for ") + mixWhat() + (mixKind == MX_QSYS ? " (check the named control)" : ""); }
@@ -7076,7 +7121,7 @@ void mixTask(void*) {
       if (now - lastBeat > 8000) { uint8_t b[16]; int n = oscMsg(b, "/xremote", false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(b, n); udp.endPacket();
         uint8_t g[64]; n = oscMsg(g, x32Addr(), false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(g, n); udp.endPacket(); lastBeat = now; }   // also ask for the level: the answer shows the desk is there
       int len; uint8_t buf[256];
-      while ((len = udp.parsePacket()) > 0) { bool ours = fromDesk(); len = udp.read(buf, sizeof(buf)); String a; float v;
+      for (int i = 0; i < 32 && (len = udp.parsePacket()) > 0; ++i) { bool ours = fromDesk(); len = udp.read(buf, sizeof(buf)); String a; float v;
         if (!ours) continue;                                    // another device on the network
         lastHeard = now;
         if (oscParseFloat(buf, len, a, v) && a == x32Addr()) { int lv = (int)roundf(x32ToDb(v) * 100); heardLv = lv;
@@ -7086,7 +7131,7 @@ void mixTask(void*) {
       if (now - lastPoll > 3000) { lastPoll = now; int lv = readLevel(); if (lv != MIX_NOLEVEL && abs(lv - lastSet) > 30) { mixBase = lv; lastSet = lv; mixCut = 0; } }
     } else {
       uint8_t pm = 0, pl = 0, qch = 0, off = 0; if (mixKind == MX_SQ) sqParam(pm, pl); else if (mixKind == MX_QU) quParam(qch); else dlParam(off, qch);
-      while (c.available()) mi.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
+      for (int bytes = 0; bytes < 1024 && c.available(); ++bytes) mi.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
         if (mixKind == MX_SQ && now - lastSent < 1500) return;   // SQ can't be compared by value: short echo window (Qu/dLive: the value check below)
         if (mixKind == MX_SQ && M == pm && L == pl && vf == 0xFF) { mixCut = 0; sqOwed = 0; }
         if (mixKind != MX_SQ && M == qch && L == 0x17 && vf == 0xFF) { int lv = (int)roundf((mixKind == MX_QU ? quToDb(vc) : dlToDb(vc)) * 100); if (abs(lv - lastSet) > 60) { mixBase = lv; lastSet = lv; mixCut = 0; } }
@@ -11934,15 +11979,14 @@ void autoUpdTick(uint32_t now) {
   {
     NetworkClientSecure c; c.useBuiltinCACertBundle();
     HTTPClient h; h.setTimeout(10000);
-    if (h.begin(c, String(AUTO_BASE) + "auto.json")) { int code = h.GET(); if (code == 200 && h.getSize() < 4096) j = h.getString(); h.end(); }   // -1 = no size given: fine
-    if (j.length() > 4096) j = "";
+    if (h.begin(c, String(AUTO_BASE) + "auto.json")) { if (h.GET() == 200) readSmallResponse(h, j); h.end(); }
   }
   if (!j.length()) return;                                  // offline tonight: quietly try tomorrow
   AutoRel r = autoParse(j);
   if (!r.v.length()) { autoSay("The approved update didn't check out (signature)"); return; }
   if (verCmp(r.v, FW_VERSION) <= 0) return;                // already up to date
   if (!otaReady()) { autoSay("This meter has no room for updates (load it once by USB)"); return; }
-  saveCurrentLog(true);
+  if (!saveCurrentLog(true)) { autoSay("Log save failed"); return; }
   if (autoInstall(r)) { server.stop(); delay(500); ESP.restart(); }
 }
 

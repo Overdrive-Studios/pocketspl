@@ -21,6 +21,28 @@ const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
+#include <StreamString.h>
+
+// Limit decoded bytes even for chunked responses without Content-Length.
+class SmallResponse : public StreamString {
+public:
+  size_t write(const uint8_t* data, size_t n) override {
+    if (n > 4095 - length()) return 0;
+    return StreamString::write(data, n);
+  }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+};
+
+bool readSmallResponse(HTTPClient& client, String& out) {
+  const int expected = client.getSize();
+  if (expected == 0 || expected > 4095) return false;
+  SmallResponse body;
+  int received = client.writeToStream(&body);
+  if (received <= 0 || (expected >= 0 && received != expected) ||
+      body.length() != (size_t)received) return false;
+  out = std::move(static_cast<String&>(body));
+  return out.length() == (size_t)received;
+}
 #include <Preferences.h>
 #include <Update.h>
 #include <Adafruit_Protomatter.h>
@@ -122,7 +144,8 @@ bool getLive(IPAddress ip, String& body, uint16_t timeout) {
   if (!http.begin(tcp, ip.toString(), 80, String("/api/live?sign=") + serialNo + "&v=" SIGN_VERSION "&k=" + updKey)) return false;
   int code = http.GET();
   bool ok = code == 200;
-  if (ok) body = http.getString();
+  if (ok) ok = readSmallResponse(http, body);
+  if (!ok) tcp.stop();
   http.end();                                     // keeps the connection open for the next one (setReuse)
   return ok && body.indexOf("\"amb\"") > 0;      // only a PocketSPL meter answers like this
 }
@@ -576,8 +599,7 @@ uint32_t autoTriedAt = 0; String autoLast;
 bool autoGet(const String& url, String& out) {
   NetworkClientSecure c; c.useBuiltinCACertBundle(); HTTPClient h; h.setTimeout(10000);
   if (!h.begin(c, url)) return false;
-  int code = h.GET(); bool ok = code == 200 && h.getSize() < 4096;   // -1 = no size given: fine, capped below
-  if (ok) { out = h.getString(); ok = out.length() > 0 && out.length() < 4096; }
+  bool ok = h.GET() == 200 && readSmallResponse(h, out);
   h.end(); return ok;
 }
 void autoUpdate() {                                // called when the meter says now's a good time
