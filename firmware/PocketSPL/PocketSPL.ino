@@ -119,6 +119,7 @@
     help          list the commands
 */
 
+#include <new>
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <mdns.h>
@@ -7191,7 +7192,8 @@ bool sendAlert(const char* title, const char* body, const char* prio) {
   if (alBusy) { alLast = "Not sent: still sending the last one"; return false; }
   alBusy = true; alResult = 0;
 #ifdef ARDUINO_ARCH_ESP32
-  AlertMsg* m = new AlertMsg();
+  AlertMsg* m = new (std::nothrow) AlertMsg();
+  if (!m) { alBusy = false; alLast = "Not sent: out of memory"; return false; }
   strncpy(m->topic, alTopic.c_str(), sizeof(m->topic) - 1);
   strncpy(m->title, title, sizeof(m->title) - 1); strncpy(m->body, body, sizeof(m->body) - 1); strncpy(m->prio, prio, sizeof(m->prio) - 1);
   if (xTaskCreate(alertTask, "alert", 12288, m, 1, NULL) != pdPASS) { delete m; alBusy = false; alLast = "Not sent: out of memory"; return false; }
@@ -8627,7 +8629,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
   if (netMode == NET_JOINING) {
     if (up) {
       netMode = NET_STA; staLostAt = 0;
-      if (joinFromPhone) { rememberNet(joinSsid, joinPass, joinIp, joinMask, joinGw); apOffAt = now + AP_LINGER_MS; }
+      if (joinFromPhone) { rememberNet(joinSsid, joinPass, joinIp, joinMask, joinGw); apOffAt = apOn ? now + AP_LINGER_MS : 0; }
       else if (apOn) apOffAt = now + AP_LINGER_MS;
       startMdns();
       netMsg = "Joined " + joinSsid;
