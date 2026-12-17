@@ -3,7 +3,7 @@
 name: Test build (no release)
 on:
   push:
-    branches: ["test/**"]
+    branches: ["test/**", "fix/prelaunch-wifi-reliability"]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,16 +19,19 @@ jobs:
           arduino-cli lib install "Adafruit SSD1351 library" "Adafruit GFX Library" "Adafruit BusIO" "Adafruit Protomatter"
       - name: Build 8MB
         run: |
+          set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3_nopsram --build-property build.partitions=default_8MB \
             --build-property upload.maximum_size=3342336 --output-dir out8 firmware/PocketSPL 2>&1 | tee build8.log
           test -f out8/PocketSPL.ino.bin
       - name: Build 4MB
         run: |
+          set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3 --build-property build.partitions=min_spiffs \
             --build-property upload.maximum_size=1966080 --output-dir out4 firmware/PocketSPL 2>&1 | tee build4.log
           test -f out4/PocketSPL.ino.bin
       - name: Build the stage sign
         run: |
+          set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_matrixportal_esp32s3 --output-dir outS firmware/PocketSPL-Sign 2>&1 | tee buildS.log
           test -f outS/PocketSPL-Sign.ino.bin
       - uses: actions/upload-artifact@v4
