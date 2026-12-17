@@ -7662,6 +7662,20 @@ void makeRoom(size_t need);
 uint32_t savedTotal = 0xFFFFFFFF; int savedMarks = -1; int64_t savedT0 = -1;
 uint32_t lastLogSave = 0;
 
+// File.close() has no error result. Check the closed snapshot before replacing
+// the last known good file, without allocating a second snapshot.
+bool logBytesMatch(File& f, const void* src, size_t length) {
+  const uint8_t* expected = static_cast<const uint8_t*>(src);
+  uint8_t buf[256];
+  while (length) {
+    size_t count = min(length, sizeof(buf));
+    if (f.read(buf, count) != count || memcmp(buf, expected, count)) return false;
+    expected += count;
+    length -= count;
+  }
+  return true;
+}
+
 bool saveCurrentLog(bool force) {
   if (newLogRequested || !fsOk) return false;
   if (archivePending) { archiveCurrentLog(); if (archivePending) return false; }
@@ -7679,6 +7693,13 @@ bool saveCurrentLog(bool force) {
            && fl.write((const uint8_t*)logCopy, sizeof(LogRec) * kept) == sizeof(LogRec) * kept
            && fl.write((const uint8_t*)markCopy, sizeof(Marker) * nmk) == sizeof(Marker) * nmk;
   fl.close();
+  if (good) {
+    File check = LittleFS.open("/cur.tmp", FILE_READ);
+    good = check && check.size() == bytes && logBytesMatch(check, &h, sizeof(h))
+        && logBytesMatch(check, logCopy, sizeof(LogRec) * kept)
+        && logBytesMatch(check, markCopy, sizeof(Marker) * nmk);
+    if (check) check.close();
+  }
   if (!good) { LittleFS.remove("/cur.tmp"); return false; }
   if (!LittleFS.rename("/cur.tmp", "/cur.bin")) { Serial.println("Log save: rename failed"); return false; }
   savedTotal = tot; savedMarks = nm; savedT0 = h.t0;
@@ -7803,7 +7824,8 @@ void checkNightOver() {
   for (int i = 0; i < kept - NIGHT_QUIET_MIN; i++) if (logCopy[i].laeq >= NIGHT_LOUD_DB10) loud++;
   if (loud < NIGHT_LOUD_MIN) return;                                                                    // no show in this log
   Serial.println("Night over: saving it and starting a new log");
-  if (!finishSession()) nightCheckedAt = 0xFFFFFFFF;
+  // Keep nightCheckedAt on failure. Re-evaluate when the next minute arrives.
+  if (!finishSession()) Serial.println("Night archive failed, keeping session");
 }
 
 void archiveCurrentLog() {                 // the running log becomes a saved log
