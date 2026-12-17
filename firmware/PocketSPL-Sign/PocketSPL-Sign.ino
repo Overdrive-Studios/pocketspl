@@ -13,7 +13,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.2"
+#define SIGN_VERSION "2.1.3"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -33,7 +33,10 @@ struct AutoRel { String v, file, sha; long size = -1; };   // an approved update
 // ---------- panel (Matrix Portal S3 pins, from Adafruit) ----------
 uint8_t rgbPins[]  = {42, 41, 40, 38, 39, 37};
 uint8_t addrPins[] = {45, 36, 48, 35, 21};
-Adafruit_Protomatter matrix(64, 6, 1, rgbPins, 4, addrPins, 2, 47, 14, true);   // 64 wide, 6-bit colour, 4 address lines = 32 rows
+uint8_t rgbSwap[]  = {38, 39, 37, 42, 41, 40};   // fault finding: the top half's colours go out on the bottom half's wires
+Adafruit_Protomatter* mpx = nullptr;             // made in setup() (normal or swapped wires): 64 wide, 6-bit colour, 32 rows
+#define matrix (*mpx)
+bool swapRun = false;                            // this start is the one-off "swap halves" test
 
 const int BTN_UP = 6, BTN_DOWN = 7;            // WIFI SETUP, BRIGHTNESS (pressed = LOW)
 const char* AP_NAME = "PSPL-SIGN";
@@ -312,6 +315,11 @@ void command(String s) {
     Serial.println("Test picture off.");
     return;
   }
+  if (s == "swap test") {                         // restart once with the halves' colour wires swapped, into the test picture
+    prefs.putBool("swapOnce", true);
+    Serial.println("Swap halves test: restarting into the test picture with the two halves' wires swapped.");
+    delay(300); ESP.restart();
+  }
   if (s == "status") {
     Serial.printf("Sign %s v%s\n", serialNo.c_str(), SIGN_VERSION);
     if (setupMode) Serial.println("WiFi setup: join PSPL-SIGN on a phone");
@@ -323,7 +331,7 @@ void command(String s) {
     Serial.printf("Picture %s\n", flipScreen ? "flipped" : "not flipped");
     return;
   }
-  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, flip on, flip off, test, test off");
+  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, flip on, flip off, test, test off, swap test");
 }
 void serialIn() {
   while (Serial.available()) {
@@ -445,9 +453,12 @@ void setup() {
   bri = constrain(prefs.getUChar("bri", 2), 0, 3);
   flipScreen = prefs.getBool("flip", true);
   serialNo = makeSerial();
+  swapRun = prefs.getBool("swapOnce", false); prefs.remove("swapOnce");   // one start only: the next restart is normal again
+  mpx = new Adafruit_Protomatter(64, 6, 1, swapRun ? rgbSwap : rgbPins, 4, addrPins, 2, 47, 14, true);
   if (matrix.begin() != PROTOMATTER_OK) { Serial.println("Panel didn't start"); }
   matrix.setRotation(flipScreen ? 2 : 0);
-  if (digitalRead(BTN_DOWN) == LOW) { testMode = true; testFrom = millis(); downWas = true; Serial.println("Test picture (press BRIGHTNESS to leave)"); }
+  if (swapRun) { testMode = true; testFrom = millis(); downWas = digitalRead(BTN_DOWN) == LOW; Serial.println("Swap halves test picture (press BRIGHTNESS to go back to normal)"); }
+  else if (digitalRead(BTN_DOWN) == LOW) { testMode = true; testFrom = millis(); downWas = true; Serial.println("Test picture (press BRIGHTNESS to leave)"); }
   paint();
   Serial.println(FW_ID);
   bool wantSetup = prefs.getBool("setup", false) || !wSsid.length() || digitalRead(BTN_UP) == LOW;
