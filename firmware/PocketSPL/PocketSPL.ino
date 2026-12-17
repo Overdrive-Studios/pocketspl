@@ -239,6 +239,7 @@ bool fsOk = false;                          // flash storage for saved gig logs 
 volatile bool audioInitFailed = false;
 volatile bool audioStreamFailed = false;
 volatile uint32_t micFlatSince = 0;         // when the mic signal went completely flat (0 = it's fine)
+bool logSaveFailed = false;
 bool lastDenied = false, lastPinOk = false; // for the next reply to the phone
 const float   DEFAULT_CAL_OFFSET = 0.0f;
 const uint8_t DEFAULT_BRIGHTNESS = 15;     // 1..15 normal, 16 = Outdoor (brightest, more battery). New meters start at the brightest normal.
@@ -3345,6 +3346,14 @@ void setBrightness(uint8_t level) {
 
 // ---------------- Audio state (written by the audio task) ----------------
 portMUX_TYPE audioLock = portMUX_INITIALIZER_UNLOCKED;
+void queueMarker(const char* name) {
+  char text[sizeof(pendingMark)] = {};
+  strlcpy(text, name, sizeof(text));
+  portENTER_CRITICAL(&audioLock);
+  memcpy(pendingMark, text, sizeof(text));
+  pendingMarkSet = true;
+  portEXIT_CRITICAL(&audioLock);
+}
 float msqF[3] = {0}, msqS[3] = {0};
 const int FR_N = 32;                       // the phone graph's readings: Fast level, 20 a second (mean-square, current weighting)
 float frBuf[FR_N]; uint32_t frSeq = 0; int frCount = 0;
@@ -3455,7 +3464,8 @@ void toast(const char* big, const char* small, uint32_t ms);
 bool otaReady();
 bool validVersion(const String& v);
 String makeSerial();
-void saveCurrentLog(bool force);
+bool saveCurrentLog(bool force);
+bool finishSession();
 void archiveCurrentLog();
 bool archivePending = false;
 void factoryReset();
@@ -3714,7 +3724,7 @@ void venueUse(int i) {                         // the alarm takes this venue's s
   if (limOverride) { baseLimOn = true; baseLimDb = venues[i].db; }   // an event's own limit stays until the event ends
   else { limOn = true; limDb = venues[i].db; }
   venAct = i; venuesSave(); savePrefs();
-  strlcpy(pendingMark, venues[i].name, sizeof(pendingMark)); pendingMarkSet = true;   // the venue's name goes in the log (fits the 24 characters)
+  queueMarker(venues[i].name);   // the venue's name goes in the log (fits the 24 characters)
 }
 
 void savePrefs() {
@@ -4946,7 +4956,7 @@ const char PAGE[] PROGMEM =
 "$(\"resetGig\").onclick=()=>{ $(\"resetConfirm\").hidden=false; $(\"resetGig\").hidden=true; $(\"resetConfirm\").scrollIntoView({block:\"nearest\",behavior:\"smooth\"}); };\n"
 "$(\"resetNo\").onclick=()=>{ $(\"resetConfirm\").hidden=true; $(\"resetGig\").hidden=false; };\n"
 "$(\"resetYes\").onclick=async()=>{ $(\"resetConfirm\").hidden=true; $(\"resetGig\").hidden=false;\n"
-"  hist=[]; gigLog=null; await set(\"newlog=1&reset=1\",\"Gig reset. Logging again now\"); timeSent=false; drawGigChart(); setTimeout(()=>{ sendTime(); loadLog(); logsKey=\"\"; loadSavedLogs(); },1200); };\n"
+"  if(!await set(\"newlog=1&reset=1\",\"Gig reset. Logging again now\")) return; hist=[]; gigLog=null; timeSent=false; drawGigChart(); setTimeout(()=>{ sendTime(); loadLog(); logsKey=\"\"; loadSavedLogs(); },1200); };\n"
 "$(\"dlCsv\").onclick=async(e)=>{ e.preventDefault(); const P=window.parent!==window&&window.parent.PocketSim; if(!P){ gigView(\"/api/log.csv\", csvName(st&&st.log&&st.log.t0), \"This gig\", $(\"dlCsv\")); return; }\n"
 "  const txt=P.csv(); const v=document.createElement(\"div\"); v.className=\"csvview\"; const pre=document.createElement(\"pre\"); pre.textContent=txt+\"\\n(Simulator: on the real meter this downloads as a spreadsheet file. Tap to close.)\"; v.append(pre); v.onclick=()=>v.remove(); document.body.append(v); };\n"
 "const pend={};                      // quick taps on a stepper build on each other, not on the last reply\n"
@@ -5170,6 +5180,7 @@ const char PAGE[] PROGMEM =
 "function savePin(v){ try{ if(v) sessionStorage.setItem(\"pocketspl-pin\",v); else sessionStorage.removeItem(\"pocketspl-pin\"); }catch(e){} window.__pin=v; }\n"
 "function pinQ(){ const v=getPin(); return v?\"&pin=\"+encodeURIComponent(v):\"\"; }\n"
 "async function set(q, msg){ const good=await call(\"/api/set?\"+q+pinQ()); render();\n"
+"  if(good && st.logError){ toast(\"Log could not be saved. Gig continues.\"); return false; }\n"
 "  if(good && st.denied){ if(getPin()) savePin(\"\"); pinVerified=false; toast(st.pinwait?\"Too many wrong PINs: wait \"+st.pinwait+\" s\":\"Locked: enter the PIN in Settings → General → Lock\"); return false; }\n"
 "  if(msg!==null || !good) toast(good?(msg||\"Saved\"):\"Not connected\"); return good; }\n"
 "\n"
@@ -6050,7 +6061,9 @@ void apEvents() {                                   // every join / leave on the
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t i) {
     Serial.printf("Own WiFi: gave out address %s\n", IPAddress(i.wifi_ap_staipassigned.ip.addr).toString().c_str()); }, ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED);
 }
+uint32_t lastApAttempt = 0;
 void startAP(bool keepSta) {
+  lastApAttempt = millis();
   apEvents();
   wifiMode(keepSta ? WIFI_AP_STA : WIFI_AP);
   apOn = WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 2);
@@ -6281,6 +6294,7 @@ void sendState() {
   s += "\"alhold\":"; s += String(alHold); s += ",\"alrep\":"; s += String(alRep); s += ",";
   s += "\"altopic\":\""; s += jsonEsc(alTopic); s += "\",";
   s += "\"allast\":\""; s += jsonEsc(alLast); s += "\",\"online\":"; s += netOnline() ? "true," : "false,";
+  if (logSaveFailed) { s += "\"logError\":true,"; logSaveFailed = false; }
   if (lastDenied) s += "\"denied\":true,";
   if (lastPinOk) s += "\"pinok\":true,";
   { uint32_t w = pinWaitMs(); if (w) { s += "\"pinwait\":"; s += String((w + 999) / 1000); s += ","; } }
@@ -6386,6 +6400,17 @@ bool rejectCrossSite() {
 
 void handleSet() {
   if (rejectCrossSite()) return;
+  bool pinGood = pinOk();                  // checked once per request (a wrong PIN counts once)
+  if (server.hasArg("pincheck")) lastPinOk = lockPin.length() && pinGood;
+  wake(millis());
+
+  bool wantsProtected = false;
+  for (const char* k : PROTECTED_ARGS) if (server.hasArg(k)) wantsProtected = true;
+  if (wantsProtected && !pinGood) { lastDenied = true; toast("Locked", "Unlock on the phone", 1500); sendState(); return; }   // before anything is changed
+  if (server.hasArg("newlog")) {
+    if (!finishSession()) { logSaveFailed = true; sendState(); return; }
+    toast("New log", "Log + dose restarted", 1500);
+  }
   if (server.hasArg("w")) { setWeighting(server.arg("w").toInt()); toast(W_NAME[wMode], "from phone", 900); }
   if (server.hasArg("r")) { setResponse(server.arg("r").toInt()); toast(R_NAME[rMode], rMode == R_LEQ ? "Leq and Max reset" : "from phone", 900); }
   if (server.hasArg("reset")) { resetRequested = true; toast("Reset", "Max and Leq", 900); }
@@ -6413,13 +6438,6 @@ void handleSet() {
     }
   }
   if (server.hasArg("theme")) { theme = constrain(server.arg("theme").toInt(), 0, NUM_THEMES - 1); applyTheme(); savePrefs(); }   // no pop-up on the meter: the new look speaks for itself
-  bool pinGood = pinOk();                  // checked once per request (a wrong PIN counts once)
-  if (server.hasArg("pincheck")) lastPinOk = lockPin.length() && pinGood;
-  wake(millis());
-
-  bool wantsProtected = false;
-  for (const char* k : PROTECTED_ARGS) if (server.hasArg(k)) wantsProtected = true;
-  if (wantsProtected && !pinGood) { lastDenied = true; toast("Locked", "Unlock on the phone", 1500); sendState(); return; }   // before anything is changed
   if (server.hasArg("lic") && server.hasArg("plg")) {   // licence code for a plugin
     int i = pluginIndex(server.arg("plg")); String code = server.arg("lic"); code.trim();
     if (i < 0 || !licenceValid(server.arg("plg").c_str(), code)) { server.send(400, "text/plain", "That code isn't valid for this meter"); return; }
@@ -6486,7 +6504,7 @@ void handleSet() {
     else if (mins == -1 || (mins > 0 && mins <= 12 * 60 && clockSet)) {   // -1 = stays on until "Back to the schedule"
       wakeForever = mins == -1; wakeUntilU = wakeForever ? -1 : (long)(clockNowMs() / 60000) + mins;
       prefs.putBool("wakeFv", wakeForever);  // kept through a power cut
-      if (!was && standby) { strlcpy(pendingMark, "Woken from the phone", sizeof(pendingMark)); pendingMarkSet = true; }
+      if (!was && standby) { queueMarker("Woken from the phone"); }
       toast("Awake", "from phone", 1500);
     } else if (mins == 0) { wakeUntilU = -1; wakeForever = false; prefs.putBool("wakeFv", false); toast("Schedule", "back on", 1500); }
   }
@@ -6550,10 +6568,6 @@ void handleSet() {
       toast("WiFi name", apName.substring(0, 21).c_str(), 3000);
     }
   }
-  if (server.hasArg("newlog")) {                                 // keep the old log in storage, then start again
-    saveCurrentLog(true); archiveCurrentLog();
-    newLogRequested = true; toast("New log", "Log + dose restarted", 1500);
-  }
   if (server.hasArg("lockset")) {
     String p = server.arg("lockset");
     if (validPin(p)) { lockPin = p; prefs.putString("pin", lockPin); toast("Locked", "Settings locked", 1500); }
@@ -6570,6 +6584,7 @@ void handleSet() {
 }
 
 void handleScan() {                        // list nearby networks for the phone, without freezing the meter
+  if (rejectCrossSite()) return;
   if (!(WiFi.getMode() & WIFI_STA)) wifiMode(apOn ? WIFI_AP_STA : WIFI_STA);
   server.sendHeader("Cache-Control", "no-store");
   int n = WiFi.scanComplete();
@@ -6587,7 +6602,7 @@ void handleScan() {                        // list nearby networks for the phone
     }
     if (bi < 0) break;
     for (int k = 0; k < n && k < 64; k++) if (WiFi.SSID(k) == WiFi.SSID(bi)) used[k] = true;
-    char t[24];
+    char t[40];
     o += shown ? ",{\"s\":\"" : "{\"s\":\""; o += jsonEsc(WiFi.SSID(bi));
     snprintf(t, sizeof(t), "\",\"r\":%d,\"l\":%s}", (int)WiFi.RSSI(bi), WiFi.encryptionType(bi) == WIFI_AUTH_OPEN ? "false" : "true");
     o += t; shown++;
@@ -6609,7 +6624,7 @@ void handleJoin() {
   String ss = server.arg("ssid"), pw = server.arg("pass");
   String ip = server.arg("ip"), mask = server.arg("mask"), gw = server.arg("gw");
   ip.trim(); mask.trim(); gw.trim();
-  if (!ss.length()) { sendState(); return; }
+  if (!ss.length() || ss.length() > 32 || pw.length() > 64) { netMsg = "Invalid network name or password length"; sendState(); return; }
   String bad = checkAddress(ip, mask, gw);
   if (bad.length()) { netMsg = bad; sendState(); return; }
   phoneJoin(ss, pw, ip, mask, gw);
@@ -6913,8 +6928,8 @@ int oscMsg(uint8_t* b, const String& addr, bool withFloat, float v) {
 }
 bool oscParseFloat(const uint8_t* b, int len, String& addr, float& v) {
   int i = 0; while (i < len && b[i]) i++; if (i >= len) return false; addr = String((const char*)b);
-  i = (i + 4) & ~3; if (i + 4 > len || b[i] != ',' || b[i + 1] != 'f') return false; i += 4; if (i + 4 > len) return false;
-  uint32_t u = ((uint32_t)b[i] << 24) | ((uint32_t)b[i + 1] << 16) | ((uint32_t)b[i + 2] << 8) | b[i + 3]; memcpy(&v, &u, 4); return true;
+  i = (i + 4) & ~3; if (i + 4 > len || b[i] != ',' || b[i + 1] != 'f' || b[i + 2] || b[i + 3]) return false; i += 4; if (i + 4 > len) return false;
+  uint32_t u = ((uint32_t)b[i] << 24) | ((uint32_t)b[i + 1] << 16) | ((uint32_t)b[i + 2] << 8) | b[i + 3]; memcpy(&v, &u, 4); return isfinite(v) && v >= 0 && v <= 1;
 }
 // ---- MIDI over TCP (A&H): small parser that understands running status ----
 struct MidiIn {
@@ -7461,12 +7476,12 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
     bool edited = curEvent == -2;
     if (!(edited && ev >= 0 && ev == editEv && schLim[ev] == editLim)) { applyEventLimit(-1); applyEventLimit(ev); }   // same event, same limit: leave it
     curEvent = ev;
-    if (!edited && ev >= 0 && schName[ev][0]) { strlcpy(pendingMark, schName[ev], sizeof(pendingMark)); pendingMarkSet = true; }
+    if (!edited && ev >= 0 && schName[ev][0]) { queueMarker(schName[ev]); }
   }
   if (want && !standby) {
     Serial.println("Schedule: standby (session saved)");
-    saveCurrentLog(true); archiveCurrentLog();
-    newLogRequested = true; standby = true; limState = 0;
+    if (!finishSession()) return;
+    standby = true; limState = 0;
   } else if (!want && standby) {
     Serial.println("Schedule: on");
     standby = false; newLogRequested = true;
@@ -7611,26 +7626,37 @@ void makeRoom(size_t need);
 uint32_t savedTotal = 0xFFFFFFFF; int savedMarks = -1; int64_t savedT0 = -1;
 uint32_t lastLogSave = 0;
 
-void saveCurrentLog(bool force) {
-  if (!fsOk) return;
-  if (archivePending) { archiveCurrentLog(); if (archivePending) return; }
+bool saveCurrentLog(bool force) {
+  if (newLogRequested || !fsOk) return false;
+  if (archivePending) { archiveCurrentLog(); if (archivePending) return false; }
   portENTER_CRITICAL(&audioLock); uint32_t tot = logTotal; int nm = markCount; portEXIT_CRITICAL(&audioLock);
-  if (!force && tot == savedTotal && nm == savedMarks && logStartEpochMs == savedT0) return;
-  if (tot == 0 && nm == 0) return;
+  if (!force && tot == savedTotal && nm == savedMarks && logStartEpochMs == savedT0) return true;
+  if (tot == 0 && nm == 0) return true;
   uint32_t first; int nmk;
   int kept = copyLog(logCopy, first, markCopy, nmk);
   LogFileHdr h = {LOG_MAGIC, first, (uint32_t)kept, (uint32_t)logSecs, logStartEpochMs, (uint16_t)nmk, 0};
   size_t bytes = sizeof(h) + sizeof(LogRec) * kept + sizeof(Marker) * nmk;
   makeRoom(2 * bytes + 12288);              // room for this file twice over (old + new copy) plus spare
   File fl = LittleFS.open("/cur.tmp", FILE_WRITE);
-  if (!fl) return;
+  if (!fl) return false;
   bool good = fl.write((const uint8_t*)&h, sizeof(h)) == sizeof(h)
            && fl.write((const uint8_t*)logCopy, sizeof(LogRec) * kept) == sizeof(LogRec) * kept
            && fl.write((const uint8_t*)markCopy, sizeof(Marker) * nmk) == sizeof(Marker) * nmk;
   fl.close();
-  if (!good) { LittleFS.remove("/cur.tmp"); return; }
-  if (!LittleFS.rename("/cur.tmp", "/cur.bin")) { Serial.println("Log save: rename failed"); return; }
+  if (!good) { LittleFS.remove("/cur.tmp"); return false; }
+  if (!LittleFS.rename("/cur.tmp", "/cur.bin")) { Serial.println("Log save: rename failed"); return false; }
   savedTotal = tot; savedMarks = nm; savedT0 = h.t0;
+  return true;
+}
+
+bool finishSession() {
+  if (!saveCurrentLog(true)) return false;
+  archiveCurrentLog();
+  // A failed live rename leaves cur.bin in the same session. Continue saving
+  // that session. Only boot archives must be retried before any overwrite.
+  if (archivePending) { archivePending = false; return false; }
+  newLogRequested = true;
+  return true;
 }
 
 // Gig names: a small file next to each log ("/log12.nm"), and "/cur.nm" for the gig running now
@@ -7724,8 +7750,7 @@ void checkNightOver() {
   for (int i = 0; i < kept - NIGHT_QUIET_MIN; i++) if (logCopy[i].laeq >= NIGHT_LOUD_DB10) loud++;
   if (loud < NIGHT_LOUD_MIN) return;                                                                    // no show in this log
   Serial.println("Night over: saving it and starting a new log");
-  saveCurrentLog(true); archiveCurrentLog();
-  newLogRequested = true;
+  if (!finishSession()) nightCheckedAt = 0xFFFFFFFF;
 }
 
 void archiveCurrentLog() {                 // the running log becomes a saved log
@@ -8668,6 +8693,10 @@ void wifiStop() {
 
 void netService(uint32_t now) {            // runs every loop: joining, losing and getting back the network
   if (!wifiOn) return;
+  if (netMode == NET_AP && !apOn && now - lastApAttempt >= 5000) {
+    startAP(false);
+    if (apOn) startMdns();
+  }
   bool up = WiFi.status() == WL_CONNECTED;
   if (netMode == NET_JOINING) {
     if (up) {
@@ -8709,8 +8738,9 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
   } else if (netMode == NET_STA) {
     if (!up) {
       if (!staLostAt) staLostAt = now;
-      if (!apOn && now - staLostAt > NET_LOST_MS) {    // network gone: open the meter's own as well
+      if (!apOn && now - staLostAt > NET_LOST_MS && now - lastApAttempt >= 5000) {    // network gone: open the meter's own as well
         startAP(true); apOffAt = 0;
+        if (!apOn) return;
         netMsg = "Lost " + joinSsid + ", meter's own WiFi is on too";
         toast("Network lost", (apName.substring(0, 18) + " on").c_str(), 2500);
       }
@@ -8828,6 +8858,7 @@ void gigBlock(const float blockSum[3], int n, float peakC) {
 void gigGood(const float blockSum[3], int n, float peakC) {
   if (pendingMarkSet && markCount < MARK_MAX) {   // event name from the schedule goes in the log
     int cut = 24; while (cut > 0 && ((uint8_t)pendingMark[cut] & 0xC0) == 0x80) cut--;   // don't split a UTF-8 character
+    marks[markCount].sec = logSecs;
     memcpy(marks[markCount].text, pendingMark, cut); marks[markCount].text[cut] = 0; markCount++;
     pendingMarkSet = false;
   }
@@ -8842,7 +8873,7 @@ void processAudio() {
   size_t bytes = 0;
   esp_err_t readResult = i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, pdMS_TO_TICKS(250));
   int n = bytes / sizeof(i2sBuf[0]);
-  if ((readResult != ESP_OK && readResult != ESP_ERR_TIMEOUT) || n <= 0 || bytes > sizeof(i2sBuf)) {
+  if ((readResult != ESP_OK && readResult != ESP_ERR_TIMEOUT) || n <= 0 || bytes % sizeof(i2sBuf[0]) || bytes > sizeof(i2sBuf)) {
     audioStreamFailed = true;
     vTaskDelay(pdMS_TO_TICKS(10)); return;
   }
@@ -12165,8 +12196,9 @@ void loop() {
     stageNew = false;
     stageCount++; prefs.putUInt("stgN", stageCount);
     portENTER_CRITICAL(&audioLock); double ma = stageMsA, mc = stageMsC; portEXIT_CRITICAL(&audioLock);
-    snprintf(pendingMark, sizeof(pendingMark), "Check %lu A%.1f C%.1f", (unsigned long)stageCount, toDb(ma), toDb(mc));
-    pendingMarkSet = true;
+    char checkMark[48];
+    snprintf(checkMark, sizeof(checkMark), "Check %lu A%.1f C%.1f", (unsigned long)stageCount, toDb(ma), toDb(mc));
+    queueMarker(checkMark);
     stageSaveAt = now + 2000; if (!stageSaveAt) stageSaveAt = 1;
     lastActivity = millis();                 // screen on so the result can be read
     toast("Check done", "5 min LAeq / LCeq", 1500);

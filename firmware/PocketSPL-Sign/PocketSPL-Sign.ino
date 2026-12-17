@@ -207,10 +207,12 @@ void takeReading(const String& b) {
 
 // ---------- WiFi setup (its own WiFi + a page to pick the venue WiFi) ----------
 String htmlEsc(const String& s) {
-  String o; for (char c : s) { if (c == '<') o += "&lt;"; else if (c == '>') o += "&gt;"; else if (c == '&') o += "&amp;"; else if (c == '"') o += "&quot;"; else o += c; }
+  String o; for (char c : s) { if (c == '<') o += "&lt;"; else if (c == '>') o += "&gt;"; else if (c == '&') o += "&amp;"; else if (c == '"') o += "&quot;"; else if (c == 39) o += "&#39;"; else o += c; }
   return o;
 }
 String scanOptions;
+char setupToken[17];
+bool apReady = false;
 void setupPage() {
   String p = F("<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
     "<title>PocketSPL sign</title><style>body{font-family:-apple-system,Arial,sans-serif;max-width:420px;margin:20px auto;padding:0 16px;background:#111;color:#eee}"
@@ -219,7 +221,10 @@ void setupPage() {
     "<h1>PocketSPL stage sign</h1><p class=n>Version " SIGN_VERSION ". Pick the venue WiFi the meter is on.</p><form method=post action=/save>"
     "<label>WiFi network</label><select name=pick onchange=\"document.getElementById('s').value=this.value\"><option value=''>Choose...</option>");
   p += scanOptions;
-  p += F("</select><label>or type its name</label><input id=s name=ssid value='");
+  p += "</select><input type=hidden name=token value=";
+  p += setupToken;
+  p += ">";
+  p += F("<label>or type its name</label><input id=s name=ssid value='");
   p += htmlEsc(wSsid);
   p += F("'><label>WiFi password</label><input name=pass type=password placeholder='(unchanged if left blank)'>"
          "<label>Meter address (optional)</label><input name=meter placeholder='blank = find it automatically' value='");
@@ -233,7 +238,9 @@ void setupPage() {
   web.send(200, "text/html", p);
 }
 void savePage() {
-  String s = web.arg("ssid"); s.trim();
+  if (web.arg("token") != setupToken) { web.send(403, "text/plain", "Reload setup"); return; }
+  String s = web.arg("ssid");
+  if (s.length() > 32 || web.arg("pass").length() > 64) { web.send(400, "text/plain", "Invalid WiFi details"); return; }
   if (!s.length()) { web.send(200, "text/html", "<meta name=viewport content='width=device-width'><p>Pick or type a WiFi name. <a href=/>Back</a>"); return; }
   prefs.putString("ssid", s);
   if (web.arg("pass").length() || s != wSsid) prefs.putString("pass", web.arg("pass"));
@@ -242,6 +249,15 @@ void savePage() {
   web.send(200, "text/html", "<meta name=viewport content='width=device-width'><body style='font-family:Arial;background:#111;color:#eee;padding:20px'>"
                              "<h2>Saved</h2><p>The sign is restarting and joining " + htmlEsc(s) + ". You can close this page.");
   delay(800); ESP.restart();
+}
+void startPortal() {
+  if (!WiFi.softAP(AP_NAME)) return;
+  apReady = true;
+  dns.start(53, "*", WiFi.softAPIP());
+  web.on("/", setupPage);
+  web.on("/save", HTTP_POST, savePage);
+  web.onNotFound([]() { web.sendHeader("Location", "http://192.168.4.1/"); web.send(302, "text/plain", ""); });   // phones open the page by themselves
+  web.begin();
 }
 void startSetup() {
   setupMode = true;
@@ -252,12 +268,9 @@ void startSetup() {
     String s = WiFi.SSID(i); if (!s.length() || scanOptions.indexOf(">" + htmlEsc(s) + "<") >= 0) continue;
     scanOptions += "<option value=\"" + htmlEsc(s) + "\">" + htmlEsc(s) + "</option>";
   }
-  WiFi.softAP(AP_NAME);
-  dns.start(53, "*", WiFi.softAPIP());
-  web.on("/", setupPage);
-  web.on("/save", HTTP_POST, savePage);
-  web.onNotFound([]() { web.sendHeader("Location", "http://192.168.4.1/"); web.send(302, "text/plain", ""); });   // phones open the page by themselves
-  web.begin();
+  WiFi.scanDelete();
+  snprintf(setupToken, sizeof(setupToken), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+  startPortal();
 }
 
 // ---------- USB commands (the PocketSPL Workshop) ----------
@@ -343,7 +356,6 @@ void serialIn() {
 
 // ---------- software updates, sent by the phone from the meter's Software page ----------
 bool updating = false, updOk = false, updSawId = false; String updErr; size_t updGot = 0, updTotal = 0; uint32_t updAt = 0;
-// The prefix starts with P and contains no other P before the second P in SPL.
 // Use a bounded sliding window for arbitrary binary chunk boundaries.
 struct SignTag {
   uint8_t tail[sizeof("POCKETSPL-FW SIGN ") - 1] = {};
@@ -610,6 +622,11 @@ void loop() {
   serialIn();
   if (testMode) { if (now - lastPaint > 100) { lastPaint = now; drawTest(now); } delay(2); return; }
   if (setupMode) {
+    if (!apReady) {
+      static uint32_t retry = 0;
+      if (now - retry >= 5000) { retry = now; startPortal(); }
+      delay(2); return;
+    }
     dns.processNextRequest(); web.handleClient();
     if (now - lastPaint > 500) { lastPaint = now; matrix.fillScreen(0); textLines("WIFI SETUP", "JOIN WIFI", AP_NAME, cWhite()); matrix.show(); }
     delay(2); return;
