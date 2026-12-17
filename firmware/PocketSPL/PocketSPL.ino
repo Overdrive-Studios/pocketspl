@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.0"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.1"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -11333,6 +11333,51 @@ void handleSerial() {
       apName = defaultApName(); saveApWifi();
       if (wifiOn && apOn) apRestartAt = millis() + 500;
       Serial.println("Own WiFi name: " + apName);
+    }
+    return;
+  }
+  if (s == "jointest") {                    // WiFi fault finding: join the last network tried, the meter's own WiFi off, every step shown
+    if (!joinSsid.length()) { Serial.println("Join test: try joining a network from the phone page first (the meter uses that name and password)."); return; }
+    static bool jtEvt = false; static volatile bool jtOn = false;
+    if (!jtEvt) {
+      jtEvt = true;
+      WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t i) {
+        if (!jtOn) return;
+        uint32_t t = millis() - joinT0;
+        if (e == ARDUINO_EVENT_WIFI_STA_CONNECTED) Serial.printf("  %5lu ms  linked to the router (channel %u, security %u) - password check next\n", (unsigned long)t, i.wifi_sta_connected.channel, i.wifi_sta_connected.authmode);
+        else if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) Serial.printf("  %5lu ms  dropped, reason %u, signal %d dBm\n", (unsigned long)t, i.wifi_sta_disconnected.reason, i.wifi_sta_disconnected.rssi);
+        else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) Serial.printf("  %5lu ms  got address %s - JOINED\n", (unsigned long)t, IPAddress(i.got_ip.ip_info.ip.addr).toString().c_str());
+        else if (e == ARDUINO_EVENT_WIFI_STA_AUTHMODE_CHANGE) Serial.printf("  %5lu ms  router changed its security\n", (unsigned long)t);
+      });
+    }
+    Serial.printf("Join test: %s (password %u characters), meter's own WiFi off for the test. Free memory %u bytes.\n",
+                  joinSsid.c_str(), joinPass.length(), (unsigned)ESP.getFreeHeap());
+    const wifi_power_t PW[2] = {WIFI_POWER_15dBm, WIFI_POWER_19_5dBm};
+    const char* PN[2] = {"normal power", "full power"};
+    bool ok = false;
+    for (int k = 0; k < 2 && !ok; k++) {
+      WiFi.disconnect(true); WiFi.softAPdisconnect(true); apOn = false;
+      wifiMode(WIFI_STA); delay(300);
+      WiFi.setSleep(false); WiFi.setTxPower(PW[k]);
+      WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+      Serial.printf("Try %d (%s, own WiFi off):\n", k + 1, PN[k]);
+      joinT0 = millis(); jtOn = true;
+      WiFi.begin(joinSsid.c_str(), joinPass.length() ? joinPass.c_str() : nullptr);
+      while (millis() - joinT0 < 15000 && WiFi.status() != WL_CONNECTED) delay(50);
+      ok = WiFi.status() == WL_CONNECTED;
+      jtOn = false;
+      Serial.printf("  result: %s\n", ok ? "JOINED" : ("not joined. " + joinWhy()).c_str());
+    }
+    if (ok) {
+      rememberNet(joinSsid, joinPass, joinIp, joinMask, joinGw);
+      netMode = NET_STA; staLostAt = 0; joinFromPhone = false; startMdns();
+      netMsg = "Joined " + joinSsid;
+      Serial.printf("Join test passed and %s is saved: the meter is on it now at http://%s and will join it by itself from now on.\n",
+                    joinSsid.c_str(), WiFi.localIP().toString().c_str());
+      Serial.println("Joining from the phone page with the meter's own WiFi on is what fails. Send this result to get that fixed.");
+    } else {
+      WiFi.disconnect(); startAP(false); netMode = NET_AP; startMdns();
+      Serial.println("Join test failed both ways. The meter's own WiFi is back on. Send these lines.");
     }
     return;
   }
