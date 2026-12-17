@@ -45,6 +45,7 @@ int bri = 2;
 bool flipScreen = true;                         // V3 case: the panel is mounted upside down to the panel's own arrows
 bool setupMode = false;
 bool testMode = false, testUsb = false; uint32_t testFrom = 0, lastPaint = 0;
+uint32_t upSince = 0; bool downWas = false;     // button state
 
 WebServer web(80);
 DNSServer dns;
@@ -393,7 +394,7 @@ void startWeb() {                                 // normal running: details + u
 }
 
 // ---------- buttons ----------
-uint32_t upSince = 0; bool downWas = false;
+// (upSince and downWas are declared near the top: the USB test command uses them too)
 // ---------- test picture: every LED in each colour, then the panel in 4 labelled strips of 8 rows ----------
 void drawTest(uint32_t now) {
   uint32_t t = (now - testFrom) / 1500 % 6;
