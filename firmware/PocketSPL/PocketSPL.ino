@@ -4282,7 +4282,15 @@ const char PAGE[] PROGMEM =
 "    <div class=\"scale\" id=\"scale\" aria-hidden=\"true\"></div>\n"
 "  </div>\n"
 "\n"
-"  <div class=\"card meterctl\" data-tab=\"meter\">\n"
+"  <div class=\"card meterctl\" data-tab=\"meter\">\n""    <div id=\"stgCard\" hidden style=\"margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line)\">\n"
+"      <h2 id=\"stgHead\" style=\"margin-top:0\">Stage check</h2>\n"
+"      <div class=\"stats\">\n"
+"        <div class=\"stat\"><b id=\"stgA\">--</b><span>LAeq 5 min</span></div>\n"
+"        <div class=\"stat\"><b id=\"stgC\">--</b><span>LCeq 5 min</span></div>\n"
+"        <div class=\"stat\"><b id=\"stgT\">--</b><span>Time</span></div>\n"
+"      </div>\n"
+"      <p class=\"note\" id=\"stgNote\">Locks at 5:00. Switch the meter off and on (or Reset Max and Leq) to start the next stage. Each finished check goes in the log.</p>\n"
+"    </div>\n"
 "    <div class=\"stats\">\n"
 "      <div class=\"stat\"><b id=\"max\">--</b><span>Max</span></div>\n"
 "      <div class=\"stat\"><b id=\"leq\">--</b><span>Leq</span></div>\n"
@@ -4294,15 +4302,7 @@ const char PAGE[] PROGMEM =
 "    <button class=\"btn wide\" id=\"reset\">Reset Max and Leq</button>\n"
 "    <label class=\"check\" style=\"margin-top:10px\"><input type=\"checkbox\" id=\"stgOn\"> Stage check: LAeq and LCeq over 5 min</label>\n"
 "  </div>\n"
-"  <div class=\"card\" data-tab=\"meter\" id=\"stgCard\" hidden>\n"
-"    <h2 id=\"stgHead\">Stage check</h2>\n"
-"    <div class=\"stats\">\n"
-"      <div class=\"stat\"><b id=\"stgA\">--</b><span>LAeq 5 min</span></div>\n"
-"      <div class=\"stat\"><b id=\"stgC\">--</b><span>LCeq 5 min</span></div>\n"
-"      <div class=\"stat\"><b id=\"stgT\">--</b><span>Time</span></div>\n"
-"    </div>\n"
-"    <p class=\"note\" id=\"stgNote\">Locks at 5:00. Switch the meter off and on (or Reset Max and Leq) to start the next stage. Each finished check goes in the log.</p>\n"
-"  </div>\n"
+
 "\n"
 "  <div class=\"card\" data-tab=\"gig\" id=\"gigCard\">\n"
 "    <div class=\"rtahead\"><h2>Gig</h2><button class=\"btn small\" id=\"markBtn\" type=\"button\">Add marker</button></div>\n"
@@ -10890,10 +10890,10 @@ void clStage(uint32_t now) {
     textAAc(FT9, "Check the mic wires", 64, 88, CL_TEXT2);
   } else {
     uint16_t vc = !have ? CL_TEXT3 : done ? CL_TEXT : CL_TEXT2;
-    textAA(FT13, "LAeq", 12, 66, CL_TEXT2);
+    textAA(FT9, "LAeq", 12, 70, CL_TEXT2);   // small labels: a 3-digit reading still clears them
     if (have) snprintf(buf, sizeof(buf), "%.1f", toDb(ma)); else strcpy(buf, "---");
-    textAAr(FT30, buf, 116, 68, vc);
-    textAA(FT13, "LCeq", 12, 98, CL_TEXT2);
+    textAAr(FT30, buf, 116, 70, vc);
+    textAA(FT9, "LCeq", 12, 100, CL_TEXT2);
     if (have) snprintf(buf, sizeof(buf), "%.1f", toDb(mc)); else strcpy(buf, "---");
     textAAr(FT30, buf, 116, 100, vc);
   }
