@@ -5429,7 +5429,7 @@ const char PAGE[] PROGMEM =
 "}\n"
 "async function installBlob(blob, label){\n"
 "  upd.toVer = /^[0-9.]+$/.test(label||\"\") ? label : \"\";\n"
-"  if(blob.size<100000 || blob.size>1966080){ updDone(false,\"That doesn't look like PocketSPL software (wrong size).\"); return; }\n"
+"  if(blob.size<100000 || blob.size>3342336){ updDone(false,\"That doesn't look like PocketSPL software (wrong size).\"); return; }\n"
 "  const head=new Uint8Array(await blob.slice(0,1).arrayBuffer());\n"
 "  if(head[0]!==0xE9){ updDone(false,\"That doesn't look like PocketSPL software.\"); return; }\n"
 "  updStep(\"Sending to the meter… keep this page open\",0);\n"
@@ -11727,6 +11727,7 @@ void handleUpdateUpload() {
     if (!fromOwnPage()) updErr = "Send updates from the meter's own Software page.";
     else if (!pinOk()) updErr = "Settings are locked. Unlock them in Settings first.";
     else if (!otaReady()) updErr = "This meter has no room for updates. Load it once by USB with the Partition Scheme from the build guide.";
+    else if (updTotal > esp_ota_get_next_update_partition(NULL)->size) updErr = "Firmware is too large for this meter.";
     else if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
     else { updBusy = true; drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT); }
   } else if (up.status == UPLOAD_FILE_WRITE) {
