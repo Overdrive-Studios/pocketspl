@@ -6391,10 +6391,12 @@ void handleSet() {
   if (server.hasArg("reset")) { resetRequested = true; toast("Reset", "Max and Leq", 900); }
   if (server.hasArg("mark")) {
     String t = server.arg("mark"); t.trim(); bool markOk = false;
+    const char* src = t.length() ? t.c_str() : "Marker";
+    int cut = t.length() ? min((size_t)24, t.length()) : 6;
+    while (cut > 0 && ((uint8_t)src[cut] & 0xC0) == 0x80) cut--;
     portENTER_CRITICAL(&audioLock);
     if (markCount < MARK_MAX) {
       marks[markCount].sec = logSecs;
-      const char* src = t.length() ? t.c_str() : "Marker"; int cut = strlen(src); if (cut > 24) { cut = 24; while (cut > 0 && ((uint8_t)src[cut] & 0xC0) == 0x80) cut--; }
       memcpy(marks[markCount].text, src, cut); marks[markCount].text[cut] = 0;
       markCount++; markOk = true;
     }
@@ -7879,7 +7881,7 @@ void handleLogoFile() {
   server.sendHeader("Cache-Control", "no-store");
   server.streamFile(f, "application/octet-stream"); f.close();
 }
-void handleLogoShow() { logoShowReq = hasLogo(); server.send(200, "application/json", "{\"ok\":true}"); }
+void handleLogoShow() { if (rejectCrossSite()) return; logoShowReq = hasLogo(); server.send(200, "application/json", "{\"ok\":true}"); }
 void showStartLogo() {                      // fade the logo in, hold it, fade it out
   if (!hasLogo()) return;
   File f = LittleFS.open(LOGO_PATH, "r"); uint16_t w, h;
@@ -8406,6 +8408,7 @@ void noteSign(const String& sn, const String& v, const String& k, IPAddress ip) 
   signsSeen[slot].ip = (uint32_t)ip; signsSeen[slot].at = millis() | 1;
 }
 void handleSignKey() {                      // a sign's update key, for the Software page: only with the settings unlocked
+  if (rejectCrossSite()) return;
   server.sendHeader("Cache-Control", "no-store");
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
   String sn = server.arg("sn");
@@ -8414,6 +8417,7 @@ void handleSignKey() {                      // a sign's update key, for the Soft
   server.send(200, "application/json", "{\"k\":\"\"}");
 }
 void handleLive() {
+  if (server.hasArg("sign") && rejectCrossSite()) return;
   if (server.hasArg("sign")) noteSign(server.arg("sign"), server.arg("v"), server.arg("k"), server.client().remoteIP());
   lastAppAt = millis();                    // a stage screen counts as the app: keeps the meter's own WiFi on
   takeSnapshot();
