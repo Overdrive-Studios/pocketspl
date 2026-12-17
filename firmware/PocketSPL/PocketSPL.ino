@@ -6376,7 +6376,14 @@ bool validPin(const String& p) {
   return true;
 }
 
+bool rejectCrossSite() {
+  if (server.header("Sec-Fetch-Site") != "cross-site") return false;
+  server.send(403, "application/json", "{\"err\":\"Cross-site request denied\"}");
+  return true;
+}
+
 void handleSet() {
+  if (rejectCrossSite()) return;
   if (server.hasArg("w")) { setWeighting(server.arg("w").toInt()); toast(W_NAME[wMode], "from phone", 900); }
   if (server.hasArg("r")) { setResponse(server.arg("r").toInt()); toast(R_NAME[rMode], rMode == R_LEQ ? "Leq and Max reset" : "from phone", 900); }
   if (server.hasArg("reset")) { resetRequested = true; toast("Reset", "Max and Leq", 900); }
@@ -6592,7 +6599,8 @@ void phoneJoin(const String& ss, const String& pw, const String& ip, const Strin
   tryJoin(ss, pw, ip, mask, gw);
 }
 
-void handleJoin() {                        // phone asked the meter to join a network
+void handleJoin() {
+  if (rejectCrossSite()) return;                        // phone asked the meter to join a network
   if (!pinOk()) { lastDenied = true; sendState(); return; }
   String ss = server.arg("ssid"), pw = server.arg("pass");
   String ip = server.arg("ip"), mask = server.arg("mask"), gw = server.arg("gw");
@@ -6606,7 +6614,8 @@ void handleJoin() {                        // phone asked the meter to join a ne
   sendState();
 }
 
-void handleNet() {                         // forget a network, start-up preference, finish
+void handleNet() {
+  if (rejectCrossSite()) return;                         // forget a network, start-up preference, finish
   if (!pinOk()) { lastDenied = true; sendState(); return; }
   if (server.hasArg("forget")) forgetNet(server.arg("forget").toInt());
   if (server.hasArg("join")) { joinSaved = server.arg("join").toInt() != 0; saveNets(); }
@@ -7461,7 +7470,8 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
   }
 }
 
-void handleTime() {                        // the phone tells the meter the time (it has no clock of its own)
+void handleTime() {
+  if (rejectCrossSite()) return;                        // the phone tells the meter the time (it has no clock of its own)
   int64_t t = atoll(server.arg("t").c_str());
   if (t <= 1600000000000LL || t >= 4102444800000LL) t = 0;   // only 2020-2099
   bool tzOk = pinOk();                     // locked meter: a phone can set the time zone (and correct a set clock) only with the PIN
@@ -7638,7 +7648,8 @@ void removeLog(uint32_t id) {
 void jstr(String& s, const String& v) {     // add a JSON string (names are cleaned when saved, so no escaping needed)
   s += '"'; s += jsonEsc(v); s += '"';
 }
-void handleLogName() {                      // name a gig: ?id=N&name=... (id 0 = the gig running now; empty name clears it)
+void handleLogName() {
+  if (rejectCrossSite()) return;                      // name a gig: ?id=N&name=... (id 0 = the gig running now; empty name clears it)
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
   if (!fsOk) { server.send(200, "application/json", "{\"ok\":false}"); return; }
   uint32_t id = server.arg("id").toInt();
@@ -7769,6 +7780,7 @@ void handleHist10() {                      // the 10-hour graph: same layout as 
 
 void handleLogs() {                        // list saved logs, or delete one (?del=N)
   if (server.hasArg("del")) {
+    if (rejectCrossSite()) return;
     if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
     if (fsOk) removeLog(server.arg("del").toInt());
   }
@@ -7839,6 +7851,7 @@ void handleLogoDone() {
   else { server.send(200, "application/json", "{\"ok\":true}"); logoShowReq = true; }   // show it on the meter straight away
 }
 void handleLogoDel() {
+  if (rejectCrossSite()) return;
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
   if (fsOk) LittleFS.remove(LOGO_PATH);
   server.send(200, "application/json", "{\"ok\":true}");
@@ -8507,7 +8520,7 @@ void handleStage() { server.sendHeader("Cache-Control", "no-store"); server.send
 
 void startServer() {
   if (!serverStarted) {
-    static const char* hdrs[] = { "X-PSPL" }; server.collectHeaders(hdrs, 1);
+    static const char* hdrs[] = { "X-PSPL", "Sec-Fetch-Site" }; server.collectHeaders(hdrs, 2);
     server.on("/", []() {
       String h = server.hostHeader(); h.toLowerCase();
       if (peerN > 0 && (h == "pocketspl.local" || h.startsWith("pocketspl.local:")) && !server.hasArg("meter")) {
