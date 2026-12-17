@@ -6942,10 +6942,13 @@ bool oscParseFloat(const uint8_t* b, int len, String& addr, float& v) {
 struct MidiIn {
   uint8_t st = 0, d[2]; int n = 0; uint8_t nrpnM = 0, nrpnL = 0, vc = 0; bool inSx = false;
   // calls back with (channel, nrpnMsb, nrpnLsb, valueCoarse, valueFine or 0xFF) when a value arrives
-  template <typename F> void feed(uint8_t c, F cb) {
-    if (c == 0xF0) { inSx = true; return; } if (inSx) { if (c == 0xF7) inSx = false; return; }
+  template <typename F> void feed(uint8_t c, uint8_t channel, F cb) {
+    if (c >= 0xF8) return;  // Real-time bytes do not interrupt running status.
+    if (c == 0xF0) { st = 0; n = 0; inSx = true; return; }
+    if (inSx && !(c & 0x80)) return;
+    inSx = false;
     if (c & 0x80) { st = c; n = 0; return; }
-    if ((st & 0xF0) != 0xB0) return;
+    if (st != (0xB0 | channel)) return;
     d[n++] = c; if (n < 2) return; n = 0;
     uint8_t cc = d[0], v = d[1], ch = st & 0x0F;
     if (cc == 0x63) nrpnM = v; else if (cc == 0x62) nrpnL = v;
@@ -7030,7 +7033,7 @@ void mixTask(void*) {
         else { dlParam(off, want); uint8_t chn = (mixMidiCh - 1 + off) & 0x0F;
           uint8_t sx[] = {0xF0, 0, 0, 0x1A, 0x50, 0x10, 0x01, 0x00, chn, 0x05, 0x0B, 0x17, want, 0xF7}; c.write(sx, sizeof(sx)); }
         uint32_t t0 = millis(); MidiIn m;
-        while (millis() - t0 < 3000 && got < 0) { while (c.available() && got < 0 && millis() - t0 < 3000) m.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
+        while (millis() - t0 < 3000 && got < 0) { while (c.available() && got < 0 && millis() - t0 < 3000) m.feed(c.read(), (mixMidiCh - 1 + off) & 0x0F, [&](uint8_t, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
               if (vf == 0xFF && M == want && L == 0x17) got = vc; }); delay(5); }
         if (got < 0) return MIX_NOLEVEL;
         return (int)roundf((mixKind == MX_QU ? quToDb(got) : dlToDb(got)) * 100); }
@@ -7075,6 +7078,7 @@ void mixTask(void*) {
       continue; }
     uint32_t now = millis();
     if (!linked) {
+      mi = MidiIn{};  // Discard running status from the previous connection.
       mixConn = 1; mixSetMsg(String("Connecting to the ") + MIX_NAME[mixKind] + " at " + mixIp + "…");
       bool ok = true; String why;
       if (mixKind == MX_X32 || mixKind == MX_XAIR) { if (!udpUp) udpUp = udp.begin(10050);
@@ -7113,7 +7117,7 @@ void mixTask(void*) {
       if (now - lastPoll > 3000) { lastPoll = now; int lv = readLevel(); if (lv != MIX_NOLEVEL && abs(lv - lastSet) > 30) { mixBase = lv; lastSet = lv; mixCut = 0; } }
     } else {
       uint8_t pm = 0, pl = 0, qch = 0, off = 0; if (mixKind == MX_SQ) sqParam(pm, pl); else if (mixKind == MX_QU) quParam(qch); else dlParam(off, qch);
-      for (int bytes = 0; bytes < 1024 && c.available(); ++bytes) mi.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
+      for (int bytes = 0; bytes < 1024 && c.available(); ++bytes) mi.feed(c.read(), (mixMidiCh - 1 + off) & 0x0F, [&](uint8_t, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
         if (mixKind == MX_SQ && now - lastSent < 1500) return;   // SQ can't be compared by value: short echo window (Qu/dLive: the value check below)
         if (mixKind == MX_SQ && M == pm && L == pl && vf == 0xFF) { mixCut = 0; sqOwed = 0; }
         if (mixKind != MX_SQ && M == qch && L == 0x17 && vf == 0xFF) { int lv = (int)roundf((mixKind == MX_QU ? quToDb(vc) : dlToDb(vc)) * 100); if (abs(lv - lastSet) > 60) { mixBase = lv; lastSet = lv; mixCut = 0; } }

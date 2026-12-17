@@ -216,9 +216,11 @@ int main(){
     assert(ch==1 && M==42 && L==23 && val==75 && fine==255);
     ++count;
   };
-  for(int b:{0xb1,99,42,98,23,6,0xf8,75}) m.feed(b,cb);
+  for(int b:{0xb1,99,42,98,23,6,0xf8,75}) m.feed(b,1,cb);
   assert(count==1);
-  for(int b:{0xb2,99,45,98,22,0xb1,6,75}) m.feed(b,cb);
+  for(int b:{0xb2,99,45,98,22,0xb1,6,75}) m.feed(b,1,cb);
+  assert(count==2);
+  for(int b:{0xf0,1,2,0xf7,6,75}) m.feed(b,1,cb);
   assert(count==2);
   puts("MIDI running status, real-time and channel isolation passed");
 }
