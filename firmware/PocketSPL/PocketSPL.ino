@@ -7636,7 +7636,7 @@ void removeLog(uint32_t id) {
   LittleFS.remove(p); LittleFS.remove(logNamePath(id));
 }
 void jstr(String& s, const String& v) {     // add a JSON string (names are cleaned when saved, so no escaping needed)
-  s += '"'; s += v; s += '"';
+  s += '"'; s += jsonEsc(v); s += '"';
 }
 void handleLogName() {                      // name a gig: ?id=N&name=... (id 0 = the gig running now; empty name clears it)
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
@@ -7669,8 +7669,8 @@ int listLogs(uint32_t* ids, int maxN) {     // saved log numbers, newest first
   for (File e = dir.openNextFile(); e; e = dir.openNextFile()) {
     String nm = e.name();
     if (nm.startsWith("/")) nm = nm.substring(1);
-    unsigned long id;
-    if (sscanf(nm.c_str(), "log%lu.bin", &id) == 1 && n < maxN) ids[n++] = id;
+    unsigned long id; int consumed = 0;
+    if (sscanf(nm.c_str(), "log%lu.bin%n", &id, &consumed) == 1 && consumed > 0 && (size_t)consumed == nm.length() && id != 0 && n < maxN) ids[n++] = id;
   }
   for (int i = 1; i < n; i++) for (int j = i; j > 0 && ids[j] > ids[j - 1]; j--) { uint32_t x = ids[j]; ids[j] = ids[j - 1]; ids[j - 1] = x; }
   return n;
