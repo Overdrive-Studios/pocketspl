@@ -236,6 +236,7 @@ String lockPin;                             // settings lock PIN, "" = not locke
 String latestFw;                            // newest version the phone has seen online ("" = not known)
 bool fsOk = false;                          // flash storage for saved gig logs is working
 volatile bool audioInitFailed = false;
+volatile bool audioStreamFailed = false;
 volatile uint32_t micFlatSince = 0;         // when the mic signal went completely flat (0 = it's fine)
 bool lastDenied = false, lastPinOk = false; // for the next reply to the phone
 const float   DEFAULT_CAL_OFFSET = 0.0f;
@@ -3375,7 +3376,7 @@ bool seedAverages = true;
 volatile bool resetRequested = false;
 volatile uint32_t clipAt = 0;        // millis() when the mic last hit full scale
 bool micClipping() { uint32_t c = clipAt; return c && millis() - c < 2000; }
-bool micFaulty() { uint32_t c = micFlatSince; return audioInitFailed || (c && millis() - c > 2000); }   // flat for 2 s: mic or wiring problem
+bool micFaulty() { uint32_t c = micFlatSince; return audioInitFailed || audioStreamFailed || (c && millis() - c > 2000); }   // flat for 2 s: mic or wiring problem
 
 enum CalState { CAL_IDLE, CAL_SETTLE, CAL_MEASURE };
 volatile int calState = CAL_IDLE;
@@ -8797,11 +8798,13 @@ void gigGood(const float blockSum[3], int n, float peakC) {
 
 void processAudio() {
   size_t bytes = 0;
-  if (i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, pdMS_TO_TICKS(250)) != ESP_OK || !bytes) {
+  esp_err_t readResult = i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, pdMS_TO_TICKS(250));
+  int n = bytes / sizeof(i2sBuf[0]);
+  if ((readResult != ESP_OK && readResult != ESP_ERR_TIMEOUT) || n <= 0 || bytes > sizeof(i2sBuf)) {
+    audioStreamFailed = true;
     vTaskDelay(pdMS_TO_TICKS(10)); return;
   }
-  int n = bytes / 4;
-  if (n <= 0) return;
+  audioStreamFailed = false;
 
   float blockSum[3] = {0, 0, 0};
   float blockRaw = 0, blockPeakC = 0, rawPk = 0, rawMin = 2, rawMax = -2; int nClip = 0;
