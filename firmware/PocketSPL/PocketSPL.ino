@@ -120,6 +120,7 @@
 */
 
 #include <new>
+#include <atomic>
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <mdns.h>
@@ -225,7 +226,7 @@ String alTopic, alLast;                     // ntfy topic, result of the last se
 int alHold = 5, alRep = 30;                 // minutes over before the first alert / minutes between repeats
 uint32_t alOverSince = 0, alLastAt = 0; bool alAlerted = false;
 volatile int alResult = 0;                  // set by the sending task: HTTP status, or <0 = failed
-volatile bool alBusy = false;
+std::atomic<bool> alBusy{false};  // publishes alResult from the alert task
 bool netOnline();
 bool validTopic(const String& t);
 String newTopic();
@@ -7695,6 +7696,7 @@ String readLogName(uint32_t id) {
   if (!fsOk) return "";
   File f = LittleFS.open(logNamePath(id), FILE_READ);
   if (!f) return "";
+  if (f.size() > 60) { f.close(); return ""; }
   String s = f.readString(); f.close(); s.trim();
   return s;
 }
@@ -7705,20 +7707,35 @@ void removeLog(uint32_t id) {
 void jstr(String& s, const String& v) {     // add a JSON string (names are cleaned when saved, so no escaping needed)
   s += '"'; s += jsonEsc(v); s += '"';
 }
+bool parseLogId(const String& s, uint32_t& id) {
+  if (!s.length() || s.length() > 10 || (s[0] == '0' && s.length() > 1)) return false;
+  uint32_t value = 0;
+  for (size_t i = 0; i < s.length(); ++i) {
+    unsigned digit = s[i] - '0';
+    if (digit > 9 || value > (UINT32_MAX - digit) / 10) return false;
+    value = 10 * value + digit;
+  }
+  id = value;
+  return true;
+}
 void handleLogName() {
   if (rejectCrossSite()) return;                      // name a gig: ?id=N&name=... (id 0 = the gig running now; empty name clears it)
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
   if (!fsOk) { server.send(200, "application/json", "{\"ok\":false}"); return; }
-  uint32_t id = server.arg("id").toInt();
+  uint32_t id;
+  if (!parseLogId(server.arg("id"), id)) { server.send(400, "text/plain", "Invalid log ID"); return; }
   String in = server.arg("name"), c;
   for (size_t i = 0; i < in.length() && c.length() < 60; i++) {
     char ch = in[i];
     if ((uint8_t)ch < 32 || ch == '"' || ch == '\\') continue;
     c += ch;
   }
-  if (c.length() >= 60) {                   // cut short: don't leave half a character
-    while (c.length() && ((uint8_t)c[c.length() - 1] & 0xC0) == 0x80) c.remove(c.length() - 1);
-    if (c.length() && ((uint8_t)c[c.length() - 1] & 0xC0) == 0xC0) c.remove(c.length() - 1);
+  if (c.length() == 60) {
+    size_t start = 59;
+    while (start && ((uint8_t)c[start] & 0xC0) == 0x80) --start;
+    uint8_t lead = c[start];
+    size_t width = lead >= 240 ? 4 : lead >= 224 ? 3 : lead >= 192 ? 2 : 1;
+    if (start + width > 60) c.remove(start);
   }
   c.trim();
   if (id) {
@@ -7746,8 +7763,9 @@ int listLogs(uint32_t* ids, int maxN) {     // saved log numbers, newest first
   for (File e = dir.openNextFile(); e; e = dir.openNextFile()) {
     String nm = e.name();
     if (nm.startsWith("/")) nm = nm.substring(1);
-    unsigned long id; int consumed = 0;
-    if (sscanf(nm.c_str(), "log%lu.bin%n", &id, &consumed) == 1 && consumed > 0 && (size_t)consumed == nm.length() && id != 0 && n < maxN) ids[n++] = id;
+    uint32_t id;
+    if (n < maxN && nm.startsWith("log") && nm.endsWith(".bin") &&
+        parseLogId(nm.substring(3, nm.length() - 4), id) && id) ids[n++] = id;
   }
   for (int i = 1; i < n; i++) for (int j = i; j > 0 && ids[j] > ids[j - 1]; j--) { uint32_t x = ids[j]; ids[j] = ids[j - 1]; ids[j - 1] = x; }
   return n;
@@ -7873,8 +7891,9 @@ void handleLogs() {                        // list saved logs, or delete one (?d
 
 void handleOldLogCsv() {                   // a saved log as a spreadsheet
   LogFileHdr h;
-  uint32_t id = server.arg("id").toInt();
-  if (!fsOk || !readLogHdr(id, h, true)) { server.send(404, "text/plain", "That log isn't there any more."); return; }
+  uint32_t id;
+  if (!parseLogId(server.arg("id"), id)) { server.send(400, "text/plain", "Invalid log ID"); return; }
+  if (!id || !fsOk || !readLogHdr(id, h, true)) { server.send(404, "text/plain", "That log isn't there any more."); return; }
   char fn[48]; snprintf(fn, sizeof(fn), "PocketSPL-%s-log-%lu.csv", serialNo.c_str(), (unsigned long)id);
   sendLogCsv(fn, h.t0, h.first, (int)h.kept, h.nmk, true);
 }
