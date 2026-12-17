@@ -6018,7 +6018,7 @@ void forgetNet(int i) {
 }
 
 void wifiMode(wifi_mode_t m) {              // set the WiFi mode, always with Australian channel / power rules
-  WiFi.mode(m);
+  if (!WiFi.mode(m)) Serial.printf("WiFi mode %d failed; internal heap %u, largest %u\n", (int)m, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
   if (m != WIFI_OFF) esp_wifi_set_country_code("AU", true);
 }
 // The meter's own WiFi hands out addresses without a gateway or DNS server. Phones then treat it as a
@@ -6135,7 +6135,10 @@ void tryJoin(const String& ss, const String& pw, const String& ip, const String&
   } else {
     WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);     // automatic (DHCP)
   }
-  WiFi.begin(ss.c_str(), pw.length() ? pw.c_str() : nullptr);
+  WiFi.scanDelete();
+  Serial.printf("WiFi join start: internal heap %u, largest %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  wl_status_t beginStatus = WiFi.begin(ss.c_str(), pw.length() ? pw.c_str() : nullptr);
+  Serial.printf("WiFi begin status %d\n", (int)beginStatus);
   joinSsid = ss; joinPass = pw; joinIp = ip; joinMask = mask; joinGw = gw;
   joinT0 = millis(); netMode = NET_JOINING;
 }
@@ -8632,8 +8635,9 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       if (joinFromPhone) {                 // wrong password or out of range: stay on the meter's own network
         netMsg = "Couldn't join " + joinSsid + ". " + joinWhy() +
                  (joinIp.length() ? String(" With a fixed address, also check the address and subnet mask.") : String(""));
-        joinFromPhone = false; WiFi.disconnect(); netMode = NET_AP;
-        toast("Not joined", "Check password", 2500);
+        Serial.printf("WiFi join failed: reason %u, status %d, internal heap %u, largest %u\n", (unsigned)staReason, (int)WiFi.status(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        joinFromPhone = false; WiFi.disconnect(); startAP(false); netMode = NET_AP; startMdns();
+        toast("Not joined", "See WiFi settings", 2500);
       } else if (++joinPos < joinCount) {
         tryJoinSaved(joinOrder[joinPos]);
         netMsg = "Joining " + joinSsid + "...";
@@ -12026,7 +12030,7 @@ void loop() {
   uint32_t now = millis();
   handleSerial();
   if (logoShowReq) { logoShowReq = false; showStartLogo(); lastFrameOk = false; }   // phone asked to see the logo
-  if (wifiOn) { inServer = true; server.handleClient(); inServer = false; netService(now); peerScan(now); }
+  if (wifiOn) { inServer = true; server.handleClient(); inServer = false; netService(millis()); peerScan(millis()); }
   if (wifiOn && wifiAutoMin && !wiredModel && netMode == NET_AP && (int32_t)(millis() - lastAppAt) > (int32_t)(wifiAutoMin * 60000UL)) {   // millis(), not now: a request in this loop can be newer than now   // no app for a while: save battery
     wifiStop(); toast("WiFi off", "Hold 3 s to turn on", 3000);   // not saved: WiFi is back on after a restart
   }
