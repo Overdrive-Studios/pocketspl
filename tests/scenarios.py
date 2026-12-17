@@ -382,3 +382,54 @@ int main(){
 }
 """
 run(panel)
+
+mixers = common + r"""
+using std::isfinite;
+template<typename T> T constrain(T v,T low,T high){return std::clamp(v,low,high);}
+"""
+mixers += part("float x32ToDb(float f) {","// ---- addresses ----")
+mixers += part("int oscPad(", "// ---- MIDI over TCP")
+mixers += part("struct PluginDef {","String licenceId() {")
+mixers += part("int pluginIndex(const String& id) {","// ================= PLUGIN: Yamaha")
+mixers += fn("int b64urlDecode(const String& in, uint8_t* out, int max) {")
+mixers += r"""
+int main(){
+  assert(NUM_PLUGINS==7);
+  for(int i=0;i<NUM_PLUGINS;i++){
+    const char* name=PLUGINS[i].id;
+    assert(pluginIndex(name)==i && !pluginActive(name));
+    plugOn[i]=true;
+    assert(pluginActive(name));
+  }
+  assert(!pluginActive("unknown"));
+  uint8_t code[64]={};
+  assert(b64urlDecode("AQID",code,3)==3 && code[0]==1 && code[2]==3);
+  assert(b64urlDecode("AQID",code,2)==-1 && b64urlDecode("?",code,64)==-1);
+  for(int i=1;i<=127;i++){
+    assert(quFromDb(quToDb(i))==i);
+    assert(dlFromDb(dlToDb(i))==i);
+  }
+  for(int i=0;i<=1023;i++){
+    float f=i/1023.f;
+    assert(fabs(x32FromDb(x32ToDb(f))-f)<0.00001);
+  }
+  uint8_t packet[64];
+  for(size_t len=1;len<=80;++len){
+    String address="/"+String(len-1,'a');
+    for(size_t capacity=0;capacity<=64;++capacity){
+      memset(packet,0xaa,sizeof(packet));
+      size_t n=oscMsg(packet,capacity,address,true,0.75f);
+      if(len>48 || capacity<((len+4)&~size_t(3))+8) {
+        assert(n==0);
+        for(auto byte:packet) assert(byte==0xaa);
+      } else {
+        String got; float value;
+        assert(n<=capacity && oscParseFloat(packet,n,got,value));
+        assert(got==address && value==0.75f);
+      }
+    }
+  }
+  puts("Plugin lookup, base64 limits, mixer level round trips and OSC bounds passed");
+}
+"""
+run(mixers)

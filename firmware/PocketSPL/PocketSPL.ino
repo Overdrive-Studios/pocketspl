@@ -6927,7 +6927,12 @@ void dlParam(uint8_t& midiOff, uint8_t& ch) { midiOff = 4; ch = mixTgt == 1 ? 0x
 
 // ---- OSC (X32 / X-Air, UDP) ----
 int oscPad(uint8_t* b, int n) { while (n % 4) b[n++] = 0; return n; }
-int oscMsg(uint8_t* b, const String& addr, bool withFloat, float v) {
+int oscMsg(uint8_t* b, size_t capacity, const String& addr, bool withFloat, float v) {
+  // Persisted addresses may predate the web form's limits. Never truncate
+  // an address, since that could select a different control.
+  if (!addr.length() || addr[0] != '/' || addr.length() > 48) return 0;
+  size_t padded = (addr.length() + 4) & ~(size_t)3;
+  if (padded + (withFloat ? 8 : 0) > capacity) return 0;
   int n = 0; memcpy(b, addr.c_str(), addr.length()); n = addr.length(); b[n++] = 0; n = oscPad(b, n);
   if (withFloat) { b[n++] = ','; b[n++] = 'f'; b[n++] = 0; b[n++] = 0; uint32_t u; memcpy(&u, &v, 4);
     b[n++] = u >> 24; b[n++] = u >> 16; b[n++] = u >> 8; b[n++] = u; }
@@ -6995,7 +7000,7 @@ void mixTask(void*) {
     uint8_t buf[256];
     switch (mixKind) {
       case MX_X32: case MX_XAIR: {
-        int n = oscMsg(buf, x32Addr(), false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(buf, n); udp.endPacket();
+        int n = oscMsg(buf, sizeof(buf), x32Addr(), false, 0); if (!n) return MIX_NOLEVEL; udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(buf, n); udp.endPacket();
         uint32_t t0 = millis();
         while (millis() - t0 < 600) { int len = udp.parsePacket(); if (len > 0) { bool ours = fromDesk(); len = udp.read(buf, sizeof(buf)); String a; float v;
             if (ours && oscParseFloat(buf, len, a, v) && a == x32Addr()) return (int)roundf(x32ToDb(v) * 100); } delay(10); }
@@ -7043,7 +7048,7 @@ void mixTask(void*) {
   auto setLevel = [&](int db100) -> bool {     // absolute desks
     uint8_t buf[64]; float d = db100 / 100.0f;
     switch (mixKind) {
-      case MX_X32: case MX_XAIR: { int n = oscMsg(buf, x32Addr(), true, x32FromDb(d)); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(buf, n); return udp.endPacket(); }
+      case MX_X32: case MX_XAIR: { int n = oscMsg(buf, sizeof(buf), x32Addr(), true, x32FromDb(d)); if (!n) return false; udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(buf, n); return udp.endPacket(); }
       case MX_QSYS: c.print("csv " + mixName + " " + String(d, 2) + "\n"); return true;
       case MX_QU: { uint8_t ch; quParam(ch); uint8_t st = 0xB0 | ((mixMidiCh - 1) & 0x0F);
         quWrite(st, 0x63, ch); quWrite(st, 0x62, 0x17); quWrite(st, 0x06, quFromDb(d)); quWrite(st, 0x26, 0x07); return true; }
@@ -7104,8 +7109,8 @@ void mixTask(void*) {
     if (mixKind != MX_X32 && mixKind != MX_XAIR && !c.connected()) { drop(); continue; }
     // keepalive + spotting the engineer moving the fader
     if (mixKind == MX_X32 || mixKind == MX_XAIR) {
-      if (now - lastBeat > 8000) { uint8_t b[16]; int n = oscMsg(b, "/xremote", false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(b, n); udp.endPacket();
-        uint8_t g[64]; n = oscMsg(g, x32Addr(), false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(g, n); udp.endPacket(); lastBeat = now; }   // also ask for the level: the answer shows the desk is there
+      if (now - lastBeat > 8000) { uint8_t b[16]; int n = oscMsg(b, sizeof(b), "/xremote", false, 0); if (!n) { drop(); continue; } udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(b, n); udp.endPacket();
+        uint8_t g[64]; n = oscMsg(g, sizeof(g), x32Addr(), false, 0); if (!n) { drop(); continue; } udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(g, n); udp.endPacket(); lastBeat = now; }   // also ask for the level: the answer shows the desk is there
       int len; uint8_t buf[256];
       for (int i = 0; i < 32 && (len = udp.parsePacket()) > 0; ++i) { bool ours = fromDesk(); len = udp.read(buf, sizeof(buf)); String a; float v;
         if (!ours) continue;                                    // another device on the network
