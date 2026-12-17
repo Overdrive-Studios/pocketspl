@@ -343,7 +343,20 @@ void serialIn() {
 
 // ---------- software updates, sent by the phone from the meter's Software page ----------
 bool updating = false, updOk = false, updSawId = false; String updErr; size_t updGot = 0, updTotal = 0; uint32_t updAt = 0;
-String updTail;                                   // end of the last chunk, so the ID check works across chunks
+// The prefix starts with P and contains no other P before the second P in SPL.
+// Use a bounded sliding window for arbitrary binary chunk boundaries.
+struct SignTag {
+  uint8_t tail[sizeof("POCKETSPL-FW SIGN ") - 1] = {};
+  bool feed(const uint8_t* data, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      memmove(tail, tail + 1, sizeof(tail) - 1);
+      tail[sizeof(tail) - 1] = data[i];
+      if (data[i] == ' ' && !memcmp(tail, "POCKETSPL-FW SIGN ", sizeof(tail))) return true;
+    }
+    return false;
+  }
+};
+SignTag uploadTag;
 void cors() { web.sendHeader("Access-Control-Allow-Origin", "*"); web.sendHeader("Access-Control-Allow-Headers", "*"); web.sendHeader("Cache-Control", "no-store"); }
 void updPaint() {
   matrix.fillScreen(0);
@@ -352,33 +365,41 @@ void updPaint() {
   if (updTotal) matrix.fillRect(2, 28, (int)(60 * updGot / updTotal), 2, cGreen());
   matrix.show();
 }
+// Both shipping upload clients supply the blob length.
+size_t firmwareLength(const String& value) {
+  if (!value.length() || value.length() > 7) return 0;
+  size_t result = 0;
+  for (size_t i = 0; i < value.length(); ++i) {
+    char c = value[i];
+    if (c < '0' || c > '9') return 0;
+    result = result * 10 + (c - '0');
+  }
+  return result;
+}
 void updUpload() {
   HTTPUpload& up = web.upload();
   if (up.status == UPLOAD_FILE_START) {
-    updating = true; updOk = false; updSawId = false; updErr = ""; updGot = 0; updTail = ""; updAt = millis();
-    updTotal = web.hasArg("size") ? web.arg("size").toInt() : 0;
+    updating = true; updOk = false; updSawId = false; updErr = ""; updGot = 0; uploadTag = SignTag{}; updAt = millis();
+    updTotal = firmwareLength(web.arg("size"));
     // Only the meter's Software page knows this sign's key (and only gives it out when its settings are unlocked),
     // so another device on the venue WiFi can't load its own software onto the sign.
     if (web.arg("k") != updKey) updErr = "Locked. Update the sign from the meter's Software page.";
-    else if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
+    else if (!updTotal) updErr = "Invalid firmware size.";
+    else if (!Update.begin(updTotal)) updErr = String("Couldn't start: ") + Update.errorString();
     if (updErr.length()) updating = false; else updPaint();
   } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (updErr.length()) return;
+    if (!updating || updErr.length()) return;
     if (updGot == 0 && up.currentSize && up.buf[0] != 0xE9) { updErr = "That isn't stage sign software."; Update.abort(); return; }
-    if (!updSawId) {                              // only stage sign software carries this
-      String w = updTail; w.reserve(up.currentSize + 40);
-      for (size_t i = 0; i < up.currentSize; i++) w += (char)(up.buf[i] ? up.buf[i] : 1);
-      if (w.indexOf("POCKETSPL-FW SIGN ") >= 0) updSawId = true;
-      updTail = w.substring(w.length() > 24 ? w.length() - 24 : 0);
-    }
+    if (!updSawId) updSawId = uploadTag.feed(up.buf, up.currentSize);
     if (Update.write(up.buf, up.currentSize) != up.currentSize) { updErr = String("Write failed: ") + Update.errorString(); Update.abort(); return; }
     updGot += up.currentSize;
     if (millis() - updAt > 250) { updAt = millis(); updPaint(); }
   } else if (up.status == UPLOAD_FILE_END) {
-    if (updErr.length()) return;
+    if (!updating || updErr.length()) return;
+    if (updGot != updTotal) { Update.abort(); updErr = "Incomplete upload."; return; }
     if (!updSawId) { updErr = "That isn't stage sign software."; Update.abort(); return; }
-    if (Update.end(true)) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
-  } else if (up.status == UPLOAD_FILE_ABORTED) { Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
+    if (Update.end()) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
+  } else if (up.status == UPLOAD_FILE_ABORTED) { updating = updOk = false; Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
 }
 void updDone() {
   cors();
@@ -560,14 +581,14 @@ void autoUpdate() {                                // called when the meter says
   if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size) || !Update.begin(r.size)) { h.end(); autoLast = String("download refused (") + code + ")"; return; }
   updating = true; updGot = 0; updTotal = r.size; updPaint();
   mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
-  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[4096]; bool sawId = false; String tail; uint32_t last = millis(), drawn = 0;
+  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[1024]; bool sawId = false; SignTag tag; uint32_t last = millis(), drawn = 0;
   while ((long)updGot < r.size && millis() - last < 20000) {
     int n = st->available(); if (n <= 0) { delay(2); continue; }
     n = st->readBytes(buf, min((size_t)sizeof(buf), min((size_t)n, (size_t)(r.size - updGot))));
     if (n <= 0) continue;
     last = millis();
     if (updGot == 0 && buf[0] != 0xE9) break;
-    if (!sawId) { String w = tail; for (int i = 0; i < n; i++) w += (char)(buf[i] ? buf[i] : 1); if (w.indexOf("POCKETSPL-FW SIGN ") >= 0) sawId = true; tail = w.substring(w.length() > 24 ? w.length() - 24 : 0); }
+    if (!sawId) sawId = tag.feed(buf, n);
     mbedtls_sha256_update(&sc, buf, n);
     if (Update.write(buf, n) != (size_t)n) break;
     updGot += n;
@@ -577,7 +598,7 @@ void autoUpdate() {                                // called when the meter says
   uint8_t d[32]; mbedtls_sha256_finish(&sc, d); mbedtls_sha256_free(&sc);
   char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
   bool good = (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId;
-  if (!good || !Update.end(true)) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
+  if (!good || !Update.end()) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
   Serial.println("Auto update: installed v" + r.v + ", restarting");
   matrix.fillScreen(0); textLines("UPDATED", nullptr, nullptr, cGreen()); matrix.show(); delay(1500);
   ESP.restart();

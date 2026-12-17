@@ -11740,18 +11740,31 @@ void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colo
   setBrightness(brightness);
 }
 
+// Both shipping upload clients supply the blob length.
+size_t firmwareLength(const String& value) {
+  if (!value.length() || value.length() > 7) return 0;
+  size_t result = 0;
+  for (size_t i = 0; i < value.length(); ++i) {
+    char c = value[i];
+    if (c < '0' || c > '9') return 0;
+    result = result * 10 + (c - '0');
+  }
+  return result;
+}
 void handleUpdateUpload() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
-    updErr = ""; updOk = false; updDone = 0; updDrawnAt = 0;
+    if (updBusy) Update.abort();
+    updBusy = false; updErr = ""; updOk = false; updDone = 0; updDrawnAt = 0;
     tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
-    updTotal = server.hasArg("size") ? (size_t)server.arg("size").toInt() : 0;
+    updTotal = firmwareLength(server.arg("size"));
     updToVer = validVersion(server.arg("ver")) ? server.arg("ver") : String("");
     if (!fromOwnPage()) updErr = "Send updates from the meter's own Software page.";
     else if (!pinOk()) updErr = "Settings are locked. Unlock them in Settings first.";
     else if (!otaReady()) updErr = "This meter has no room for updates. Load it once by USB with the Partition Scheme from the build guide.";
     else if (updTotal > esp_ota_get_next_update_partition(NULL)->size) updErr = "Firmware is too large for this meter.";
-    else if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
+    else if (!updTotal) updErr = "Invalid firmware size.";
+    else if (!Update.begin(updTotal)) updErr = String("Couldn't start: ") + Update.errorString();
     else { updBusy = true; drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT); }
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!updBusy) return;
@@ -11780,7 +11793,7 @@ void handleUpdateUpload() {
                            : "That file isn't PocketSPL software. Nothing was changed.";
     }
     else if (updTotal && updDone != updTotal) { Update.abort(); updErr = "Incomplete firmware upload. Nothing was changed."; }
-    else if (!Update.end(updTotal == 0)) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
+    else if (!Update.end()) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
     else updOk = true;
     if (!updOk) drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   } else if (up.status == UPLOAD_FILE_ABORTED) {
@@ -11832,7 +11845,7 @@ bool autoInstall(const AutoRel& r) {        // download, check, switch; false = 
   if (!Update.begin(r.size)) { h.end(); autoSay(String("Couldn't start: ") + Update.errorString()); return false; }
   tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
   mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
-  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[2048]; long got = 0, drawn = 0; uint32_t last = millis();
+  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[1024]; long got = 0, drawn = 0; uint32_t last = millis();
   drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT);
   while (got < r.size && (int32_t)(millis() - last) < 20000) {
     int n = st->available(); if (n <= 0) { delay(2); continue; }
@@ -11848,7 +11861,7 @@ bool autoInstall(const AutoRel& r) {        // download, check, switch; false = 
   char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
   String why = got != r.size ? "the download stopped part way" : !r.sha.equalsIgnoreCase(hex) ? "the file didn't match the approved one"
              : !(tagModel.seen && tagFlash.seen) ? "the file isn't for this meter" : "";
-  if (why.length() || !Update.end(true)) {
+  if (why.length() || !Update.end()) {
     Update.abort(); if (!why.length()) why = String("it didn't check out: ") + Update.errorString();
     drawUpdateScreen("Not updated", "Nothing was changed", -1, C_RED); lastFrameOk = false;
     autoSay("v" + r.v + " not installed: " + why); return false;
