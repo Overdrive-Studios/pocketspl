@@ -5953,6 +5953,7 @@ bool apOn = false;                         // the meter's own network is running
 int joinOrder[MAX_NETS]; int joinCount = 0, joinPos = 0;
 uint32_t joinT0 = 0, staLostAt = 0, apOffAt = 0;
 bool joinFromPhone = false;
+bool joinStaFallback = false;
 String joinSsid, joinPass, netMsg;
 
 String jsonEsc(const String& in) {          // safe inside "..." in JSON; broken UTF-8 (e.g. a cut-off name) becomes '?'
@@ -6047,11 +6048,11 @@ void apEvents() {                                   // every join / leave on the
 void startAP(bool keepSta) {
   apEvents();
   wifiMode(keepSta ? WIFI_AP_STA : WIFI_AP);
-  WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 2);
+  apOn = WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 2);
+  if (!apOn) { Serial.println("Own WiFi failed to start"); return; }
   apLocalOnly();
   WiFi.setSleep(false);                              // radio always awake: no dropped phones
   if (!keepSta) WiFi.setTxPower(WIFI_POWER_15dBm);    // own network: strong enough to hold the phone through the case
-  apOn = true;
 }
 void stopAP() { WiFi.softAPdisconnect(true); wifiMode(WIFI_STA); apOn = false; }
 
@@ -6202,6 +6203,7 @@ void sendState() {
   bool warm = warmup > 0;
   float fast = snapFastDb();
   String s = "{";
+  s.reserve(2048); // reduce repeated reallocations while constructing state
   jnum(s, "db", !warm, snapDb());
   jnum(s, "fast", !warm, fast);
   jnum(s, "peak", !warm, peakDb);
@@ -6583,7 +6585,7 @@ void handleScan() {                        // list nearby networks for the phone
 
 void phoneJoin(const String& ss, const String& pw, const String& ip, const String& mask, const String& gw) {
   if (!apOn) startAP(true); else wifiMode(WIFI_AP_STA);   // keep a way back in while it tries
-  joinFromPhone = true; apOffAt = 0;
+  joinFromPhone = true; joinStaFallback = false; apOffAt = 0;
   tryJoin(ss, pw, ip, mask, gw);
 }
 
@@ -8632,6 +8634,17 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       toast("Joined", WiFi.localIP().toString().c_str(), 5000);
       Serial.printf("Joined %s, open http://%s\n", joinSsid.c_str(), WiFi.localIP().toString().c_str());
     } else if (now - joinT0 > JOIN_TIMEOUT_MS) {
+      if (joinFromPhone && apOn && !joinStaFallback && strcmp(BOARD_FLASH, "8MB") == 0) {
+        // The HTTP response has already been sent. Retry without AP memory overhead.
+        joinStaFallback = true;
+        String ss = joinSsid, pw = joinPass, ip = joinIp, mask = joinMask, gw = joinGw;
+        WiFi.disconnect(); stopAP();
+        Serial.println("Retrying WiFi in station-only mode");
+        netMsg = "Retrying " + ss + " without own WiFi";
+        toast("WiFi retry", "Own WiFi pauses", 3000);
+        tryJoin(ss, pw, ip, mask, gw);
+        return;
+      }
       if (joinFromPhone) {                 // wrong password or out of range: stay on the meter's own network
         netMsg = "Couldn't join " + joinSsid + ". " + joinWhy() +
                  (joinIp.length() ? String(" With a fixed address, also check the address and subnet mask.") : String(""));
