@@ -7625,7 +7625,7 @@ void saveCurrentLog(bool force) {
   fl.close();
   if (!good) { LittleFS.remove("/cur.tmp"); return; }
   if (!LittleFS.rename("/cur.tmp", "/cur.bin")) { Serial.println("Log save: rename failed"); return; }
-  savedTotal = tot; savedMarks = nm; savedT0 = logStartEpochMs;
+  savedTotal = tot; savedMarks = nm; savedT0 = h.t0;
 }
 
 // Gig names: a small file next to each log ("/log12.nm"), and "/cur.nm" for the gig running now
@@ -7668,9 +7668,18 @@ void handleLogName() {
     char p[24]; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)id);
     if (!LittleFS.exists(p)) { server.send(200, "application/json", "{\"ok\":false}"); return; }
   }
-  if (!c.length()) LittleFS.remove(logNamePath(id));
-  else { File f = LittleFS.open(logNamePath(id), FILE_WRITE); if (f) { f.print(c); f.close(); } }
-  server.send(200, "application/json", "{\"ok\":true}");
+  String path = logNamePath(id);
+  bool ok;
+  if (!c.length()) ok = !LittleFS.exists(path) || LittleFS.remove(path);
+  else {
+    String tmp = path + ".tmp";
+    File f = LittleFS.open(tmp, FILE_WRITE);
+    ok = f && f.print(c) == c.length();
+    if (f) f.close();
+    if (ok) ok = LittleFS.rename(tmp, path);
+    if (!ok) LittleFS.remove(tmp);
+  }
+  server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
 int listLogs(uint32_t* ids, int maxN) {     // saved log numbers, newest first
@@ -7733,6 +7742,7 @@ bool readLogHdr(uint32_t id, LogFileHdr& h, bool loadData) {
   File fl = LittleFS.open(p, FILE_READ);
   if (!fl) return false;
   bool good = fl.read((uint8_t*)&h, sizeof(h)) == sizeof(h) && h.magic == LOG_MAGIC && h.kept <= (uint32_t)LOG_MAX && h.nmk <= MARK_MAX;
+  if (good) good = fl.size() == sizeof(h) + sizeof(LogRec) * h.kept + sizeof(Marker) * h.nmk;
   if (good && loadData)
     good = fl.read((uint8_t*)logCopy, sizeof(LogRec) * h.kept) == sizeof(LogRec) * h.kept
         && fl.read((uint8_t*)markCopy, sizeof(Marker) * h.nmk) == sizeof(Marker) * h.nmk;
@@ -7841,7 +7851,7 @@ void handleLogoUpload() {
     if (!logoErr.length()) {
       File f = LittleFS.open(LOGO_TMP, "r"); uint16_t w, h; bool good = f && readLogoHdr(f, w, h); if (f) f.close();
       if (!good) logoErr = "That logo file didn't check out.";
-      else { LittleFS.remove(LOGO_PATH); if (!LittleFS.rename(LOGO_TMP, LOGO_PATH)) logoErr = "Couldn't save the logo."; }
+      else if (!LittleFS.rename(LOGO_TMP, LOGO_PATH)) logoErr = "Couldn't save the logo.";
     }
     if (logoErr.length()) LittleFS.remove(LOGO_TMP);
   }
@@ -7869,7 +7879,9 @@ void showStartLogo() {                      // fade the logo in, hold it, fade i
   if (!f || !readLogoHdr(f, w, h)) { if (f) f.close(); return; }
   uint16_t* px = (uint16_t*)malloc((size_t)w * h * 2);
   if (!px) { f.close(); return; }
-  f.read((uint8_t*)px, (size_t)w * h * 2); f.close();
+  size_t pixelBytes = (size_t)w * h * 2;
+  bool complete = f.read((uint8_t*)px, pixelBytes) == pixelBytes; f.close();
+  if (!complete) { free(px); return; }
   int x0 = (128 - w) / 2, y0 = (128 - h) / 2;
   auto frame = [&](float a) {             // logo on black, faded by a (0..1)
     canvas.fillScreen(0x0000);
@@ -11888,6 +11900,7 @@ void handleUpdateDone() {
     drawUpdateScreen("Updated", "Restarting", 100, C_GREEN);
     restartAt = millis() + 1500;
   } else toast("Not updated", "Nothing changed", 3000);
+  updOk = false; updErr = "";
 }
 
 // ---------------- Setup / loop ----------------
