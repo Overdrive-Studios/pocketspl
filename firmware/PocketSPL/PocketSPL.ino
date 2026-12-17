@@ -134,6 +134,7 @@
 #include "esp_wifi.h"
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1351.h>
 #include <math.h>
@@ -3456,6 +3457,7 @@ bool validVersion(const String& v);
 String makeSerial();
 void saveCurrentLog(bool force);
 void archiveCurrentLog();
+bool archivePending = false;
 void factoryReset();
 void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colour);
 bool signedBy(const String& msg, const String& code);
@@ -7609,6 +7611,7 @@ uint32_t lastLogSave = 0;
 
 void saveCurrentLog(bool force) {
   if (!fsOk) return;
+  if (archivePending) { archiveCurrentLog(); if (archivePending) return; }
   portENTER_CRITICAL(&audioLock); uint32_t tot = logTotal; int nm = markCount; portEXIT_CRITICAL(&audioLock);
   if (!force && tot == savedTotal && nm == savedMarks && logStartEpochMs == savedT0) return;
   if (tot == 0 && nm == 0) return;
@@ -7724,12 +7727,14 @@ void checkNightOver() {
 }
 
 void archiveCurrentLog() {                 // the running log becomes a saved log
-  if (!fsOk || !LittleFS.exists("/cur.bin")) return;
+  if (!fsOk || !LittleFS.exists("/cur.bin")) { archivePending = false; return; }
+  archivePending = true;
   uint32_t seq = prefs.getUInt("lseq", 0);
   char p[24];
   do { if (++seq == 0) seq = 1; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)seq); } while (LittleFS.exists(p));
   prefs.putUInt("lseq", seq);
   if (!LittleFS.rename("/cur.bin", p)) { Serial.println("Log archive: rename failed"); return; }
+  archivePending = false;
   LittleFS.remove(logNamePath(seq));        // an old name left from before a factory reset
   if (LittleFS.exists("/cur.nm")) LittleFS.rename("/cur.nm", logNamePath(seq));   // the gig keeps its name
   uint32_t ids[40]; int n = listLogs(ids, 40);
@@ -7746,6 +7751,7 @@ bool readLogHdr(uint32_t id, LogFileHdr& h, bool loadData) {
   if (good && loadData)
     good = fl.read((uint8_t*)logCopy, sizeof(LogRec) * h.kept) == sizeof(LogRec) * h.kept
         && fl.read((uint8_t*)markCopy, sizeof(Marker) * h.nmk) == sizeof(Marker) * h.nmk;
+  if (good && loadData) for (int i = 0; i < h.nmk; ++i) markCopy[i].text[sizeof(markCopy[i].text) - 1] = 0;
   fl.close();
   return good;
 }
@@ -11923,6 +11929,19 @@ void ensurePluginTasks() {
   }
 }
 
+bool storageIsErased() {
+  const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+  if (!p) return false;
+  uint8_t buf[256];
+  for (size_t off = 0; off < p->size; off += sizeof(buf)) {
+    size_t n = min(sizeof(buf), (size_t)p->size - off);
+    if (esp_partition_read(p, off, buf, n) != ESP_OK) return false;
+    for (size_t i = 0; i < n; ++i) if (buf[i] != 0xff) return false;
+    if ((off & 0x3fff) == 0) delay(1);
+  }
+  return true;
+}
+
 void setup() {
   setCpuFrequencyMhz(160);                 // plenty for the meter, and easier on the battery than 240
   Serial.begin(115200);
@@ -11989,7 +12008,7 @@ void setup() {
   Serial.printf("%s %s  serial %s\n", FW_TAG, FLASH_TAG, serialNo.c_str());   // e.g. POCKETSPL-FW PS-1 1.0.0  serial PSPL-0007
   // Provision only on a fresh installation; never erase existing logs on a mount error.
   fsOk = LittleFS.begin(false);
-  if (!fsOk && !prefs.getBool("fsSeen", false) && prefs.getString("fwv", "").isEmpty()) {
+  if (!fsOk && !prefs.getBool("fsSeen", false) && prefs.getString("fwv", "").isEmpty() && storageIsErased()) {
     fsOk = LittleFS.begin(true);
   }
   if (fsOk && !prefs.getBool("fsSeen", false)) prefs.putBool("fsSeen", true);
