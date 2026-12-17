@@ -11,7 +11,9 @@
 // Change it on the WiFi setup page or over USB: flip on / flip off.
 // TEST PICTURE: hold BRIGHTNESS while it starts (or press RESET while holding it), or 'test' over USB.
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
-#define SIGN_VERSION "2.1.1"
+//   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
+//   and 'test off' ends it.
+#define SIGN_VERSION "2.1.2"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -42,7 +44,7 @@ String wSsid, wPass, meterSet;                  // meterSet: blank = find the me
 int bri = 2;
 bool flipScreen = true;                         // V3 case: the panel is mounted upside down to the panel's own arrows
 bool setupMode = false;
-bool testMode = false; uint32_t testFrom = 0;
+bool testMode = false, testUsb = false; uint32_t testFrom = 0, lastPaint = 0;
 
 WebServer web(80);
 DNSServer dns;
@@ -297,8 +299,18 @@ void command(String s) {
     Serial.printf("Picture %s\n", flipScreen ? "upside down (PocketSPL case)" : "the panel's own way up");
     return;
   }
-  if (s == "test") { testMode = true; testFrom = millis(); Serial.println("Test picture on ('test off' or BRIGHTNESS to leave)"); return; }
-  if (s == "test off") { Serial.println("Test picture off. Restarting."); delay(200); ESP.restart(); }
+  if (s == "test") {
+    testMode = true; testUsb = true; testFrom = millis(); upSince = 0;
+    downWas = digitalRead(BTN_DOWN) == LOW;
+    Serial.println("Test picture on. Press WIFI SETUP and BRIGHTNESS; 'test off' to finish.");
+    return;
+  }
+  if (s == "test off") {
+    testMode = false; testUsb = false; upSince = 0; downWas = digitalRead(BTN_DOWN) == LOW;
+    matrix.fillScreen(0); matrix.show(); lastPaint = 0;
+    Serial.println("Test picture off.");
+    return;
+  }
   if (s == "status") {
     Serial.printf("Sign %s v%s\n", serialNo.c_str(), SIGN_VERSION);
     if (setupMode) Serial.println("WiFi setup: join PSPL-SIGN on a phone");
@@ -406,8 +418,12 @@ void drawTest(uint32_t now) {
 void buttons() {
   uint32_t now = millis();
   bool up = digitalRead(BTN_UP) == LOW, down = digitalRead(BTN_DOWN) == LOW;
-  if (testMode) {                                   // BRIGHTNESS leaves the test picture (a restart, back to normal)
-    if (down && !downWas && now - testFrom > 1500) ESP.restart();
+  if (testMode) {
+    if (testUsb) {                                  // the Workshop's screen test: report each button press
+      if (up && !upSince) Serial.println("BUTTON WIFI");
+      if (down && !downWas) Serial.println("BUTTON BRIGHTNESS");
+      upSince = up ? (upSince ? upSince : now) : 0;
+    } else if (down && !downWas && now - testFrom > 1500) ESP.restart();   // started with the button: BRIGHTNESS leaves
     downWas = down; return;
   }
   if (up) { if (!upSince) upSince = now; if (!setupMode && now - upSince > 3000) { prefs.putBool("setup", true); ESP.restart(); } }
@@ -443,7 +459,7 @@ void setup() {
 }
 
 bool mdnsUp = false;
-uint32_t lastPoll = 0, lastPaint = 0;
+uint32_t lastPoll = 0;
 // ---------- automatic updates (approved in the Workshop, signed with the PocketSPL key) ----------
 // The meter says when it's a good time ("au" in its live reading: automatic updates on, venue closed, quiet). Then
 // the sign fetches auto.json from the public repo's "auto" branch, checks the signature for the sign's file, and if
