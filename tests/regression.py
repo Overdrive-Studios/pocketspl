@@ -30,6 +30,9 @@ for source in (meter, sign):
 
 cpp = r"""
 #include <cassert>
+#include <vector>
+#include <algorithm>
+using std::min;
 #include <complex>
 #include <cstdio>
 #include <cmath>
@@ -54,6 +57,27 @@ float msqF[3], minMaxFA, minPeakC;
 """ + extract(meter,"struct Biquad {","// ---------------- Display ----------------") + "\n" + extract(
     meter,"struct LogRec {","uint32_t logSecs = 0;") + extract(
     meter,"void gigGood(const float blockSum[3], int n, float peakC) {") + r"""
+""" + extract(meter,"struct TagScan {","};") + extract(
+    meter,"void scanTag(TagScan& s, const uint8_t* d, size_t n) {") + extract(
+    meter,"const uint32_t LOG_MAGIC =", "uint16_t nmk, pad; };") + r"""
+LogRec logCopy[LOG_MAX];
+Marker markCopy[MARK_MAX];
+std::vector<uint8_t> disk;
+constexpr int FILE_READ=0;
+struct File {
+  size_t pos=0;
+  operator bool() const {return true;}
+  size_t size() {return disk.size();}
+  void close() {}
+  size_t read(uint8_t* out, size_t n) {
+    n=min(n,disk.size()-pos);
+    if(n) memcpy(out,disk.data()+pos,n);
+    pos+=n;
+    return n;
+  }
+};
+struct FSStub { File open(const char*,int){return {};} } LittleFS;
+""" + extract(meter,"bool readLogHdr(uint32_t id, LogFileHdr& h, bool loadData) {") + r"""
 template<size_t N> void checkTone(Biquad (&filters)[N]) {
   double energy=0;
   for(int i=0;i<2*FS;++i) {
@@ -66,6 +90,29 @@ template<size_t N> void checkTone(Biquad (&filters)[N]) {
   assert(fabs(gain)<0.01);
 }
 int main() {
+  for(String label:{"POCKETSPL-FLASH 4MB;","POCKETSPL-FLASH 8MB;","POCKETSPL-FW PS-1 "}) {
+    for(size_t chunk=1;chunk<=label.size();++chunk) {
+      TagScan t{label.data(),label.size(),{},0,false};
+      for(size_t i=0;i<label.size();i+=chunk)
+        scanTag(t,(const uint8_t*)label.data()+i,min(chunk,label.size()-i));
+      assert(t.seen);
+    }
+  }
+  LogFileHdr header{LOG_MAGIC,0,1,60,0,1,0}, read{};
+  size_t full=sizeof(header)+sizeof(LogRec)+sizeof(Marker);
+  disk.resize(full+1,255);
+  memcpy(disk.data(),&header,sizeof(header));
+  assert(!readLogHdr(1,read,true));
+  disk.resize(full);
+  assert(readLogHdr(1,read,true) && markCopy[0].text[24]==0);
+  for(size_t n=full;n-->0;) {
+    disk.resize(n);
+    assert(!readLogHdr(1,read,true));
+  }
+  disk.resize(full);
+  header.kept=UINT32_MAX;
+  memcpy(disk.data(),&header,sizeof(header));
+  assert(!readLogHdr(1,read,true));
   uint32_t id=99;
   for(auto bad: {"","-1","01"," 1","4294967296","2.bin","+1","12x"})
     assert(!parseLogId(bad,id) && id==99);
