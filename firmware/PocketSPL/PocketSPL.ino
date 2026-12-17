@@ -159,7 +159,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.0.1"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.0"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -3357,6 +3357,13 @@ int16_t h10Mx = 0, h10Mn = 0; uint8_t h10K = 0;
 float h1Max = 0, h1Min = 0; int h1K = 0;
 double leqSum[3] = {0};
 uint64_t leqN = 0;
+// STAGE CHECK (festival walk-arounds): LAeq and LCeq over exactly 5 minutes of sound, locked when the 5 minutes are up.
+// Starts at switch-on and whenever the Leq is reset. Phone: Meter > Stage check. Each finished check goes in the log.
+bool stageOn = false;
+const uint64_t STAGE_SAMPLES = (uint64_t)FS * 300;
+volatile bool stageDone = false, stageNew = false;   // set in the audio code; the loop logs it
+volatile double stageMsA = 0, stageMsC = 0;          // mean square over the 5 minutes, A and C
+uint32_t stageCount = 0, stageSaveAt = 0;
 float maxF[3] = {0};
 float dcX = 0, dcY = 0;
 const float DC_R = 0.9995f;
@@ -4285,6 +4292,16 @@ const char PAGE[] PROGMEM =
 "    <div class=\"ctl\"><span>Response</span><div class=\"seg\" id=\"segR\"><button data-v=\"0\">Fast</button><button data-v=\"1\">Slow</button><button data-v=\"2\">Leq</button></div></div>\n"
 "    <div class=\"ctl\"><span>Meter screen</span><div class=\"seg\" id=\"segScr\"><button data-v=\"lvl\">Level</button><button data-v=\"4\">Gig</button></div></div>\n"
 "    <button class=\"btn wide\" id=\"reset\">Reset Max and Leq</button>\n"
+"    <label class=\"check\" style=\"margin-top:10px\"><input type=\"checkbox\" id=\"stgOn\"> Stage check: LAeq and LCeq over 5 min</label>\n"
+"  </div>\n"
+"  <div class=\"card\" data-tab=\"meter\" id=\"stgCard\" hidden>\n"
+"    <h2 id=\"stgHead\">Stage check</h2>\n"
+"    <div class=\"stats\">\n"
+"      <div class=\"stat\"><b id=\"stgA\">--</b><span>LAeq 5 min</span></div>\n"
+"      <div class=\"stat\"><b id=\"stgC\">--</b><span>LCeq 5 min</span></div>\n"
+"      <div class=\"stat\"><b id=\"stgT\">--</b><span>Time</span></div>\n"
+"    </div>\n"
+"    <p class=\"note\" id=\"stgNote\">Locks at 5:00. Switch the meter off and on (or Reset Max and Leq) to start the next stage. Each finished check goes in the log.</p>\n"
 "  </div>\n"
 "\n"
 "  <div class=\"card\" data-tab=\"gig\" id=\"gigCard\">\n"
@@ -4829,6 +4846,9 @@ const char PAGE[] PROGMEM =
 "  if(clip) $(\"unit\").textContent=\"Mic clipping: very loud peaks (over about 120 dB) are being cut off\";\n"
 "  levelState();\n"
 "  $(\"max\").textContent = f1(st.max); $(\"leq\").textContent = f1(st.leq); $(\"time\").textContent = st.leqs?hms(st.leqs):\"--\";\n"
+"  if(st.stg){ const g=st.stg; $(\"stgCard\").hidden=!g.on; if(document.activeElement!==$(\"stgOn\")) $(\"stgOn\").checked=!!g.on;\n"
+"    $(\"stgA\").textContent=f1(g.a); $(\"stgC\").textContent=f1(g.c); $(\"stgT\").textContent=Math.floor(g.secs/60)+\":\"+String(g.secs%60).padStart(2,\"0\");\n"
+"    $(\"stgHead\").textContent=g.done?(\"Stage check \"+g.n+\": done\"):\"Stage check: measuring\"; $(\"stgHead\").style.color=g.done?\"var(--green)\":\"\"; }\n"
 "  }\n"
 "  if(st.theme!==undefined && Date.now()-lookPending>3000) applyLook(st.theme);\n"
 "  // battery: green with a bolt while charging (red until 20%), otherwise grey, amber under 30%, red when low\n"
@@ -4929,6 +4949,7 @@ const char PAGE[] PROGMEM =
 "  const live=p&&Date.now()-p.t<2500&&(cur===p.from||((cur-p.from)*(p.v-p.from)>0&&Math.abs(cur-p.from)<=Math.abs(p.v-p.from)));   // replies still catching up\n"
 "  const base=live?p.v:cur, v=Math.max(lo,Math.min(hi,Math.round((base+d)*10)/10)); pend[k]={v,from:live?p.from:cur,t:Date.now()}; return v; }\n"
 "$(\"limOn\").onchange=e=>set(\"limOn=\"+(e.target.checked?1:0), e.target.checked?\"Limit alarm on\":\"Limit alarm off\");\n"
+"$(\"stgOn\").onchange=e=>set(\"stgOn=\"+(e.target.checked?1:0), e.target.checked?\"Stage check on: 5 min LAeq and LCeq\":\"Stage check off\");\n"
 "document.querySelectorAll(\"[data-g]\").forEach(b=>b.onclick=()=>{ if(!st||!st.lim) return; const db=(pend.limDb&&Date.now()-pend.limDb.t<2500)?pend.limDb.v:st.lim.db;\n"
 "  const a=stepVal(\"limAmb\",db-(st.lim.gap||3),+b.dataset.g,db-20,db-1);\n"
 "  set(\"limAmb=\"+a,\"Amber from \"+a+\" dB\"); });\n"
@@ -6193,6 +6214,17 @@ void sendState() {
     s += "],";
   }
   jnum(s, "leq", !warm && snap.leqN > 0, snapLeqDb());
+  {                                          // stage check: LAeq and LCeq so far, locked at 5 minutes
+    portENTER_CRITICAL(&audioLock); bool sd = stageDone; double ma = stageMsA, mc = stageMsC; portEXIT_CRITICAL(&audioLock);
+    bool have = !warm && (sd || snap.leqN > 0);
+    if (!sd && snap.leqN) { ma = snap.leqSum[W_A] / (double)snap.leqN; mc = snap.leqSum[W_C] / (double)snap.leqN; }
+    char g[120];
+    snprintf(g, sizeof(g), "\"stg\":{\"on\":%s,\"done\":%s,\"secs\":%lu,\"n\":%lu,", stageOn ? "true" : "false", sd ? "true" : "false",
+             sd ? 300UL : (unsigned long)min((uint64_t)300, snap.leqN / FS), (unsigned long)stageCount);
+    s += g; jnum(s, "a", have, toDb(ma)); jnum(s, "c", have, toDb(mc));
+    if (s.endsWith(",")) s.remove(s.length() - 1);
+    s += "},";
+  }
   char t[200];
   snprintf(t, sizeof(t),
     "\"leqs\":%lu,\"w\":%d,\"r\":%d,\"warm\":%s,\"over\":%s,\"clip\":%s,\"calst\":%d,\"cal\":%.2f,"
@@ -6304,7 +6336,7 @@ void sendState() {
 }
 
 // Settings lock: these need the PIN when the meter is locked. Weighting, response, Reset MAX + Leq and markers don't.
-const char* const PROTECTED_ARGS[] = {"bright", "amber", "red", "cal", "cal94", "fcalback", "wifi", "limOn", "limDb", "limWin", "limW", "limAmb", "autoupd", "wake", "venSave", "venUse", "venDel", "venOff",
+const char* const PROTECTED_ARGS[] = {"stgOn", "bright", "amber", "red", "cal", "cal94", "fcalback", "wifi", "limOn", "limDb", "limWin", "limW", "limAmb", "autoupd", "wake", "venSave", "venUse", "venDel", "venOff",
                                       "ss", "sssecs", "ssmode", "sswake", "apname", "apdefault", "wifiauto", "newlog", "lockset", "lockoff", "factory", "restart", "sch", "schon", "alon", "altopic", "alhold", "alrep", "alback", "altest", "alnew", "mtxon", "mtxip", "mtxmodel", "mtxtgt", "mtxidx", "mtxstep", "mtxmax", "mtxrec", "mtxadr", "mixon", "mixkind", "mixip", "mixtgt", "mixidx", "mixstep", "mixmax", "mixrec", "mixch", "mixname", "mixuser", "mixpin", "mixadr"};
 int verCmp(const String& a, const String& b) {   // compares "1.0.10" with "1.0.9" the right way
   int pa[3] = {0, 0, 0}, pb[3] = {0, 0, 0};
@@ -6457,6 +6489,7 @@ void handleSet() {
   if (server.hasArg("limOn"))  { limOn = server.arg("limOn").toInt() != 0; if (limOverride) baseLimOn = limOn; limState = 0; savePrefs(); }
   if (server.hasArg("limDb"))  { limDb = constrain(server.arg("limDb").toInt(), 60, 125); if (limOverride) baseLimDb = limDb; limState = 0; savePrefs(); }
   if (server.hasArg("limWin")) { limWin = constrain(server.arg("limWin").toInt(), 0, 2); limState = 0; savePrefs(); }
+  if (server.hasArg("stgOn")) { stageOn = server.arg("stgOn").toInt() == 1; prefs.putBool("stgOn", stageOn); if (stageOn) setResponse(R_LEQ); }
   if (server.hasArg("limW"))   { limW = server.arg("limW").toInt() == W_C ? W_C : W_A; limState = 0; savePrefs(); }
   if (server.hasArg("limAmb")) { limGap = constrain(limDb - server.arg("limAmb").toInt(), 1, 20); limState = 0; savePrefs(); }
   if (server.hasArg("venSave")) {               // save the current limit settings under a venue name (same name = update it)
@@ -8789,6 +8822,7 @@ void processAudio() {
   if (resetRequested) {
     for (int w = 0; w < 3; w++) { leqSum[w] = 0; maxF[w] = 0; }
     leqN = 0; resetRequested = false;
+    stageDone = false; stageNew = false;      // a fresh stage check starts with the fresh Leq
   }
   if (!micFlatSince) {                      // dead-flat mic: not sound, kept out of the Leq
     for (int w = 0; w < 3; w++) {
@@ -8796,6 +8830,10 @@ void processAudio() {
       if (msqF[w] > maxF[w]) maxF[w] = msqF[w];
     }
     leqN += n;
+    if (stageOn && !stageDone && leqN >= STAGE_SAMPLES) {   // 5 minutes of sound: lock the check
+      stageMsA = leqSum[W_A] / (double)leqN; stageMsC = leqSum[W_C] / (double)leqN;
+      stageDone = true; stageNew = true;
+    }
   }
   frCount += n;
   while (frCount >= FS / 20) {
@@ -10832,6 +10870,39 @@ void clGig(uint32_t now) {
   clLimitFrame();
 }
 
+// ---- STAGE CHECK: LAeq and LCeq together, counting up to 5:00, then locked ----
+void clStage(uint32_t now) {
+  char buf[24], rb[8];
+  bool warm = warmup > 0, fault = micFaulty();
+  portENTER_CRITICAL(&audioLock); bool done = stageDone; double ma = stageMsA, mc = stageMsC; portEXIT_CRITICAL(&audioLock);
+  unsigned long secs = done ? 300UL : (unsigned long)min((uint64_t)300, snap.leqN / FS);
+  if (!done && snap.leqN) { ma = snap.leqSum[W_A] / (double)snap.leqN; mc = snap.leqSum[W_C] / (double)snap.leqN; }
+  bool have = !warm && (done || snap.leqN > 0);
+  canvas.fillScreen(C_BG);
+  clHeader(now);
+  textAA(FT9, "STAGE CHECK", 12, 34, CL_TEXT2);
+  textAAr(FT9, done ? "DONE" : "5 MIN", 116, 34, done ? CL_SAFE : CL_TEXT3);
+  fillRRAA(12, 39, 104, 4, 2, CL_SURFACE);   // progress to 5:00
+  int pw = (int)(104 * secs / 300);
+  if (pw > 0) fillRRAA(12, 39, pw < 4 ? 4 : pw, 4, 2, done ? CL_SAFE : CL_SELECT);
+  if (fault) {
+    textAAc(FT17, "Mic fault", 64, 72, CL_OVER);
+    textAAc(FT9, "Check the mic wires", 64, 88, CL_TEXT2);
+  } else {
+    uint16_t vc = !have ? CL_TEXT3 : done ? CL_TEXT : CL_TEXT2;
+    textAA(FT13, "LAeq", 12, 66, CL_TEXT2);
+    if (have) snprintf(buf, sizeof(buf), "%.1f", toDb(ma)); else strcpy(buf, "---");
+    textAAr(FT30, buf, 116, 68, vc);
+    textAA(FT13, "LCeq", 12, 98, CL_TEXT2);
+    if (have) snprintf(buf, sizeof(buf), "%.1f", toDb(mc)); else strcpy(buf, "---");
+    textAAr(FT30, buf, 116, 100, vc);
+  }
+  snprintf(buf, sizeof(buf), "%lu:%02lu", secs / 60, secs % 60);
+  uint16_t rc; const char* right = clRightWord(rb, sizeof(rb), rc);
+  clFooter("TIME", buf, done ? CL_SAFE : CL_TEXT, right, rc);
+  clToast(now);
+}
+
 // ---- other screens ----
 void clStandby(uint32_t now) {
   char b[32], nb[40];
@@ -11358,6 +11429,7 @@ void drawFrame(uint32_t now) {             // draw whichever screen is showing a
   if (calState != CAL_IDLE) { if (clean) clCalibration(now); else drawCalibration(now); }
   else if (standby) { if (clean) clStandby(now); else drawStandby(now); }
   else if (rMode == R_GIG) { if (clean) clGig(now); else drawGig(now); }
+  else if (stageOn && rMode == R_LEQ) clStage(now);
   else { if (clean) clMeter(now, snapDb(), snapFastDb()); else drawMeter(now, snapDb(), snapFastDb()); }
   if (pushServe) pushCanvasServed(); else pushCanvas();
   screenAfterPush();                         // screen was waking: the fresh picture is in, switch it on
@@ -11794,6 +11866,8 @@ void setup() {
   limDb = constrain(prefs.getUChar("limDb", 100), 60, 125);
   limWin = constrain(prefs.getUChar("limWin", 2), 0, 2);
   limW = prefs.getUChar("limW", W_A) == W_C ? W_C : W_A;
+  stageOn = prefs.getBool("stgOn", false); stageCount = prefs.getUInt("stgN", 0);
+  if (stageOn) rMode = R_LEQ;               // stage check: every switch-on starts a fresh 5-minute check
   limGap = constrain(prefs.getUChar("limGap", 3), 1, 20);
   venuesLoad();
   if (prefs.isKey("ssOn")) {
@@ -11963,6 +12037,17 @@ void loop() {
     if (wifiOn) startMdns();
   }
   if (restartAt && (int32_t)(now - restartAt) >= 0) { server.stop(); delay(100); ESP.restart(); }
+  if (stageNew) {                           // a stage check just finished: into the log, saved straight away
+    stageNew = false;
+    stageCount++; prefs.putUInt("stgN", stageCount);
+    portENTER_CRITICAL(&audioLock); double ma = stageMsA, mc = stageMsC; portEXIT_CRITICAL(&audioLock);
+    snprintf(pendingMark, sizeof(pendingMark), "Check %lu A%.1f C%.1f", (unsigned long)stageCount, toDb(ma), toDb(mc));
+    pendingMarkSet = true;
+    stageSaveAt = now + 2000; if (!stageSaveAt) stageSaveAt = 1;
+    lastActivity = millis();                 // screen on so the result can be read
+    toast("Check done", "5 min LAeq / LCeq", 1500);
+  }
+  if (stageSaveAt && (int32_t)(now - stageSaveAt) >= 0) { stageSaveAt = 0; saveCurrentLog(true); }
   if (now - lastLogSave >= (wiredModel ? WIRED_LOG_SAVE_MS : 5000UL)) { lastLogSave = now; saveCurrentLog(false); }   // writes only when something changed
   if (wiredModel && !scheduleActive()) checkNightOver();   // with a schedule, each session is its own log
   scheduleTick(now);
@@ -12034,7 +12119,7 @@ void loop() {
     float fdb = snapFastDb();
     bool loud = ((ssWake & 4) && fdb >= amberFrom) || ((ssWake & 1) && fdb >= redFrom) || ((ssWake & 2) && limOn && limState == 2);
     uint32_t tNow = millis();                // fresh clock: a button press may have set lastActivity after "now" was read
-    if (loud || calState != CAL_IDLE) lastActivity = tNow;   // wakes by itself while loud, then waits the full time again
+    if (loud || calState != CAL_IDLE || (stageOn && rMode == R_LEQ && !stageDone)) lastActivity = tNow;   // stays on during a stage check   // wakes by itself while loud, then waits the full time again
     int32_t quiet = (int32_t)(tNow - lastActivity);          // signed, so a press a moment "ahead" counts as just now, not 49 days ago
     bool idle = ssOn && quiet > (int32_t)ssSecs * 1000;
     if (idle && !dimmed) dimmed = true;
