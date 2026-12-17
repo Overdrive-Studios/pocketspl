@@ -234,6 +234,7 @@ float factoryCal = 0; bool factoryCalSet = false;   // this unit's calibration f
 String lockPin;                             // settings lock PIN, "" = not locked
 String latestFw;                            // newest version the phone has seen online ("" = not known)
 bool fsOk = false;                          // flash storage for saved gig logs is working
+volatile bool audioInitFailed = false;
 volatile uint32_t micFlatSince = 0;         // when the mic signal went completely flat (0 = it's fine)
 bool lastDenied = false, lastPinOk = false; // for the next reply to the phone
 const float   DEFAULT_CAL_OFFSET = 0.0f;
@@ -3373,7 +3374,7 @@ bool seedAverages = true;
 volatile bool resetRequested = false;
 volatile uint32_t clipAt = 0;        // millis() when the mic last hit full scale
 bool micClipping() { uint32_t c = clipAt; return c && millis() - c < 2000; }
-bool micFaulty() { uint32_t c = micFlatSince; return c && millis() - c > 2000; }   // flat for 2 s: mic or wiring problem
+bool micFaulty() { uint32_t c = micFlatSince; return audioInitFailed || (c && millis() - c > 2000); }   // flat for 2 s: mic or wiring problem
 
 enum CalState { CAL_IDLE, CAL_SETTLE, CAL_MEASURE };
 volatile int calState = CAL_IDLE;
@@ -7597,7 +7598,6 @@ void saveCurrentLog(bool force) {
   if (!fsOk) return;
   portENTER_CRITICAL(&audioLock); uint32_t tot = logTotal; int nm = markCount; portEXIT_CRITICAL(&audioLock);
   if (!force && tot == savedTotal && nm == savedMarks && logStartEpochMs == savedT0) return;
-  savedTotal = tot; savedMarks = nm; savedT0 = logStartEpochMs;
   if (tot == 0 && nm == 0) return;
   uint32_t first; int nmk;
   int kept = copyLog(logCopy, first, markCopy, nmk);
@@ -7611,8 +7611,8 @@ void saveCurrentLog(bool force) {
            && fl.write((const uint8_t*)markCopy, sizeof(Marker) * nmk) == sizeof(Marker) * nmk;
   fl.close();
   if (!good) { LittleFS.remove("/cur.tmp"); return; }
-  LittleFS.remove("/cur.bin");
-  LittleFS.rename("/cur.tmp", "/cur.bin");
+  if (!LittleFS.rename("/cur.tmp", "/cur.bin")) { Serial.println("Log save: rename failed"); return; }
+  savedTotal = tot; savedMarks = nm; savedT0 = logStartEpochMs;
 }
 
 // Gig names: a small file next to each log ("/log12.nm"), and "/cur.nm" for the gig running now
@@ -7704,7 +7704,7 @@ void archiveCurrentLog() {                 // the running log becomes a saved lo
   if (!fsOk || !LittleFS.exists("/cur.bin")) return;
   uint32_t seq = prefs.getUInt("lseq", 0) + 1; prefs.putUInt("lseq", seq);
   char p[24]; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)seq);
-  LittleFS.rename("/cur.bin", p);
+  if (!LittleFS.rename("/cur.bin", p)) { Serial.println("Log archive: rename failed"); return; }
   LittleFS.remove(logNamePath(seq));        // an old name left from before a factory reset
   if (LittleFS.exists("/cur.nm")) LittleFS.rename("/cur.nm", logNamePath(seq));   // the gig keeps its name
   uint32_t ids[40]; int n = listLogs(ids, 40);
@@ -8678,7 +8678,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
 }
 
 // ---------------- Audio task ----------------
-void i2sInit() {
+bool i2sInit() {
   i2s_config_t cfg = {};
   cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
   cfg.sample_rate = FS;
@@ -8697,9 +8697,12 @@ void i2sInit() {
   pins.data_out_num = I2S_PIN_NO_CHANGE;
   pins.data_in_num = PIN_I2S_DIN;
 
-  i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
-  i2s_set_pin(I2S_NUM_0, &pins);
+  esp_err_t err = i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
+  if (err != ESP_OK) { Serial.printf("I2S install failed: %d\n", (int)err); return false; }
+  err = i2s_set_pin(I2S_NUM_0, &pins);
+  if (err != ESP_OK) { Serial.printf("I2S pins failed: %d\n", (int)err); i2s_driver_uninstall(I2S_NUM_0); return false; }
   i2s_zero_dma_buffer(I2S_NUM_0);
+  return true;
 }
 
 // called by the audio task (inside audioLock) for every block after warm-up
@@ -12049,8 +12052,11 @@ void setup() {
   designFilters();
   aFast = 1.0f - expf(-1.0f / (TAU_FAST * FS));
   aSlow = 1.0f - expf(-1.0f / (TAU_SLOW * FS));
-  i2sInit();
-  xTaskCreatePinnedToCore(audioTask, "audio", 6144, NULL, 5, NULL, 1);
+  audioInitFailed = !i2sInit();
+  if (!audioInitFailed && xTaskCreatePinnedToCore(audioTask, "audio", 6144, NULL, 5, NULL, 1) != pdPASS) {
+    audioInitFailed = true; i2s_driver_uninstall(I2S_NUM_0);
+  }
+  if (audioInitFailed) { Serial.println("Audio unavailable: initialization failed"); toast("MIC ERROR", "Restart meter", 5000); }
   ensurePluginTasks();
   lastActivity = millis();
   String prevFw = prefs.getString("fwv", "");
