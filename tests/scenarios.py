@@ -24,6 +24,7 @@ def run(code):
 common = r"""
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
