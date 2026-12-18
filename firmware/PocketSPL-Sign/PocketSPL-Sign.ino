@@ -13,7 +13,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.3"
+#define SIGN_VERSION "2.1.4"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -37,8 +37,36 @@ struct AutoRel { String v, file, sha; long size = -1; };   // an approved update
 uint8_t rgbPins[]  = {42, 41, 40, 38, 39, 37};
 uint8_t addrPins[] = {45, 36, 48, 35, 21};
 uint8_t rgbSwap[]  = {38, 39, 37, 42, 41, 40};   // fault finding: the top half's colours go out on the bottom half's wires
-Adafruit_Protomatter* mpx = nullptr;             // made in setup() (normal or swapped wires): 64 wide, 6-bit colour, 32 rows
-#define matrix (*mpx)
+// Protomatter scans 32 addresses as 64 logical rows. Draw only into
+// RGB1's half of its buffer, including for full-screen fills and rotation.
+class VisiblePanel : public Adafruit_GFX {
+  Adafruit_Protomatter* driver = nullptr;
+  uint16_t* pixels = nullptr;
+public:
+  VisiblePanel() : Adafruit_GFX(64, 32) {}
+  bool start(Adafruit_Protomatter& panel, bool legacy) {
+    if (!panel.getBuffer() || panel.width() != 64 || panel.height() != (legacy ? 32 : 64)) return false;
+    memset(panel.getBuffer(), 0, 64 * panel.height() * sizeof(uint16_t));
+    if (panel.begin() != PROTOMATTER_OK) return false;
+    driver = &panel;
+    pixels = panel.getBuffer();
+    return true;
+  }
+  void drawPixel(int16_t x, int16_t y, uint16_t color) override {
+    if (!pixels || (uint16_t)x >= 64 || (uint16_t)y >= 32) return;
+    unsigned index = y * 64 + x;
+    pixels[rotation == 2 ? 2047 - index : index] = color;
+  }
+  void fillScreen(uint16_t color) override {
+    if (pixels) for (int i = 0; i < 2048; ++i) pixels[i] = color;
+  }
+  uint16_t color565(uint8_t r, uint8_t g, uint8_t b) {
+    return driver ? driver->color565(r, g, b) : 0;
+  }
+  void show() { if (driver) driver->show(); }
+};
+VisiblePanel matrix;
+bool legacyPanel = false;
 bool swapRun = false;                            // this start is the one-off "swap halves" test
 
 const int BTN_UP = 6, BTN_DOWN = 7;            // WIFI SETUP, BRIGHTNESS (pressed = LOW)
@@ -336,6 +364,12 @@ void command(String s) {
     Serial.println("WiFi reset to setup (PSPL-SIGN). Restarting.");
     delay(300); ESP.restart();
   }
+  if (s == "scan 16" || s == "scan 32") {
+    if (!prefs.putBool("legacy16", s == "scan 16")) { Serial.println("Panel setting failed"); return; }
+    Serial.println("Panel scan saved. Restarting.");
+    delay(300); ESP.restart();
+    return;
+  }
   if (s == "flip on" || s == "flip off") {          // turn the picture upside down (on) or back the panel's own way (off)
     flipScreen = s == "flip on"; prefs.putBool("flip", flipScreen); matrix.setRotation(flipScreen ? 2 : 0);
     Serial.printf("Picture %s\n", flipScreen ? "upside down (PocketSPL case)" : "the panel's own way up");
@@ -366,10 +400,11 @@ void command(String s) {
     Serial.printf("Meter %s\n", haveMeter ? meterIp.toString().c_str() : (meterSet.length() ? ("not found at " + meterSet).c_str() : "not found yet"));
     if (show == S_LEVEL && haveLevel) Serial.printf("Level %.1f (amber %.0f, red %.0f)\n", level, ambAt, redAt);
     Serial.printf("Brightness %d/4\n", bri + 1);
+    Serial.printf("Panel scan 1/%d\n", legacyPanel ? 16 : 32);
     Serial.printf("Picture %s\n", flipScreen ? "flipped" : "not flipped");
     return;
   }
-  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, flip on, flip off, test, test off, swap test");
+  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, scan 16, scan 32, flip on, flip off, test, test off, swap test");
 }
 void serialIn() {
   while (Serial.available()) {
@@ -512,8 +547,11 @@ void setup() {
   flipScreen = prefs.getBool("flip", true);
   serialNo = makeSerial();
   swapRun = prefs.getBool("swapOnce", false); prefs.remove("swapOnce");   // one start only: the next restart is normal again
-  mpx = new Adafruit_Protomatter(64, 6, 1, swapRun ? rgbSwap : rgbPins, 4, addrPins, 2, 47, 14, true);
-  if (matrix.begin() != PROTOMATTER_OK) { Serial.println("Panel didn't start"); }
+  legacyPanel = prefs.getBool("legacy16", false);
+  static Adafruit_Protomatter panel(64, 6, 1, swapRun ? rgbSwap : rgbPins,
+                                    legacyPanel ? 4 : 5, addrPins, 2, 47, 14, true);
+  if (!matrix.start(panel, legacyPanel)) Serial.println("Panel didn't start. USB and network remain available.");
+  else Serial.printf("Panel 64x%d, visible 64x32, heap %lu bytes\n", panel.height(), (unsigned long)ESP.getFreeHeap());
   matrix.setRotation(flipScreen ? 2 : 0);
   if (swapRun) { testMode = true; testFrom = millis(); downWas = digitalRead(BTN_DOWN) == LOW; Serial.println("Swap halves test picture (press BRIGHTNESS to go back to normal)"); }
   else if (digitalRead(BTN_DOWN) == LOW) { testMode = true; testFrom = millis(); downWas = true; Serial.println("Test picture (press BRIGHTNESS to leave)"); }

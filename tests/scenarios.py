@@ -434,3 +434,110 @@ int main(){
 }
 """
 run(mixers)
+
+# Exercise the actual retention, delete and activation branches with failing peripherals.
+failure = common + r"""
+struct Disk {
+ size_t total=100,used=99;
+ bool fail=false;
+ std::vector<String> removed;
+ size_t totalBytes(){return total;}
+ size_t usedBytes(){return used;}
+ bool remove(String path){removed.push_back(path); if(fail)return false;
+   if(path.find(".bin")!=String::npos) used-=10;
+   return true;}
+} LittleFS;
+String logNamePath(uint32_t id){return std::to_string(id);}
+int scans=0;
+int listLogs(uint32_t *p,int){scans++;p[0]=2;p[1]=1;return 2;}
+""" + fn("bool removeLog(") + fn("void makeRoom(size_t need) {") + r"""
+struct Updater {
+ int ends=0,aborts=0;
+ bool success=true;
+ bool end(){++ends;return success;}
+ void abort(){++aborts;}
+ const char* errorString(){return "error";}
+} Update;
+struct Hash {bool valid=true;bool equalsIgnoreCase(const char*){return valid;}};
+struct Release {long size=12;Hash sha;String v="test";} r;
+struct Tag {bool seen=true;} tagModel,tagFlash;
+bool lastFrameOk=true;
+int C_RED=0;
+void drawUpdateScreen(const char*,const char*,int,int){}
+void autoSay(String){}
+bool activate(bool hashOk=true,long got=12){
+ const char* hex="";
+""" + part("  const char* why = !hashOk", "  char when[24]") + r"""
+ return true;
+}
+int main(){
+ auto &d=LittleFS;
+ assert(!removeLog(0));makeRoom(1);makeRoom(101);
+ d.total=0;makeRoom(10);d.total=98;makeRoom(10);
+ assert(!scans && d.removed.empty());
+ d.total=100;d.fail=true;makeRoom(15);
+ assert(d.removed.size()==1 && d.removed.front()=="/log1.bin");
+ d.fail=false;d.removed.clear();makeRoom(10);
+ assert(d.removed.size()==2 && d.removed.back()=="1");
+ assert(!activate(false));assert(!activate(true,11));assert(!activate(true,13));
+ r.sha.valid=false;assert(!activate());r.sha.valid=true;
+ tagModel.seen=false;assert(!activate());tagModel.seen=true;
+ tagFlash.seen=false;assert(!activate());tagFlash.seen=true;
+ assert(Update.ends==0 && Update.aborts==6);
+ Update.success=false;assert(!activate());Update.success=true;assert(activate());
+ assert(Update.ends==2 && Update.aborts==7);
+}
+"""
+run(failure)
+print("Retention, delete failure and OTA activation gates passed")
+
+display = common + r"""
+struct Adafruit_GFX {
+ int rotation=0;
+ Adafruit_GFX(int w,int h){assert(w==64 && h==32);}
+ virtual void drawPixel(int16_t,int16_t,uint16_t)=0;
+ virtual void fillScreen(uint16_t)=0;
+ virtual ~Adafruit_GFX()=default;
+};
+constexpr int PROTOMATTER_OK=0;
+struct Adafruit_Protomatter {
+ bool missing=false;
+ int h=64,err=0,shown=0;
+ uint16_t data[4096]={};
+ uint16_t* getBuffer(){return missing?nullptr:data;}
+ int width(){return 64;}
+ int height(){return h;}
+ int begin(){return err;}
+ void show(){++shown;}
+ uint16_t color565(uint8_t,uint8_t,uint8_t){return 123;}
+};
+""" + part("class VisiblePanel :", "VisiblePanel matrix;",sign) + r"""
+int main(){
+ Adafruit_Protomatter d;
+ VisiblePanel v;
+ d.missing=true;assert(!v.start(d,false));
+ d.missing=false;d.err=1;assert(!v.start(d,false));
+ v.fillScreen(7);v.drawPixel(1,1,9);v.show();assert(!d.shown && !d.data[65]);
+ d.err=0;assert(!v.start(d,true));
+ for(bool legacy:{false,true}){
+   d.h=legacy?32:64;
+   std::fill_n(d.data,4096,999);
+   assert(v.start(d,legacy));
+   for(int r:{0,2}){
+     v.rotation=r;
+     v.fillScreen(77);
+     for(int i=0;i<2048;i++)assert(d.data[i]==77);
+     for(int y=0;y<32;y++)for(int x=0;x<64;x++)v.drawPixel(x,y,y*64+x);
+     v.drawPixel(-1,1,666);v.drawPixel(64,0,666);v.drawPixel(0,-1,666);v.drawPixel(0,32,666);
+     v.show();
+     for(int i=0;i<2048;i++)assert(d.data[i]==(r?2047-i:i));
+     for(int i=2048;i<4096;i++)assert(d.data[i]==(legacy?999:0));
+   }
+ }
+ assert(d.shown==4);
+}
+"""
+assert 'addrPins[] = {45, 36, 48, 35, 21}' in sign
+assert 'legacyPanel ? 4 : 5, addrPins' in sign
+run(display)
+print("Sign allocation failure, clipping, fill, 2048 pixels both rotations and both scans passed")
