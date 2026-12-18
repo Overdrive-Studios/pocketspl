@@ -2,6 +2,12 @@
 # as a download on the run. Publishes nothing: no website, no latest.json, no auto-update.
 name: Test build (no release)
 on:
+  workflow_dispatch:
+    inputs:
+      personal_4mb:
+        description: Also compile the personal 4MB meter without publishing
+        type: boolean
+        default: false
   push:
     branches: ["test/**", "fix/prelaunch-wifi-reliability"]
 jobs:
@@ -28,6 +34,7 @@ jobs:
             --build-property upload.maximum_size=3342336 --output-dir out8 firmware/PocketSPL 2>&1 | tee build8.log
           test -f out8/PocketSPL.ino.bin
       - name: Build 4MB
+        if: inputs.personal_4mb
         run: |
           set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3 --build-property build.partitions=min_spiffs \
@@ -39,7 +46,10 @@ jobs:
           arduino-cli compile --fqbn esp32:esp32:adafruit_matrixportal_esp32s3 --output-dir outS firmware/PocketSPL-Sign 2>&1 | tee buildS.log
           test -f outS/PocketSPL-Sign.ino.bin
       - name: Verify image identities, sizes and archive paths
-        run: python3 tests/build_check.py out8/PocketSPL.ino.bin out4/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin
+        run: |
+          meter4=()
+          if [ -f out4/PocketSPL.ino.bin ]; then meter4+=(out4/PocketSPL.ino.bin); fi
+          python3 tests/build_check.py out8/PocketSPL.ino.bin "${meter4[@]}" outS/PocketSPL-Sign.ino.bin
       - uses: actions/upload-artifact@v4
         with:
           name: test-firmware
