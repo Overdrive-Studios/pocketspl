@@ -43,10 +43,11 @@ jobs:
       #   4MB Feather: min_spiffs   (1.9MB app x2, 128KB logs)
       - name: Build for the 8MB Feather (ADA5323)
         run: |
+          set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3_nopsram \
             --build-property build.partitions=default_8MB \
             --build-property upload.maximum_size=3342336 \
-            --output-dir out8 firmware/PocketSPL 2>&1 | tee build8.log || true
+            --output-dir out8 firmware/PocketSPL 2>&1 | tee build8.log
           test -f out8/PocketSPL.ino.bin || { echo "::error::8MB build failed"; grep -E "error|Error" build8.log | head -20 | sed 's/^/::error::/'; exit 1; }
 
       - name: Memory report, 8MB board (biggest RAM users)
@@ -59,16 +60,18 @@ jobs:
 
       - name: Build for the 4MB / 2MB PSRAM Feather (ADA5477)
         run: |
+          set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3 \
             --build-property build.partitions=min_spiffs \
             --build-property upload.maximum_size=1966080 \
-            --output-dir out4 firmware/PocketSPL 2>&1 | tee build4.log || true
+            --output-dir out4 firmware/PocketSPL 2>&1 | tee build4.log
           test -f out4/PocketSPL.ino.bin || { echo "::error::4MB build failed"; grep -E "error|Error" build4.log | head -20 | sed 's/^/::error::/'; exit 1; }
 
       - name: Build the stage sign (Matrix Portal S3)
         run: |
+          set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_matrixportal_esp32s3 \
-            --output-dir outS firmware/PocketSPL-Sign 2>&1 | tee buildS.log || true
+            --output-dir outS firmware/PocketSPL-Sign 2>&1 | tee buildS.log
           test -f outS/PocketSPL-Sign.ino.bin || { echo "::error::Sign build failed"; grep -E "error|Error" buildS.log | head -20 | sed 's/^/::error::/'; exit 1; }
 
       - name: Make the update site
@@ -124,6 +127,9 @@ jobs:
           # keep the previous version's files too, so a phone or browser holding a cached latest.json or manifest
           # for a few minutes after this release still finds what it points at
           PREV=$(curl -fsS "https://overdrive-studios.github.io/pocketspl/latest.json?r=$GITHUB_RUN_ID" | jq -r '.version // empty' || true)
+          if [[ -n "$PREV" && ! "$PREV" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::Unexpected previous version"; exit 1
+          fi
           if [ -n "$PREV" ] && [ "$PREV" != "$VER" ]; then
             for F in "PocketSPL-$PREV.bin" "PocketSPL-$PREV-4mb.bin" "PocketSPL-$PREV-8mb-bootloader.bin" "PocketSPL-$PREV-8mb-partitions.bin" \
                      "PocketSPL-$PREV-4mb-bootloader.bin" "PocketSPL-$PREV-4mb-partitions.bin" "PocketSPL-$PREV-8mb-full.bin" "PocketSPL-$PREV-4mb-full.bin"; do
@@ -157,6 +163,13 @@ jobs:
                --arg sv "$SVER" --arg sn "$SNOTE" --argjson ss $(stat -c%s "site/fw/arc/Sign-$SVER.bin") \
             '.meter=([{v:$v,notes:$n,url8:("fw/arc/PocketSPL-"+$v+"-8mb.bin"),size8:$s8,url4:("fw/arc/PocketSPL-"+$v+"-4mb.bin"),size4:$s4}]+[.meter[]|select(.v!=$v)])[:12]
              |.sign=([{v:$sv,notes:$sn,url:("fw/arc/Sign-"+$sv+".bin"),size:$ss}]+[.sign[]|select(.v!=$sv)])[:12]')
+          # Only allow canonical archive paths before using remote metadata for file operations.
+          echo "$NEW" | jq -e '
+            def version: type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+$");
+            all(.meter[]; (.v|version) and .url8 == ("fw/arc/PocketSPL-"+.v+"-8mb.bin")
+               and .url4 == ("fw/arc/PocketSPL-"+.v+"-4mb.bin"))
+            and all(.sign[]; (.v|version) and .url == ("fw/arc/Sign-"+.v+".bin"))
+          ' >/dev/null || { echo "::error::Invalid archive paths"; exit 1; }
           # bring the older versions' files over from the live site; drop any that can't be fetched
           KEEP='{"meter":[],"sign":[]}'
           while IFS= read -r row; do V=$(echo "$row" | jq -r .v)

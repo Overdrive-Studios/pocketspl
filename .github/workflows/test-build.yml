@@ -9,6 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check firmware helpers and embedded scripts
+        run: |
+          python3 tests/regression.py
+          python3 tests/scenarios.py
       - uses: arduino/setup-arduino-cli@v2
       - name: Install ESP32 core and libraries (same as the release build)
         run: |
@@ -34,6 +38,8 @@ jobs:
           set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_matrixportal_esp32s3 --output-dir outS firmware/PocketSPL-Sign 2>&1 | tee buildS.log
           test -f outS/PocketSPL-Sign.ino.bin
+      - name: Verify image identities, sizes and archive paths
+        run: python3 tests/build_check.py out8/PocketSPL.ino.bin out4/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin
       - uses: actions/upload-artifact@v4
         with:
           name: test-firmware

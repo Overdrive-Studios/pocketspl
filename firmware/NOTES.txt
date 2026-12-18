@@ -1,3 +1,4 @@
+v2.1.2 - Improved log recovery, update validation, memory use and network reliability. Keeps dynamic Wi-Fi allocation.
 v2.1.1 - Prelaunch reliability: Wi-Fi join timing and fallback, reduced idle plugin memory, audio initialization checks and safer log saves.
 v2.1.0 - Stage check for festival walk-arounds: LAeq and LCeq over exactly 5 minutes shown together on the meter and the phone, locked at 5:00, and each finished check written into the log (Check N A.. C..). Turn it on in the phone page (Meter > Stage check); every switch-on then starts a fresh check.
 v2.0.1 - Fixes from a break-it test: a stay-on wake is cleared if the schedule is switched off or emptied (it used to come back on its own when the schedule was turned on again), and waking is refused when there is no schedule to wake from.

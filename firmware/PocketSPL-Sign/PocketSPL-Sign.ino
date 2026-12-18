@@ -13,7 +13,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.3"
+#define SIGN_VERSION "2.1.4"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -21,6 +21,9 @@ const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
+#include <StreamString.h>
+
+
 #include <Preferences.h>
 #include <Update.h>
 #include <Adafruit_Protomatter.h>
@@ -34,8 +37,36 @@ struct AutoRel { String v, file, sha; long size = -1; };   // an approved update
 uint8_t rgbPins[]  = {42, 41, 40, 38, 39, 37};
 uint8_t addrPins[] = {45, 36, 48, 35, 21};
 uint8_t rgbSwap[]  = {38, 39, 37, 42, 41, 40};   // fault finding: the top half's colours go out on the bottom half's wires
-Adafruit_Protomatter* mpx = nullptr;             // made in setup() (normal or swapped wires): 64 wide, 6-bit colour, 32 rows
-#define matrix (*mpx)
+// Protomatter scans 32 addresses as 64 logical rows. Draw only into
+// RGB1's half of its buffer, including for full-screen fills and rotation.
+class VisiblePanel : public Adafruit_GFX {
+  Adafruit_Protomatter* driver = nullptr;
+  uint16_t* pixels = nullptr;
+public:
+  VisiblePanel() : Adafruit_GFX(64, 32) {}
+  bool start(Adafruit_Protomatter& panel, bool legacy) {
+    if (!panel.getBuffer() || panel.width() != 64 || panel.height() != (legacy ? 32 : 64)) return false;
+    memset(panel.getBuffer(), 0, 64 * panel.height() * sizeof(uint16_t));
+    if (panel.begin() != PROTOMATTER_OK) return false;
+    driver = &panel;
+    pixels = panel.getBuffer();
+    return true;
+  }
+  void drawPixel(int16_t x, int16_t y, uint16_t color) override {
+    if (!pixels || (uint16_t)x >= 64 || (uint16_t)y >= 32) return;
+    unsigned index = y * 64 + x;
+    pixels[rotation == 2 ? 2047 - index : index] = color;
+  }
+  void fillScreen(uint16_t color) override {
+    if (pixels) for (int i = 0; i < 2048; ++i) pixels[i] = color;
+  }
+  uint16_t color565(uint8_t r, uint8_t g, uint8_t b) {
+    return driver ? driver->color565(r, g, b) : 0;
+  }
+  void show() { if (driver) driver->show(); }
+};
+VisiblePanel matrix;
+bool legacyPanel = false;
 bool swapRun = false;                            // this start is the one-off "swap halves" test
 
 const int BTN_UP = 6, BTN_DOWN = 7;            // WIFI SETUP, BRIGHTNESS (pressed = LOW)
@@ -117,12 +148,34 @@ HTTPClient http;
 
 String serialNo;
 char updKey[17];                                  // made fresh each start and given only to the meter: updates must carry it
+// Limit decoded bytes even for chunked responses without Content-Length.
+class SmallResponse : public StreamString {
+public:
+  size_t write(const uint8_t* data, size_t n) override {
+    if (n > 4095 - length()) return 0;
+    return StreamString::write(data, n);
+  }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+};
+
+bool readSmallResponse(HTTPClient& client, String& out) {
+  const int expected = client.getSize();
+  if (expected == 0 || expected > 4095) return false;
+  SmallResponse body;
+  int received = client.writeToStream(&body);
+  if (received <= 0 || (expected >= 0 && received != expected) ||
+      body.length() != (size_t)received) return false;
+  out = std::move(static_cast<String&>(body));
+  return out.length() == (size_t)received;
+}
+
 bool getLive(IPAddress ip, String& body, uint16_t timeout) {
   http.setReuse(true); http.setTimeout(timeout); http.setConnectTimeout(timeout);
   if (!http.begin(tcp, ip.toString(), 80, String("/api/live?sign=") + serialNo + "&v=" SIGN_VERSION "&k=" + updKey)) return false;
   int code = http.GET();
   bool ok = code == 200;
-  if (ok) body = http.getString();
+  if (ok) ok = readSmallResponse(http, body);
+  if (!ok) tcp.stop();
   http.end();                                     // keeps the connection open for the next one (setReuse)
   return ok && body.indexOf("\"amb\"") > 0;      // only a PocketSPL meter answers like this
 }
@@ -207,10 +260,12 @@ void takeReading(const String& b) {
 
 // ---------- WiFi setup (its own WiFi + a page to pick the venue WiFi) ----------
 String htmlEsc(const String& s) {
-  String o; for (char c : s) { if (c == '<') o += "&lt;"; else if (c == '>') o += "&gt;"; else if (c == '&') o += "&amp;"; else if (c == '"') o += "&quot;"; else o += c; }
+  String o; for (char c : s) { if (c == '<') o += "&lt;"; else if (c == '>') o += "&gt;"; else if (c == '&') o += "&amp;"; else if (c == '"') o += "&quot;"; else if (c == 39) o += "&#39;"; else o += c; }
   return o;
 }
 String scanOptions;
+char setupToken[17];
+bool apReady = false;
 void setupPage() {
   String p = F("<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
     "<title>PocketSPL sign</title><style>body{font-family:-apple-system,Arial,sans-serif;max-width:420px;margin:20px auto;padding:0 16px;background:#111;color:#eee}"
@@ -219,7 +274,10 @@ void setupPage() {
     "<h1>PocketSPL stage sign</h1><p class=n>Version " SIGN_VERSION ". Pick the venue WiFi the meter is on.</p><form method=post action=/save>"
     "<label>WiFi network</label><select name=pick onchange=\"document.getElementById('s').value=this.value\"><option value=''>Choose...</option>");
   p += scanOptions;
-  p += F("</select><label>or type its name</label><input id=s name=ssid value='");
+  p += "</select><input type=hidden name=token value=";
+  p += setupToken;
+  p += ">";
+  p += F("<label>or type its name</label><input id=s name=ssid value='");
   p += htmlEsc(wSsid);
   p += F("'><label>WiFi password</label><input name=pass type=password placeholder='(unchanged if left blank)'>"
          "<label>Meter address (optional)</label><input name=meter placeholder='blank = find it automatically' value='");
@@ -233,7 +291,9 @@ void setupPage() {
   web.send(200, "text/html", p);
 }
 void savePage() {
-  String s = web.arg("ssid"); s.trim();
+  if (web.arg("token") != setupToken) { web.send(403, "text/plain", "Reload setup"); return; }
+  String s = web.arg("ssid");
+  if (s.length() > 32 || web.arg("pass").length() > 64) { web.send(400, "text/plain", "Invalid WiFi details"); return; }
   if (!s.length()) { web.send(200, "text/html", "<meta name=viewport content='width=device-width'><p>Pick or type a WiFi name. <a href=/>Back</a>"); return; }
   prefs.putString("ssid", s);
   if (web.arg("pass").length() || s != wSsid) prefs.putString("pass", web.arg("pass"));
@@ -242,6 +302,15 @@ void savePage() {
   web.send(200, "text/html", "<meta name=viewport content='width=device-width'><body style='font-family:Arial;background:#111;color:#eee;padding:20px'>"
                              "<h2>Saved</h2><p>The sign is restarting and joining " + htmlEsc(s) + ". You can close this page.");
   delay(800); ESP.restart();
+}
+void startPortal() {
+  if (!WiFi.softAP(AP_NAME)) return;
+  apReady = true;
+  dns.start(53, "*", WiFi.softAPIP());
+  web.on("/", setupPage);
+  web.on("/save", HTTP_POST, savePage);
+  web.onNotFound([]() { web.sendHeader("Location", "http://192.168.4.1/"); web.send(302, "text/plain", ""); });   // phones open the page by themselves
+  web.begin();
 }
 void startSetup() {
   setupMode = true;
@@ -252,12 +321,9 @@ void startSetup() {
     String s = WiFi.SSID(i); if (!s.length() || scanOptions.indexOf(">" + htmlEsc(s) + "<") >= 0) continue;
     scanOptions += "<option value=\"" + htmlEsc(s) + "\">" + htmlEsc(s) + "</option>";
   }
-  WiFi.softAP(AP_NAME);
-  dns.start(53, "*", WiFi.softAPIP());
-  web.on("/", setupPage);
-  web.on("/save", HTTP_POST, savePage);
-  web.onNotFound([]() { web.sendHeader("Location", "http://192.168.4.1/"); web.send(302, "text/plain", ""); });   // phones open the page by themselves
-  web.begin();
+  WiFi.scanDelete();
+  snprintf(setupToken, sizeof(setupToken), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+  startPortal();
 }
 
 // ---------- USB commands (the PocketSPL Workshop) ----------
@@ -298,6 +364,12 @@ void command(String s) {
     Serial.println("WiFi reset to setup (PSPL-SIGN). Restarting.");
     delay(300); ESP.restart();
   }
+  if (s == "scan 16" || s == "scan 32") {
+    if (!prefs.putBool("legacy16", s == "scan 16")) { Serial.println("Panel setting failed"); return; }
+    Serial.println("Panel scan saved. Restarting.");
+    delay(300); ESP.restart();
+    return;
+  }
   if (s == "flip on" || s == "flip off") {          // turn the picture upside down (on) or back the panel's own way (off)
     flipScreen = s == "flip on"; prefs.putBool("flip", flipScreen); matrix.setRotation(flipScreen ? 2 : 0);
     Serial.printf("Picture %s\n", flipScreen ? "upside down (PocketSPL case)" : "the panel's own way up");
@@ -328,10 +400,11 @@ void command(String s) {
     Serial.printf("Meter %s\n", haveMeter ? meterIp.toString().c_str() : (meterSet.length() ? ("not found at " + meterSet).c_str() : "not found yet"));
     if (show == S_LEVEL && haveLevel) Serial.printf("Level %.1f (amber %.0f, red %.0f)\n", level, ambAt, redAt);
     Serial.printf("Brightness %d/4\n", bri + 1);
+    Serial.printf("Panel scan 1/%d\n", legacyPanel ? 16 : 32);
     Serial.printf("Picture %s\n", flipScreen ? "flipped" : "not flipped");
     return;
   }
-  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, flip on, flip off, test, test off, swap test");
+  if (s == "help" || s.length()) Serial.println("Commands: info, status, sn 0003, sn auto, wifi reset, scan 16, scan 32, flip on, flip off, test, test off, swap test");
 }
 void serialIn() {
   while (Serial.available()) {
@@ -343,7 +416,19 @@ void serialIn() {
 
 // ---------- software updates, sent by the phone from the meter's Software page ----------
 bool updating = false, updOk = false, updSawId = false; String updErr; size_t updGot = 0, updTotal = 0; uint32_t updAt = 0;
-String updTail;                                   // end of the last chunk, so the ID check works across chunks
+// Use a bounded sliding window for arbitrary binary chunk boundaries.
+struct SignTag {
+  uint8_t tail[sizeof("POCKETSPL-FW SIGN ") - 1] = {};
+  bool feed(const uint8_t* data, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      memmove(tail, tail + 1, sizeof(tail) - 1);
+      tail[sizeof(tail) - 1] = data[i];
+      if (data[i] == ' ' && !memcmp(tail, "POCKETSPL-FW SIGN ", sizeof(tail))) return true;
+    }
+    return false;
+  }
+};
+SignTag uploadTag;
 void cors() { web.sendHeader("Access-Control-Allow-Origin", "*"); web.sendHeader("Access-Control-Allow-Headers", "*"); web.sendHeader("Cache-Control", "no-store"); }
 void updPaint() {
   matrix.fillScreen(0);
@@ -352,33 +437,41 @@ void updPaint() {
   if (updTotal) matrix.fillRect(2, 28, (int)(60 * updGot / updTotal), 2, cGreen());
   matrix.show();
 }
+// Both shipping upload clients supply the blob length.
+size_t firmwareLength(const String& value) {
+  if (!value.length() || value.length() > 7) return 0;
+  size_t result = 0;
+  for (size_t i = 0; i < value.length(); ++i) {
+    char c = value[i];
+    if (c < '0' || c > '9') return 0;
+    result = result * 10 + (c - '0');
+  }
+  return result;
+}
 void updUpload() {
   HTTPUpload& up = web.upload();
   if (up.status == UPLOAD_FILE_START) {
-    updating = true; updOk = false; updSawId = false; updErr = ""; updGot = 0; updTail = ""; updAt = millis();
-    updTotal = web.hasArg("size") ? web.arg("size").toInt() : 0;
+    updating = true; updOk = false; updSawId = false; updErr = ""; updGot = 0; uploadTag = SignTag{}; updAt = millis();
+    updTotal = firmwareLength(web.arg("size"));
     // Only the meter's Software page knows this sign's key (and only gives it out when its settings are unlocked),
     // so another device on the venue WiFi can't load its own software onto the sign.
     if (web.arg("k") != updKey) updErr = "Locked. Update the sign from the meter's Software page.";
-    else if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
+    else if (!updTotal) updErr = "Invalid firmware size.";
+    else if (!Update.begin(updTotal)) updErr = String("Couldn't start: ") + Update.errorString();
     if (updErr.length()) updating = false; else updPaint();
   } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (updErr.length()) return;
+    if (!updating || updErr.length()) return;
     if (updGot == 0 && up.currentSize && up.buf[0] != 0xE9) { updErr = "That isn't stage sign software."; Update.abort(); return; }
-    if (!updSawId) {                              // only stage sign software carries this
-      String w = updTail; w.reserve(up.currentSize + 40);
-      for (size_t i = 0; i < up.currentSize; i++) w += (char)(up.buf[i] ? up.buf[i] : 1);
-      if (w.indexOf("POCKETSPL-FW SIGN ") >= 0) updSawId = true;
-      updTail = w.substring(w.length() > 24 ? w.length() - 24 : 0);
-    }
+    if (!updSawId) updSawId = uploadTag.feed(up.buf, up.currentSize);
     if (Update.write(up.buf, up.currentSize) != up.currentSize) { updErr = String("Write failed: ") + Update.errorString(); Update.abort(); return; }
     updGot += up.currentSize;
     if (millis() - updAt > 250) { updAt = millis(); updPaint(); }
   } else if (up.status == UPLOAD_FILE_END) {
-    if (updErr.length()) return;
+    if (!updating || updErr.length()) return;
+    if (updGot != updTotal) { Update.abort(); updErr = "Incomplete upload."; return; }
     if (!updSawId) { updErr = "That isn't stage sign software."; Update.abort(); return; }
-    if (Update.end(true)) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
-  } else if (up.status == UPLOAD_FILE_ABORTED) { Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
+    if (Update.end()) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
+  } else if (up.status == UPLOAD_FILE_ABORTED) { updating = updOk = false; Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
 }
 void updDone() {
   cors();
@@ -454,8 +547,11 @@ void setup() {
   flipScreen = prefs.getBool("flip", true);
   serialNo = makeSerial();
   swapRun = prefs.getBool("swapOnce", false); prefs.remove("swapOnce");   // one start only: the next restart is normal again
-  mpx = new Adafruit_Protomatter(64, 6, 1, swapRun ? rgbSwap : rgbPins, 4, addrPins, 2, 47, 14, true);
-  if (matrix.begin() != PROTOMATTER_OK) { Serial.println("Panel didn't start"); }
+  legacyPanel = prefs.getBool("legacy16", false);
+  static Adafruit_Protomatter panel(64, 6, 1, swapRun ? rgbSwap : rgbPins,
+                                    legacyPanel ? 4 : 5, addrPins, 2, 47, 14, true);
+  if (!matrix.start(panel, legacyPanel)) Serial.println("Panel didn't start. USB and network remain available.");
+  else Serial.printf("Panel 64x%d, visible 64x32, heap %lu bytes\n", panel.height(), (unsigned long)ESP.getFreeHeap());
   matrix.setRotation(flipScreen ? 2 : 0);
   if (swapRun) { testMode = true; testFrom = millis(); downWas = digitalRead(BTN_DOWN) == LOW; Serial.println("Swap halves test picture (press BRIGHTNESS to go back to normal)"); }
   else if (digitalRead(BTN_DOWN) == LOW) { testMode = true; testFrom = millis(); downWas = true; Serial.println("Test picture (press BRIGHTNESS to leave)"); }
@@ -543,8 +639,7 @@ uint32_t autoTriedAt = 0; String autoLast;
 bool autoGet(const String& url, String& out) {
   NetworkClientSecure c; c.useBuiltinCACertBundle(); HTTPClient h; h.setTimeout(10000);
   if (!h.begin(c, url)) return false;
-  int code = h.GET(); bool ok = code == 200 && h.getSize() < 4096;   // -1 = no size given: fine, capped below
-  if (ok) { out = h.getString(); ok = out.length() > 0 && out.length() < 4096; }
+  bool ok = h.GET() == 200 && readSmallResponse(h, out);
   h.end(); return ok;
 }
 void autoUpdate() {                                // called when the meter says now's a good time
@@ -560,14 +655,14 @@ void autoUpdate() {                                // called when the meter says
   if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size) || !Update.begin(r.size)) { h.end(); autoLast = String("download refused (") + code + ")"; return; }
   updating = true; updGot = 0; updTotal = r.size; updPaint();
   mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
-  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[4096]; bool sawId = false; String tail; uint32_t last = millis(), drawn = 0;
+  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[1024]; bool sawId = false; SignTag tag; uint32_t last = millis(), drawn = 0;
   while ((long)updGot < r.size && millis() - last < 20000) {
     int n = st->available(); if (n <= 0) { delay(2); continue; }
     n = st->readBytes(buf, min((size_t)sizeof(buf), min((size_t)n, (size_t)(r.size - updGot))));
     if (n <= 0) continue;
     last = millis();
     if (updGot == 0 && buf[0] != 0xE9) break;
-    if (!sawId) { String w = tail; for (int i = 0; i < n; i++) w += (char)(buf[i] ? buf[i] : 1); if (w.indexOf("POCKETSPL-FW SIGN ") >= 0) sawId = true; tail = w.substring(w.length() > 24 ? w.length() - 24 : 0); }
+    if (!sawId) sawId = tag.feed(buf, n);
     mbedtls_sha256_update(&sc, buf, n);
     if (Update.write(buf, n) != (size_t)n) break;
     updGot += n;
@@ -577,7 +672,7 @@ void autoUpdate() {                                // called when the meter says
   uint8_t d[32]; mbedtls_sha256_finish(&sc, d); mbedtls_sha256_free(&sc);
   char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
   bool good = (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId;
-  if (!good || !Update.end(true)) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
+  if (!good || !Update.end()) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
   Serial.println("Auto update: installed v" + r.v + ", restarting");
   matrix.fillScreen(0); textLines("UPDATED", nullptr, nullptr, cGreen()); matrix.show(); delay(1500);
   ESP.restart();
@@ -589,6 +684,11 @@ void loop() {
   serialIn();
   if (testMode) { if (now - lastPaint > 100) { lastPaint = now; drawTest(now); } delay(2); return; }
   if (setupMode) {
+    if (!apReady) {
+      static uint32_t retry = 0;
+      if (now - retry >= 5000) { retry = now; startPortal(); }
+      delay(2); return;
+    }
     dns.processNextRequest(); web.handleClient();
     if (now - lastPaint > 500) { lastPaint = now; matrix.fillScreen(0); textLines("WIFI SETUP", "JOIN WIFI", AP_NAME, cWhite()); matrix.show(); }
     delay(2); return;

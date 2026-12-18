@@ -119,6 +119,8 @@
     help          list the commands
 */
 
+#include <new>
+#include <atomic>
 #include <Arduino.h>
 #include <esp_heap_caps.h>
 #include <mdns.h>
@@ -133,6 +135,7 @@
 #include "esp_wifi.h"
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1351.h>
 #include <math.h>
@@ -141,6 +144,9 @@
 #ifdef ARDUINO_ARCH_ESP32
 #include <NetworkClientSecure.h>           // alerts: HTTPS to ntfy.sh (built-in root certificates)
 #include <HTTPClient.h>
+#include <StreamString.h>
+
+
 #endif
 
 // ---------------- Pins (Feather ESP32-S3 GPIO numbers) ----------------
@@ -159,7 +165,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.1"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.2"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -220,7 +226,7 @@ String alTopic, alLast;                     // ntfy topic, result of the last se
 int alHold = 5, alRep = 30;                 // minutes over before the first alert / minutes between repeats
 uint32_t alOverSince = 0, alLastAt = 0; bool alAlerted = false;
 volatile int alResult = 0;                  // set by the sending task: HTTP status, or <0 = failed
-volatile bool alBusy = false;
+std::atomic<bool> alBusy{false};  // publishes alResult from the alert task
 bool netOnline();
 bool validTopic(const String& t);
 String newTopic();
@@ -235,7 +241,9 @@ String lockPin;                             // settings lock PIN, "" = not locke
 String latestFw;                            // newest version the phone has seen online ("" = not known)
 bool fsOk = false;                          // flash storage for saved gig logs is working
 volatile bool audioInitFailed = false;
+volatile bool audioStreamFailed = false;
 volatile uint32_t micFlatSince = 0;         // when the mic signal went completely flat (0 = it's fine)
+bool logSaveFailed = false;
 bool lastDenied = false, lastPinOk = false; // for the next reply to the phone
 const float   DEFAULT_CAL_OFFSET = 0.0f;
 const uint8_t DEFAULT_BRIGHTNESS = 15;     // 1..15 normal, 16 = Outdoor (brightest, more battery). New meters start at the brightest normal.
@@ -3342,6 +3350,14 @@ void setBrightness(uint8_t level) {
 
 // ---------------- Audio state (written by the audio task) ----------------
 portMUX_TYPE audioLock = portMUX_INITIALIZER_UNLOCKED;
+void queueMarker(const char* name) {
+  char text[sizeof(pendingMark)] = {};
+  strlcpy(text, name, sizeof(text));
+  portENTER_CRITICAL(&audioLock);
+  memcpy(pendingMark, text, sizeof(text));
+  pendingMarkSet = true;
+  portEXIT_CRITICAL(&audioLock);
+}
 float msqF[3] = {0}, msqS[3] = {0};
 const int FR_N = 32;                       // the phone graph's readings: Fast level, 20 a second (mean-square, current weighting)
 float frBuf[FR_N]; uint32_t frSeq = 0; int frCount = 0;
@@ -3374,7 +3390,7 @@ bool seedAverages = true;
 volatile bool resetRequested = false;
 volatile uint32_t clipAt = 0;        // millis() when the mic last hit full scale
 bool micClipping() { uint32_t c = clipAt; return c && millis() - c < 2000; }
-bool micFaulty() { uint32_t c = micFlatSince; return audioInitFailed || (c && millis() - c > 2000); }   // flat for 2 s: mic or wiring problem
+bool micFaulty() { uint32_t c = micFlatSince; return audioInitFailed || audioStreamFailed || (c && millis() - c > 2000); }   // flat for 2 s: mic or wiring problem
 
 enum CalState { CAL_IDLE, CAL_SETTLE, CAL_MEASURE };
 volatile int calState = CAL_IDLE;
@@ -3452,8 +3468,10 @@ void toast(const char* big, const char* small, uint32_t ms);
 bool otaReady();
 bool validVersion(const String& v);
 String makeSerial();
-void saveCurrentLog(bool force);
+bool saveCurrentLog(bool force);
+bool finishSession();
 void archiveCurrentLog();
+bool archivePending = false;
 void factoryReset();
 void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colour);
 bool signedBy(const String& msg, const String& code);
@@ -3710,7 +3728,7 @@ void venueUse(int i) {                         // the alarm takes this venue's s
   if (limOverride) { baseLimOn = true; baseLimDb = venues[i].db; }   // an event's own limit stays until the event ends
   else { limOn = true; limDb = venues[i].db; }
   venAct = i; venuesSave(); savePrefs();
-  strlcpy(pendingMark, venues[i].name, sizeof(pendingMark)); pendingMarkSet = true;   // the venue's name goes in the log (fits the 24 characters)
+  queueMarker(venues[i].name);   // the venue's name goes in the log (fits the 24 characters)
 }
 
 void savePrefs() {
@@ -3761,12 +3779,12 @@ const char PAGE[] PROGMEM =
 "@font-face{font-family:\"Barlow SC\";font-weight:600;font-display:block;src:url(data:font/woff2;base64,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) format(\"woff2\")}\n"
 "/* PocketSPL: graphite panel, silkscreen-white type, LED colours only where they mean level. */\n"
 ":root{\n"
-"  --body:#17191b; --panel:#202225; --recess:#121416; --raised:#2c2f33; --rule:#34383d;\n"
-"  --ink:#edebe6; --mute:#94989e; --faint:#5d6166;\n"
-"  --green:#5bd483; --amber:#f4b23e; --red:#f45a4f;\n"
-"  --accent:var(--ink);\n"
-"  --dim:var(--mute); --text:var(--ink); --line:var(--rule); --card:var(--panel);\n"
-"  --r-group:14px; --r-ctl:9px;\n"
+  "--body:#17191b; --panel:#202225; --recess:#121416; --raised:#2c2f33; --rule:#34383d;\n"
+  "--ink:#edebe6; --mute:#94989e; --faint:#5d6166;\n"
+  "--green:#5bd483; --amber:#f4b23e; --red:#f45a4f;\n"
+  "--accent:var(--ink);\n"
+  "--dim:var(--mute); --text:var(--ink); --line:var(--rule); --card:var(--panel);\n"
+  "--r-group:14px; --r-ctl:9px;\n"
 "}\n"
 "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}\n"
 "[hidden]{display:none!important}\n"
@@ -3972,20 +3990,20 @@ const char PAGE[] PROGMEM =
 "\n"
 "/* phone turned sideways: the 60-second graph uses the full width and most of the screen height */\n"
 "@media (orientation:landscape) and (max-height:500px){\n"
-"  .wrap{max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;align-items:start}\n"
-"  header,.limbanner,.updbanner,.card.subnav,.card.graphcard{grid-column:1/-1}\n"
-"  .card{margin-bottom:0}\n"
-"  .graphcard canvas{aspect-ratio:auto;height:calc(100vh - 120px);min-height:180px}\n"
-"  .card.pghead,.card.menu{grid-column:1/-1}\n"
-"  body.th-clean #meter .dial{width:min(250px,calc(100dvh - 150px))}\n"
+  ".wrap{max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;align-items:start}\n"
+  "header,.limbanner,.updbanner,.card.subnav,.card.graphcard{grid-column:1/-1}\n"
+  ".card{margin-bottom:0}\n"
+  ".graphcard canvas{aspect-ratio:auto;height:calc(100vh - 120px);min-height:180px}\n"
+  ".card.pghead,.card.menu{grid-column:1/-1}\n"
+  "body.th-clean #meter .dial{width:min(250px,calc(100dvh - 150px))}\n"
 "}\n"
 "/* iPad and wider: two columns */\n"
 "@media (min-width:760px){\n"
-"  .wrap{max-width:1040px;display:grid;grid-template-columns:1fr 1fr;gap:12px 20px;align-items:start}\n"
-"  header,.limbanner,.updbanner,.card.subnav,.card.graphcard{grid-column:1/-1}\n"
-"  .card{margin-bottom:0}\n"
-"  .big{font-size:150px}\n"
-"  .card.pghead,.card.menu{grid-column:1/-1}\n"
+  ".wrap{max-width:1040px;display:grid;grid-template-columns:1fr 1fr;gap:12px 20px;align-items:start}\n"
+  "header,.limbanner,.updbanner,.card.subnav,.card.graphcard{grid-column:1/-1}\n"
+  ".card{margin-bottom:0}\n"
+  ".big{font-size:150px}\n"
+  ".card.pghead,.card.menu{grid-column:1/-1}\n"
 "}\n"
 "@media (prefers-reduced-motion:reduce){*{transition:none!important}}\n"
 "/* Apple-style motion: presses give, pages slide, switches glide */\n"
@@ -4051,7 +4069,7 @@ const char PAGE[] PROGMEM =
 "\n"
 "/* ---- Clean: like a phone app; light, or dark when the phone is in dark mode ---- */\n"
 "body.th-clean{--body:#f2f2f7;--panel:#fff;--recess:#e8e8ed;--raised:#fff;--rule:#e5e5ea;--ink:#111;--mute:#8a8a8e;--faint:#c7c7cc;\n"
-"  --green:#34c759;--amber:#ff9f0a;--red:#ff3b30;--accent:#007aff;--segon:#fff;--font-ui:Inter;--font-num:Inter;--num-w:800}\n"
+  "--green:#34c759;--amber:#ff9f0a;--red:#ff3b30;--accent:#007aff;--segon:#fff;--font-ui:Inter;--font-num:Inter;--num-w:800}\n"
 "body.th-clean.dark{--body:#000;--panel:#1c1c1e;--recess:#2c2c2e;--raised:#2c2c2e;--rule:#38383a;--ink:#fff;--mute:#8e8e93;--faint:#48484a;--accent:#0a84ff;--segon:#636366}\n"
 "body.th-clean{background:var(--body);font-size:16px}\n"
 "body.th-clean header{border:0;margin-bottom:4px}\n"
@@ -4091,8 +4109,8 @@ const char PAGE[] PROGMEM =
 "\n"
 "/* ---- Studio: rack gear; glowing 7-segment digits, LED meter, backlit buttons ---- */\n"
 "body.th-studio{--body:#0c0e10;--panel:#15181c;--recess:#0b0d0f;--raised:#22262b;--rule:#262b31;--ink:#d8dde3;--mute:#6d7580;--faint:#3b4249;\n"
-"  --green:#4dff7c;--amber:#ffc23d;--red:#ff4a3d;--accent:#62ff8e;--font-ui:\"Barlow SC\";--font-num:DSEG;--num-w:400;\n"
-"  background:radial-gradient(120% 60% at 50% 0%,#20242a 0%,#0c0e10 70%) fixed #0c0e10}\n"
+  "--green:#4dff7c;--amber:#ffc23d;--red:#ff4a3d;--accent:#62ff8e;--font-ui:\"Barlow SC\";--font-num:DSEG;--num-w:400;\n"
+  "background:radial-gradient(120% 60% at 50% 0%,#20242a 0%,#0c0e10 70%) fixed #0c0e10}\n"
 "body.th-studio header{border-color:#23272c}\n"
 "body.th-studio header h1,body.th-studio h2,body.th-studio h3,body.th-studio .modes,body.th-studio .stat span,body.th-studio .ctl>span,\n"
 "body.th-studio .tabs button,body.th-studio .seg button,body.th-studio .btn,body.th-studio .rollgrid b,body.th-studio .rollgrid span{text-transform:uppercase;letter-spacing:1.6px}\n"
@@ -4125,7 +4143,7 @@ const char PAGE[] PROGMEM =
 "\n"
 "/* ---- Bold: the whole page turns green, amber or red with the level ---- */\n"
 "body.th-bold{--lvl:#1fbf5f;--panel:#fff;--recess:#f1f1f1;--raised:#f1f1f1;--rule:#e8e8e8;--ink:#111;--mute:#6b6b6b;--faint:#b9b9b9;\n"
-"  --green:#1fbf5f;--amber:#f5a524;--red:#eb443a;--accent:#111;--font-ui:SG;--font-num:SG;--num-w:700;background:var(--lvl);transition:background-color .4s}\n"
+  "--green:#1fbf5f;--amber:#f5a524;--red:#eb443a;--accent:#111;--font-ui:SG;--font-num:SG;--num-w:700;background:var(--lvl);transition:background-color .4s}\n"
 "body.th-bold[data-level=a]{--lvl:#f5a524} body.th-bold[data-level=r]{--lvl:#eb443a} body.th-bold[data-level=off]{--lvl:#4a4d52}\n"
 "body.th-bold header{border-color:rgba(255,255,255,.3)}\n"
 "body.th-bold header h1,body.th-bold .status,body.th-bold .status > span:not(.bat){color:#fff!important}\n"
@@ -4170,7 +4188,7 @@ const char PAGE[] PROGMEM =
 "\n"
 "/* ---- Studio, light: a pale aluminium chassis; the LCD stays dark like real gear ---- */\n"
 "body.th-studio.light{--body:#d4d7db;--panel:#eceef0;--recess:#d3d6da;--raised:#f2f3f5;--rule:#c4c8cd;--ink:#1d2126;--mute:#646a71;--faint:#9aa0a7;\n"
-"  background:linear-gradient(#e7e9eb,#cdd1d5) fixed #d4d7db}\n"
+  "background:linear-gradient(#e7e9eb,#cdd1d5) fixed #d4d7db}\n"
 "body.th-studio.light header{border-color:#c4c8cd}\n"
 "body.th-studio.light .card{background:linear-gradient(#f4f5f6,#e6e8eb);box-shadow:inset 0 1px 0 #fff,0 1px 2px rgba(0,0,0,.08)}\n"
 "body.th-studio.light #meter{background:linear-gradient(#071008,#0b160c)}\n"
@@ -4218,469 +4236,469 @@ const char PAGE[] PROGMEM =
 "</head>\n"
 "<body>\n"
 "<div class=\"gate\" id=\"tcGate\" hidden>\n"
-"  <div class=\"gatein\">\n"
-"    <h1>PocketSPL</h1>\n"
-"    <h2>Terms of use</h2>\n"
-"    <p class=\"note\">Please read and accept these before using your meter.</p>\n"
-"    <div class=\"terms\" id=\"tcText\">\n"
-"      <h3>1. What PocketSPL is</h3>\n"
-"      <p>PocketSPL is a hand-built sound level meter for guidance, monitoring and logging. It is not a certified (Class 1 or Class 2) sound level meter. Don't rely on it for legal, regulatory, workplace health and safety or hearing-protection compliance measurements.</p>\n"
-"      <h3>2. Your responsibility</h3>\n"
-"      <p>Once you receive the meter, you are responsible for how it is used, charged, stored and handled. In particular:</p>\n"
-"      <ul>\n"
-"      <li>Charge it only from USB-C, with a reputable charger or computer port.</li>\n"
-"      <li>Charge it on a hard, non-flammable surface where you can keep an eye on it. Don't charge it in direct sun, in a hot car, under bedding or in a bag.</li>\n"
-"      <li>Keep it dry and away from heat above 45 °C, and don't drop, crush or puncture it.</li>\n"
-"      <li>If the battery swells, gets hot, smells or is damaged, unplug the meter, stop using it and contact us.</li>\n"
-"      <li>Don't open the case, change the battery or modify the hardware. Only install software updates through this app.</li>\n"
-"      </ul>\n"
-"      <h3>3. Your hearing</h3>\n"
-"      <p>The meter shows how loud it is. It does not protect your hearing. Use hearing protection when it's loud, whatever the meter shows.</p>\n"
-"      <h3>4. Warranty (12 months)</h3>\n"
-"      <p>PocketSPL is covered by our warranty against defects for 12 months from the day you receive it.</p>\n"
-"      <p><b>What we'll do:</b> if the meter has a fault in its materials or workmanship, we'll repair or replace it, or give you a refund.</p>\n"
-"      <p><b>How to claim:</b> contact us first (details below) with the meter's serial number (Settings › General › About and help) and what's wrong. If we ask you to send it in, switch it off and pack it well.</p>\n"
-"      <p><b>Costs:</b> if your claim is accepted, we'll refund your reasonable postage for sending the meter to us, and we'll pay to send it back.</p>\n"
-"      <p><b>When we may refuse a claim:</b> if the fault or damage was caused by misuse, accident, neglect, drops, water or heat, unsuitable chargers or batteries, opening or modifying the meter, repairs by anyone else, or not following these terms.</p>\n"
-"      <p>The benefits of this warranty are in addition to your other rights and remedies under the law.</p>\n"
-"      <h3>5. Australian Consumer Law</h3>\n"
-"      <p>Our goods come with guarantees that cannot be excluded under the Australian Consumer Law. You are entitled to a replacement or refund for a major failure and for compensation for any other reasonably foreseeable loss or damage. You are also entitled to have the goods repaired or replaced if the goods fail to be of acceptable quality and the failure does not amount to a major failure.</p>\n"
-"      <p>Nothing in these terms excludes, restricts or changes those rights.</p>\n"
-"      <h3>6. Limit of liability</h3>\n"
-"      <p>As far as the law allows, we're not responsible for indirect or consequential loss from using the meter or relying on its readings.</p>\n"
-"      <h3>7. Your data</h3>\n"
-"      <p>Readings and logs are stored on the meter and on your phone. They are only sent anywhere else if you set that up.</p>\n"
-"      <h3>8. Changes</h3>\n"
-"      <p>We may update these terms. If we do, the app will ask you to accept the new version.</p>\n"
-"      <h3>9. Contact us</h3>\n"
-"      <p>Overdrive Music Studio<br>33 Honeyeater Drive, Highfields QLD 4352<br>Phone: 0418 587 668<br>Email: <a href=\"mailto:overdrivestudios21@gmail.com\">overdrivestudios21@gmail.com</a></p>\n"
-"    </div>\n"
-"    <div id=\"tcAsk\">\n"
-"      <label class=\"check\"><input type=\"checkbox\" id=\"tcChk\"> I have read and agree to these terms</label>\n"
-"      <button class=\"btn primary wide\" id=\"tcOk\" type=\"button\" disabled>Agree and continue</button>\n"
-"    </div>\n"
-"    <button class=\"btn wide\" id=\"tcClose\" type=\"button\" hidden>Close</button>\n"
-"  </div>\n"
+  "<div class=\"gatein\">\n"
+    "<h1>PocketSPL</h1>\n"
+    "<h2>Terms of use</h2>\n"
+    "<p class=\"note\">Please read and accept these before using your meter.</p>\n"
+    "<div class=\"terms\" id=\"tcText\">\n"
+      "<h3>1. What PocketSPL is</h3>\n"
+      "<p>PocketSPL is a hand-built sound level meter for guidance, monitoring and logging. It is not a certified (Class 1 or Class 2) sound level meter. Don't rely on it for legal, regulatory, workplace health and safety or hearing-protection compliance measurements.</p>\n"
+      "<h3>2. Your responsibility</h3>\n"
+      "<p>Once you receive the meter, you are responsible for how it is used, charged, stored and handled. In particular:</p>\n"
+      "<ul>\n"
+      "<li>Charge it only from USB-C, with a reputable charger or computer port.</li>\n"
+      "<li>Charge it on a hard, non-flammable surface where you can keep an eye on it. Don't charge it in direct sun, in a hot car, under bedding or in a bag.</li>\n"
+      "<li>Keep it dry and away from heat above 45 °C, and don't drop, crush or puncture it.</li>\n"
+      "<li>If the battery swells, gets hot, smells or is damaged, unplug the meter, stop using it and contact us.</li>\n"
+      "<li>Don't open the case, change the battery or modify the hardware. Only install software updates through this app.</li>\n"
+      "</ul>\n"
+      "<h3>3. Your hearing</h3>\n"
+      "<p>The meter shows how loud it is. It does not protect your hearing. Use hearing protection when it's loud, whatever the meter shows.</p>\n"
+      "<h3>4. Warranty (12 months)</h3>\n"
+      "<p>PocketSPL is covered by our warranty against defects for 12 months from the day you receive it.</p>\n"
+      "<p><b>What we'll do:</b> if the meter has a fault in its materials or workmanship, we'll repair or replace it, or give you a refund.</p>\n"
+      "<p><b>How to claim:</b> contact us first (details below) with the meter's serial number (Settings › General › About and help) and what's wrong. If we ask you to send it in, switch it off and pack it well.</p>\n"
+      "<p><b>Costs:</b> if your claim is accepted, we'll refund your reasonable postage for sending the meter to us, and we'll pay to send it back.</p>\n"
+      "<p><b>When we may refuse a claim:</b> if the fault or damage was caused by misuse, accident, neglect, drops, water or heat, unsuitable chargers or batteries, opening or modifying the meter, repairs by anyone else, or not following these terms.</p>\n"
+      "<p>The benefits of this warranty are in addition to your other rights and remedies under the law.</p>\n"
+      "<h3>5. Australian Consumer Law</h3>\n"
+      "<p>Our goods come with guarantees that cannot be excluded under the Australian Consumer Law. You are entitled to a replacement or refund for a major failure and for compensation for any other reasonably foreseeable loss or damage. You are also entitled to have the goods repaired or replaced if the goods fail to be of acceptable quality and the failure does not amount to a major failure.</p>\n"
+      "<p>Nothing in these terms excludes, restricts or changes those rights.</p>\n"
+      "<h3>6. Limit of liability</h3>\n"
+      "<p>As far as the law allows, we're not responsible for indirect or consequential loss from using the meter or relying on its readings.</p>\n"
+      "<h3>7. Your data</h3>\n"
+      "<p>Readings and logs are stored on the meter and on your phone. They are only sent anywhere else if you set that up.</p>\n"
+      "<h3>8. Changes</h3>\n"
+      "<p>We may update these terms. If we do, the app will ask you to accept the new version.</p>\n"
+      "<h3>9. Contact us</h3>\n"
+      "<p>Overdrive Music Studio<br>33 Honeyeater Drive, Highfields QLD 4352<br>Phone: 0418 587 668<br>Email: <a href=\"mailto:overdrivestudios21@gmail.com\">overdrivestudios21@gmail.com</a></p>\n"
+    "</div>\n"
+    "<div id=\"tcAsk\">\n"
+      "<label class=\"check\"><input type=\"checkbox\" id=\"tcChk\"> I have read and agree to these terms</label>\n"
+      "<button class=\"btn primary wide\" id=\"tcOk\" type=\"button\" disabled>Agree and continue</button>\n"
+    "</div>\n"
+    "<button class=\"btn wide\" id=\"tcClose\" type=\"button\" hidden>Close</button>\n"
+  "</div>\n"
 "</div>\n"
 "<div class=\"wrap\">\n"
-"  <a id=\"allMeters\" href=\"/venue\" hidden style=\"display:block;margin:0 0 10px;padding:10px 14px;border-radius:12px;background:var(--panel,#1b1f25);color:inherit;text-decoration:none;font-weight:700\">All meters on this WiFi <span id=\"allMetersN\"></span> &rsaquo;</a>\n"
-"  <header>\n"
-"    <h1>PocketSPL</h1>\n"
-"    <div class=\"status\"><span class=\"bat\" id=\"batWrap\"><svg id=\"batBolt\" viewBox=\"0 0 8 12\" width=\"8\" height=\"12\" aria-hidden=\"true\" style=\"display:none\"><path d=\"M5 0 0 7h3l-1 5 6-8H5l1-4z\" fill=\"currentColor\"/></svg><span id=\"batt\">--%</span><svg viewBox=\"0 0 24 12\" width=\"24\" height=\"12\" aria-hidden=\"true\"><rect x=\".75\" y=\".75\" width=\"19.5\" height=\"10.5\" rx=\"2.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><rect x=\"21\" y=\"4\" width=\"2\" height=\"4\" rx=\"1\" fill=\"currentColor\"/><rect id=\"batFill\" x=\"2.5\" y=\"2.5\" width=\"16\" height=\"7\" rx=\"1.2\" fill=\"currentColor\"/></svg></span><span><i class=\"dot\" id=\"dot\"></i><span id=\"conn\">Connecting</span></span></div>\n"
-"  </header>\n"
-"  <div class=\"limbanner\" id=\"limBanner\" hidden></div>\n"
-"  <div class=\"updbanner\" id=\"updBanner\" hidden><span id=\"updBanText\"></span><div class=\"progress\" id=\"updBanProg\"><div id=\"updBanBar\"></div></div></div>\n"
+  "<a id=\"allMeters\" href=\"/venue\" hidden style=\"display:block;margin:0 0 10px;padding:10px 14px;border-radius:12px;background:var(--panel,#1b1f25);color:inherit;text-decoration:none;font-weight:700\">All meters on this WiFi <span id=\"allMetersN\"></span> &rsaquo;</a>\n"
+  "<header>\n"
+    "<h1>PocketSPL</h1>\n"
+    "<div class=\"status\"><span class=\"bat\" id=\"batWrap\"><svg id=\"batBolt\" viewBox=\"0 0 8 12\" width=\"8\" height=\"12\" aria-hidden=\"true\" style=\"display:none\"><path d=\"M5 0 0 7h3l-1 5 6-8H5l1-4z\" fill=\"currentColor\"/></svg><span id=\"batt\">--%</span><svg viewBox=\"0 0 24 12\" width=\"24\" height=\"12\" aria-hidden=\"true\"><rect x=\".75\" y=\".75\" width=\"19.5\" height=\"10.5\" rx=\"2.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/><rect x=\"21\" y=\"4\" width=\"2\" height=\"4\" rx=\"1\" fill=\"currentColor\"/><rect id=\"batFill\" x=\"2.5\" y=\"2.5\" width=\"16\" height=\"7\" rx=\"1.2\" fill=\"currentColor\"/></svg></span><span><i class=\"dot\" id=\"dot\"></i><span id=\"conn\">Connecting</span></span></div>\n"
+  "</header>\n"
+  "<div class=\"limbanner\" id=\"limBanner\" hidden></div>\n"
+  "<div class=\"updbanner\" id=\"updBanner\" hidden><span id=\"updBanText\"></span><div class=\"progress\" id=\"updBanProg\"><div id=\"updBanBar\"></div></div></div>\n"
 "\n"
-"  <div class=\"card hero\" data-tab=\"meter\" id=\"meter\">\n"
-"    <div class=\"modes\"><span id=\"wLbl\">dB(A)</span><span class=\"r\" id=\"rLbl\">Fast</span><button class=\"btn small\" id=\"holdBtn\" type=\"button\">Hold</button></div>\n"
-"    <div class=\"dial\">\n"
-"      <svg class=\"ring\" viewBox=\"0 0 300 300\" aria-hidden=\"true\"><path class=\"track\" d=\"M64 236 A121 121 0 1 1 236 236\"/><path class=\"lit\" id=\"ringLit\" d=\"M64 236 A121 121 0 1 1 236 236\" stroke-dasharray=\"570\" stroke-dashoffset=\"570\"/><circle id=\"ringPk\" r=\"7\" cx=\"-20\" cy=\"-20\"/></svg>\n"
-"      <div class=\"big\" id=\"db\">--</div>\n"
-"      <div class=\"unit\" id=\"unit\">dB SPL</div>\n"
-"    </div>\n"
-"    <div class=\"mood\" id=\"mood\"></div>\n"
-"    <div class=\"ladder\" id=\"ladder\" aria-hidden=\"true\"></div>\n"
-"    <div class=\"scale\" id=\"scale\" aria-hidden=\"true\"></div>\n"
-"  </div>\n"
+  "<div class=\"card hero\" data-tab=\"meter\" id=\"meter\">\n"
+    "<div class=\"modes\"><span id=\"wLbl\">dB(A)</span><span class=\"r\" id=\"rLbl\">Fast</span><button class=\"btn small\" id=\"holdBtn\" type=\"button\">Hold</button></div>\n"
+    "<div class=\"dial\">\n"
+      "<svg class=\"ring\" viewBox=\"0 0 300 300\" aria-hidden=\"true\"><path class=\"track\" d=\"M64 236 A121 121 0 1 1 236 236\"/><path class=\"lit\" id=\"ringLit\" d=\"M64 236 A121 121 0 1 1 236 236\" stroke-dasharray=\"570\" stroke-dashoffset=\"570\"/><circle id=\"ringPk\" r=\"7\" cx=\"-20\" cy=\"-20\"/></svg>\n"
+      "<div class=\"big\" id=\"db\">--</div>\n"
+      "<div class=\"unit\" id=\"unit\">dB SPL</div>\n"
+    "</div>\n"
+    "<div class=\"mood\" id=\"mood\"></div>\n"
+    "<div class=\"ladder\" id=\"ladder\" aria-hidden=\"true\"></div>\n"
+    "<div class=\"scale\" id=\"scale\" aria-hidden=\"true\"></div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card meterctl\" data-tab=\"meter\">\n""    <div id=\"stgCard\" hidden style=\"margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line)\">\n"
-"      <h2 id=\"stgHead\" style=\"margin-top:0\">Stage check</h2>\n"
-"      <div class=\"stats\">\n"
-"        <div class=\"stat\"><b id=\"stgA\">--</b><span>LAeq 5 min</span></div>\n"
-"        <div class=\"stat\"><b id=\"stgC\">--</b><span>LCeq 5 min</span></div>\n"
-"        <div class=\"stat\"><b id=\"stgT\">--</b><span>Time</span></div>\n"
-"      </div>\n"
-"      <p class=\"note\" id=\"stgNote\">Locks at 5:00. Switch the meter off and on (or Reset Max and Leq) to start the next stage. Each finished check goes in the log.</p>\n"
-"    </div>\n"
-"    <div class=\"stats\">\n"
-"      <div class=\"stat\"><b id=\"max\">--</b><span>Max</span></div>\n"
-"      <div class=\"stat\"><b id=\"leq\">--</b><span>Leq</span></div>\n"
-"      <div class=\"stat\"><b id=\"time\">--</b><span>Leq time</span></div>\n"
-"    </div>\n"
-"    <div class=\"ctl\"><span>Weighting</span><div class=\"seg\" id=\"segW\"><button data-v=\"0\">A</button><button data-v=\"1\">C</button><button data-v=\"2\">Z</button></div></div>\n"
-"    <div class=\"ctl\"><span>Response</span><div class=\"seg\" id=\"segR\"><button data-v=\"0\">Fast</button><button data-v=\"1\">Slow</button><button data-v=\"2\">Leq</button></div></div>\n"
-"    <div class=\"ctl\"><span>Meter screen</span><div class=\"seg\" id=\"segScr\"><button data-v=\"lvl\">Level</button><button data-v=\"4\">Gig</button></div></div>\n"
-"    <button class=\"btn wide\" id=\"reset\">Reset Max and Leq</button>\n"
-"    <label class=\"check\" style=\"margin-top:10px\"><input type=\"checkbox\" id=\"stgOn\"> Stage check: LAeq and LCeq over 5 min</label>\n"
-"  </div>\n"
+  "<div class=\"card meterctl\" data-tab=\"meter\">\n""    <div id=\"stgCard\" hidden style=\"margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--line)\">\n"
+      "<h2 id=\"stgHead\" style=\"margin-top:0\">Stage check</h2>\n"
+      "<div class=\"stats\">\n"
+        "<div class=\"stat\"><b id=\"stgA\">--</b><span>LAeq 5 min</span></div>\n"
+        "<div class=\"stat\"><b id=\"stgC\">--</b><span>LCeq 5 min</span></div>\n"
+        "<div class=\"stat\"><b id=\"stgT\">--</b><span>Time</span></div>\n"
+      "</div>\n"
+      "<p class=\"note\" id=\"stgNote\">Locks at 5:00. Switch the meter off and on (or Reset Max and Leq) to start the next stage. Each finished check goes in the log.</p>\n"
+    "</div>\n"
+    "<div class=\"stats\">\n"
+      "<div class=\"stat\"><b id=\"max\">--</b><span>Max</span></div>\n"
+      "<div class=\"stat\"><b id=\"leq\">--</b><span>Leq</span></div>\n"
+      "<div class=\"stat\"><b id=\"time\">--</b><span>Leq time</span></div>\n"
+    "</div>\n"
+    "<div class=\"ctl\"><span>Weighting</span><div class=\"seg\" id=\"segW\"><button data-v=\"0\">A</button><button data-v=\"1\">C</button><button data-v=\"2\">Z</button></div></div>\n"
+    "<div class=\"ctl\"><span>Response</span><div class=\"seg\" id=\"segR\"><button data-v=\"0\">Fast</button><button data-v=\"1\">Slow</button><button data-v=\"2\">Leq</button></div></div>\n"
+    "<div class=\"ctl\"><span>Meter screen</span><div class=\"seg\" id=\"segScr\"><button data-v=\"lvl\">Level</button><button data-v=\"4\">Gig</button></div></div>\n"
+    "<button class=\"btn wide\" id=\"reset\">Reset Max and Leq</button>\n"
+    "<label class=\"check\" style=\"margin-top:10px\"><input type=\"checkbox\" id=\"stgOn\"> Stage check: LAeq and LCeq over 5 min</label>\n"
+  "</div>\n"
 
 "\n"
-"  <div class=\"card\" data-tab=\"gig\" id=\"gigCard\">\n"
-"    <div class=\"rtahead\"><h2>Gig</h2><button class=\"btn small\" id=\"markBtn\" type=\"button\">Add marker</button></div>\n"
-"    <input class=\"gname\" id=\"gigName\" maxlength=\"40\" placeholder=\"Name this gig\" autocomplete=\"off\" enterkeyhint=\"done\" data-lock>\n"
-"    <div class=\"markform\" id=\"markForm\" hidden>\n"
-"      <input id=\"markText\" maxlength=\"24\" placeholder=\"e.g. Doors, Headliner on\" autocomplete=\"off\">\n"
-"      <button class=\"btn small primary\" id=\"markSave\" type=\"button\">Add</button>\n"
-"    </div>\n"
-"    <div class=\"rollgrid\">\n"
-"      <span></span><b>1 min</b><b>5 min</b><b>15 min</b>\n"
-"      <span>LAeq</span><output id=\"ra0\">--</output><output id=\"ra1\">--</output><output id=\"ra2\">--</output>\n"
-"      <span>LCeq</span><output id=\"rc0\">--</output><output id=\"rc1\">--</output><output id=\"rc2\">--</output>\n"
-"    </div>\n"
-"    <p class=\"note rollnote\" id=\"rollNote\" hidden>Grey numbers are still filling up: so far they only cover the time since the gig started.</p>\n"
-"    <div class=\"dose\"><div><b id=\"dose\">--%</b> <span>Hearing dose</span></div><small>Share of the daily limit at this spot: 85 dB(A) over 8 hours, the Australian workplace standard.</small></div>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"gig\" id=\"gigCard\">\n"
+    "<div class=\"rtahead\"><h2>Gig</h2><button class=\"btn small\" id=\"markBtn\" type=\"button\">Add marker</button></div>\n"
+    "<input class=\"gname\" id=\"gigName\" maxlength=\"40\" placeholder=\"Name this gig\" autocomplete=\"off\" enterkeyhint=\"done\" data-lock>\n"
+    "<div class=\"markform\" id=\"markForm\" hidden>\n"
+      "<input id=\"markText\" maxlength=\"24\" placeholder=\"e.g. Doors, Headliner on\" autocomplete=\"off\">\n"
+      "<button class=\"btn small primary\" id=\"markSave\" type=\"button\">Add</button>\n"
+    "</div>\n"
+    "<div class=\"rollgrid\">\n"
+      "<span></span><b>1 min</b><b>5 min</b><b>15 min</b>\n"
+      "<span>LAeq</span><output id=\"ra0\">--</output><output id=\"ra1\">--</output><output id=\"ra2\">--</output>\n"
+      "<span>LCeq</span><output id=\"rc0\">--</output><output id=\"rc1\">--</output><output id=\"rc2\">--</output>\n"
+    "</div>\n"
+    "<p class=\"note rollnote\" id=\"rollNote\" hidden>Grey numbers are still filling up: so far they only cover the time since the gig started.</p>\n"
+    "<div class=\"dose\"><div><b id=\"dose\">--%</b> <span>Hearing dose</span></div><small>Share of the daily limit at this spot: 85 dB(A) over 8 hours, the Australian workplace standard.</small></div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"gig\">\n"
-"    <h2>LAeq per minute</h2>\n"
+  "<div class=\"card\" data-tab=\"gig\">\n"
+    "<h2>LAeq per minute</h2>\n"
 
-"    <canvas id=\"gigChart\" width=\"900\" height=\"300\"></canvas>\n"
-"    <div class=\"loginfo\"><span id=\"logInfo\">Log starting…</span>\n"
-"      <div class=\"acts\"><a class=\"btn small\" id=\"dlCsv\" href=\"/api/log.csv\" download=\"PocketSPL-log.csv\">View</a></div></div>\n"
-"    <button class=\"btn wide danger\" id=\"resetGig\" type=\"button\" data-lock>Reset gig</button>\n"
-"    <div class=\"confirm\" id=\"resetConfirm\" hidden>\n"
-"      <b>Start the gig again?</b>\n"
-"      <p>This starts a new log and clears the markers, hearing dose, rolling LAeq, MAX and Leq. The current log is kept under <b>Saved gigs</b>.</p>\n"
-"      <div class=\"confirmbtns\"><button class=\"btn\" id=\"resetNo\" type=\"button\">Cancel</button><button class=\"btn danger solid\" id=\"resetYes\" type=\"button\">Yes, reset</button></div>\n"
-"    </div>\n"
-"    <p class=\"note\" id=\"logSaveNote\">Saved in the meter every minute (up to 24 hours), so switching off doesn't lose it.</p>\n"
-"  </div>\n"
+    "<canvas id=\"gigChart\" width=\"900\" height=\"300\"></canvas>\n"
+    "<div class=\"loginfo\"><span id=\"logInfo\">Log starting…</span>\n"
+      "<div class=\"acts\"><a class=\"btn small\" id=\"dlCsv\" href=\"/api/log.csv\" download=\"PocketSPL-log.csv\">View</a></div></div>\n"
+    "<button class=\"btn wide danger\" id=\"resetGig\" type=\"button\" data-lock>Reset gig</button>\n"
+    "<div class=\"confirm\" id=\"resetConfirm\" hidden>\n"
+      "<b>Start the gig again?</b>\n"
+      "<p>This starts a new log and clears the markers, hearing dose, rolling LAeq, MAX and Leq. The current log is kept under <b>Saved gigs</b>.</p>\n"
+      "<div class=\"confirmbtns\"><button class=\"btn\" id=\"resetNo\" type=\"button\">Cancel</button><button class=\"btn danger solid\" id=\"resetYes\" type=\"button\">Yes, reset</button></div>\n"
+    "</div>\n"
+    "<p class=\"note\" id=\"logSaveNote\">Saved in the meter every minute (up to 24 hours), so switching off doesn't lose it.</p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"gig\">\n"
-"    <h2>Saved gigs</h2>\n"
+  "<div class=\"card\" data-tab=\"gig\">\n"
+    "<h2>Saved gigs</h2>\n"
 
-"    <div id=\"savedLogs\"><p class=\"note\">Loading…</p></div>\n"
-"    <details class=\"how\"><summary>How saved gigs work</summary>\n"
-"    <p class=\"note\">A gig lands here when you reset it or switch the meter off. When storage is full the oldest goes first.</p>\n"
-"    <p class=\"note opens\"><b>View</b> shows a gig right here: the totals, a graph and every minute. To keep it, tap <b>Save as spreadsheet</b>. It opens in <b>Numbers or Excel</b> on iPhone, or <b>Excel or Google Sheets</b> on a computer.</p>\n"
-"    </details>\n"
-"  </div>\n"
+    "<div id=\"savedLogs\"><p class=\"note\">Loading…</p></div>\n"
+    "<details class=\"how\"><summary>How saved gigs work</summary>\n"
+    "<p class=\"note\">A gig lands here when you reset it or switch the meter off. When storage is full the oldest goes first.</p>\n"
+    "<p class=\"note opens\"><b>View</b> shows a gig right here: the totals, a graph and every minute. To keep it, tap <b>Save as spreadsheet</b>. It opens in <b>Numbers or Excel</b> on iPhone, or <b>Excel or Google Sheets</b> on a computer.</p>\n"
+    "</details>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card graphcard\" data-tab=\"meter\">\n"
-"    <h2 id=\"graphTitle\">Last 60 seconds</h2>\n"
-"    <canvas id=\"graph\" width=\"900\" height=\"300\"></canvas>\n"
-"    <div class=\"seg spans\" id=\"segSpan\"><button type=\"button\" data-v=\"60\">1 min</button><button type=\"button\" data-v=\"300\">5 min</button><button type=\"button\" data-v=\"900\">15 min</button><button type=\"button\" data-v=\"3600\">1 hr</button><button type=\"button\" data-v=\"36000\" id=\"spanLong\" hidden>10 hr</button></div>\n"
-"    <details class=\"how\"><summary>Zoom and look back</summary>\n"
-"    <p class=\"note\">Pinch to zoom in on any spike or dip: sideways for time (3 seconds to 1 hour), up and down for the level. Drag sideways to look back. Double-tap to go back to live.</p>\n"
-"    <p class=\"note\">The meter keeps the last hour itself, so if your phone wasn't connected, the graph fills in when you open this page again. It starts fresh when the meter is switched off.</p>\n"
-"    </details>\n"
-"  </div>\n"
+  "<div class=\"card graphcard\" data-tab=\"meter\">\n"
+    "<h2 id=\"graphTitle\">Last 60 seconds</h2>\n"
+    "<canvas id=\"graph\" width=\"900\" height=\"300\"></canvas>\n"
+    "<div class=\"seg spans\" id=\"segSpan\"><button type=\"button\" data-v=\"60\">1 min</button><button type=\"button\" data-v=\"300\">5 min</button><button type=\"button\" data-v=\"900\">15 min</button><button type=\"button\" data-v=\"3600\">1 hr</button><button type=\"button\" data-v=\"36000\" id=\"spanLong\" hidden>10 hr</button></div>\n"
+    "<details class=\"how\"><summary>Zoom and look back</summary>\n"
+    "<p class=\"note\">Pinch to zoom in on any spike or dip: sideways for time (3 seconds to 1 hour), up and down for the level. Drag sideways to look back. Double-tap to go back to live.</p>\n"
+    "<p class=\"note\">The meter keeps the last hour itself, so if your phone wasn't connected, the graph fills in when you open this page again. It starts fresh when the meter is switched off.</p>\n"
+    "</details>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card subnav\" data-tab=\"settings\">\n"
-"    <div class=\"seg\" id=\"segSub\"><button type=\"button\" data-s=\"general\">General</button><button type=\"button\" data-s=\"wifi\">WiFi</button><button type=\"button\" data-s=\"software\" id=\"subSoftware\">Software</button></div>\n"
-"    <div class=\"lockbar\" id=\"lockBar\" hidden>Settings are locked. To change them, enter the PIN on the <b>General</b> page under <b>Lock</b>.</div>\n"
-"  </div>\n"
+  "<div class=\"card subnav\" data-tab=\"settings\">\n"
+    "<div class=\"seg\" id=\"segSub\"><button type=\"button\" data-s=\"general\">General</button><button type=\"button\" data-s=\"wifi\">WiFi</button><button type=\"button\" data-s=\"software\" id=\"subSoftware\">Software</button></div>\n"
+    "<div class=\"lockbar\" id=\"lockBar\" hidden>Settings are locked. To change them, enter the PIN on the <b>General</b> page under <b>Lock</b>.</div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card menu\" data-tab=\"settings\" data-sub=\"general\" data-menu>\n"
-"    <div class=\"mgroup\">\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"display\"><i class=\"ic\" style=\"background:#0a84ff\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"3\"/><path d=\"M8 15l3-4 2 2 3-4\"/></svg></i><b>Screen</b><span id=\"sum_display\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"alarm\"><i class=\"ic\" style=\"background:#ff453a\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v2M5 19h14M7 19v-6a5 5 0 0 1 10 0v6\"/></svg></i><b>Limit alarm</b><span id=\"sum_alarm\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"alerts\"><i class=\"ic\" style=\"background:#ff9f0a\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7\"/><path d=\"M10 20a2 2 0 0 0 4 0\"/></svg></i><b>Alerts</b><span id=\"sum_alerts\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"plugins\"><i class=\"ic\" style=\"background:#5e5ce6\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M10 3h4v3a2 2 0 1 0 4 0V3h3v7h-3a2 2 0 1 0 0 4h3v7h-7v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3h7z\"/></svg></i><b>Plugins</b><span id=\"sum_plugins\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"cal\"><i class=\"ic\" style=\"background:#30d158\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><path d=\"M12 12l4-3\"/><path d=\"M12 4v2M4 12h2M18 12h2\"/></svg></i><b>Calibration</b><span id=\"sum_cal\"></span></button>\n"
-"    </div>\n"
-"    <div class=\"mgroup\">\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"logo\"><i class=\"ic\" style=\"background:#bf5af2\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><circle cx=\"9\" cy=\"10\" r=\"1.5\"/><path d=\"M21 16l-5-5-8 8\"/></svg></i><b>Start-up logo</b><span id=\"sum_logo\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow wiredonly\" data-go=\"sched\"><i class=\"ic\" style=\"background:#64d2ff\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><path d=\"M12 8v4l3 2\"/></svg></i><b>Scheduler</b><span id=\"sum_sched\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"lock\"><i class=\"ic\" style=\"background:#8e8e93\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg></i><b>Lock</b><span id=\"sum_lock\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"about\"><i class=\"ic\" style=\"background:#8e8e93\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><path d=\"M12 11v5M12 8h.01\"/></svg></i><b>About and help</b><span id=\"sum_about\"></span></button>\n"
-"    </div>\n"
-"  </div>\n"
+  "<div class=\"card menu\" data-tab=\"settings\" data-sub=\"general\" data-menu>\n"
+    "<div class=\"mgroup\">\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"display\"><i class=\"ic\" style=\"background:#0a84ff\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"3\"/><path d=\"M8 15l3-4 2 2 3-4\"/></svg></i><b>Screen</b><span id=\"sum_display\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"alarm\"><i class=\"ic\" style=\"background:#ff453a\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v2M5 19h14M7 19v-6a5 5 0 0 1 10 0v6\"/></svg></i><b>Limit alarm</b><span id=\"sum_alarm\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"alerts\"><i class=\"ic\" style=\"background:#ff9f0a\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7\"/><path d=\"M10 20a2 2 0 0 0 4 0\"/></svg></i><b>Alerts</b><span id=\"sum_alerts\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"plugins\"><i class=\"ic\" style=\"background:#5e5ce6\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M10 3h4v3a2 2 0 1 0 4 0V3h3v7h-3a2 2 0 1 0 0 4h3v7h-7v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3h7z\"/></svg></i><b>Plugins</b><span id=\"sum_plugins\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"cal\"><i class=\"ic\" style=\"background:#30d158\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><path d=\"M12 12l4-3\"/><path d=\"M12 4v2M4 12h2M18 12h2\"/></svg></i><b>Calibration</b><span id=\"sum_cal\"></span></button>\n"
+    "</div>\n"
+    "<div class=\"mgroup\">\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"logo\"><i class=\"ic\" style=\"background:#bf5af2\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\"/><circle cx=\"9\" cy=\"10\" r=\"1.5\"/><path d=\"M21 16l-5-5-8 8\"/></svg></i><b>Start-up logo</b><span id=\"sum_logo\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow wiredonly\" data-go=\"sched\"><i class=\"ic\" style=\"background:#64d2ff\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><path d=\"M12 8v4l3 2\"/></svg></i><b>Scheduler</b><span id=\"sum_sched\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"lock\"><i class=\"ic\" style=\"background:#8e8e93\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg></i><b>Lock</b><span id=\"sum_lock\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"about\"><i class=\"ic\" style=\"background:#8e8e93\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><path d=\"M12 11v5M12 8h.01\"/></svg></i><b>About and help</b><span id=\"sum_about\"></span></button>\n"
+    "</div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card pghead\" data-tab=\"settings\" data-head>\n"
-"    <button type=\"button\" class=\"back\" id=\"pgBack\">General</button>\n"
-"    <h1 id=\"pgTitle\"></h1>\n"
-"  </div>\n"
+  "<div class=\"card pghead\" data-tab=\"settings\" data-head>\n"
+    "<button type=\"button\" class=\"back\" id=\"pgBack\">General</button>\n"
+    "<h1 id=\"pgTitle\"></h1>\n"
+  "</div>\n"
 
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
-"    <h2>Look</h2>\n"
-"    <div class=\"looks\" id=\"looks\"><button type=\"button\" class=\"lk0\" data-v=\"0\"><i>89.7</i>Clean</button><button type=\"button\" class=\"lk1\" data-v=\"1\"><i>89.7</i>Studio</button></div>\n"
-"    <div class=\"ctl\"><span>Appearance</span><div class=\"seg\" id=\"segMode\"><button type=\"button\" data-v=\"auto\">Auto</button><button type=\"button\" data-v=\"light\">Light</button><button type=\"button\" data-v=\"dark\">Dark</button></div></div>\n"
-"    <p class=\"note\">The look changes the phone and the meter's screen. Appearance is just for this phone: Auto follows the phone's light or dark setting.</p>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
+    "<h2>Look</h2>\n"
+    "<div class=\"looks\" id=\"looks\"><button type=\"button\" class=\"lk0\" data-v=\"0\"><i>89.7</i>Clean</button><button type=\"button\" class=\"lk1\" data-v=\"1\"><i>89.7</i>Studio</button></div>\n"
+    "<div class=\"ctl\"><span>Appearance</span><div class=\"seg\" id=\"segMode\"><button type=\"button\" data-v=\"auto\">Auto</button><button type=\"button\" data-v=\"light\">Light</button><button type=\"button\" data-v=\"dark\">Dark</button></div></div>\n"
+    "<p class=\"note\">The look changes the phone and the meter's screen. Appearance is just for this phone: Auto follows the phone's light or dark setting.</p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"logo\">\n"
-"    <h2>Start-up logo</h2>\n"
-"    <canvas id=\"logoPrev\" width=\"128\" height=\"128\" class=\"logoprev\"></canvas>\n"
-"    <p class=\"note\" id=\"logoNote\">No logo yet. One you add shows on the meter after PocketSPL each time it starts.</p>\n"
-"    <div class=\"schbtns\"><label class=\"btn\" data-lock>Choose image<input type=\"file\" id=\"logoFile\" accept=\"image/*\" hidden></label><button class=\"btn\" id=\"logoShow\" type=\"button\" hidden>Show on meter</button><button class=\"btn\" id=\"logoDel\" type=\"button\" data-lock hidden>Remove</button></div>\n"
-"    <p class=\"note\">PNG or JPG. It fills the meter's screen, with the logo's own background colour reaching the edges. Simple, bold logos work best. Transparent parts show as black. A factory reset keeps the logo.</p>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"logo\">\n"
+    "<h2>Start-up logo</h2>\n"
+    "<canvas id=\"logoPrev\" width=\"128\" height=\"128\" class=\"logoprev\"></canvas>\n"
+    "<p class=\"note\" id=\"logoNote\">No logo yet. One you add shows on the meter after PocketSPL each time it starts.</p>\n"
+    "<div class=\"schbtns\"><label class=\"btn\" data-lock>Choose image<input type=\"file\" id=\"logoFile\" accept=\"image/*\" hidden></label><button class=\"btn\" id=\"logoShow\" type=\"button\" hidden>Show on meter</button><button class=\"btn\" id=\"logoDel\" type=\"button\" data-lock hidden>Remove</button></div>\n"
+    "<p class=\"note\">PNG or JPG. It fills the meter's screen, with the logo's own background colour reaching the edges. Simple, bold logos work best. Transparent parts show as black. A factory reset keeps the logo.</p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"alarm\">\n"
-"    <h2>Limit alarm</h2>\n"
-"    <div data-lock>\n"
-"    <div class=\"row\" style=\"justify-content:space-between\"><label>Venue</label><span class=\"note\" id=\"venNow\" style=\"margin:0\">None</span></div>\n"
-"    <div id=\"venList\" style=\"display:flex;flex-direction:column;gap:6px\"></div>\n"
-"    <div class=\"schbtns\"><button class=\"btn\" id=\"venSaveB\" type=\"button\">Save as a venue</button><button class=\"btn\" id=\"venDelB\" type=\"button\" hidden>Delete this venue</button></div>\n"
-"    <div style=\"height:10px\"></div>\n"
-"    <label class=\"check\"><input type=\"checkbox\" id=\"limOn\"> Alarm on</label>\n"
-"    <div class=\"row\"><label>Red at (limit)</label><div class=\"step\"><button data-l=\"-1\" type=\"button\">−</button><output id=\"limDb\">--</output><button data-l=\"1\" type=\"button\">+</button></div></div>\n"
-"    <div class=\"row\"><label>Amber from</label><div class=\"step\"><button data-g=\"-1\" type=\"button\">−</button><output id=\"limAmb\">--</output><button data-g=\"1\" type=\"button\">+</button></div></div>\n"
-"    <div class=\"seg\" id=\"segLimWin\"><button data-v=\"0\">1 min</button><button data-v=\"1\">5 min</button><button data-v=\"2\">15 min</button></div>\n"
-"    <div style=\"height:8px\"></div>\n"
-"    <div class=\"seg\" id=\"segLimW\"><button data-v=\"0\">LAeq</button><button data-v=\"1\">LCeq</button></div>\n"
-"    <div class=\"row\"><button class=\"btn wide\" id=\"whoStd\" type=\"button\">Use venue standard: 100 dB(A) over 15 min</button></div>\n"
-"    <p class=\"note\">The WHO standard for venues is 100 dB LAeq over 15 minutes. The meter turns amber from the Amber level and red at the limit. Set them, then Save as a venue to keep it under that venue's name (up to 8). Tap a venue to use it: the alarm turns on with its limit and its name shows on the meter.</p>\n"
-"    </div>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"alarm\">\n"
+    "<h2>Limit alarm</h2>\n"
+    "<div data-lock>\n"
+    "<div class=\"row\" style=\"justify-content:space-between\"><label>Venue</label><span class=\"note\" id=\"venNow\" style=\"margin:0\">None</span></div>\n"
+    "<div id=\"venList\" style=\"display:flex;flex-direction:column;gap:6px\"></div>\n"
+    "<div class=\"schbtns\"><button class=\"btn\" id=\"venSaveB\" type=\"button\">Save as a venue</button><button class=\"btn\" id=\"venDelB\" type=\"button\" hidden>Delete this venue</button></div>\n"
+    "<div style=\"height:10px\"></div>\n"
+    "<label class=\"check\"><input type=\"checkbox\" id=\"limOn\"> Alarm on</label>\n"
+    "<div class=\"row\"><label>Red at (limit)</label><div class=\"step\"><button data-l=\"-1\" type=\"button\">−</button><output id=\"limDb\">--</output><button data-l=\"1\" type=\"button\">+</button></div></div>\n"
+    "<div class=\"row\"><label>Amber from</label><div class=\"step\"><button data-g=\"-1\" type=\"button\">−</button><output id=\"limAmb\">--</output><button data-g=\"1\" type=\"button\">+</button></div></div>\n"
+    "<div class=\"seg\" id=\"segLimWin\"><button data-v=\"0\">1 min</button><button data-v=\"1\">5 min</button><button data-v=\"2\">15 min</button></div>\n"
+    "<div style=\"height:8px\"></div>\n"
+    "<div class=\"seg\" id=\"segLimW\"><button data-v=\"0\">LAeq</button><button data-v=\"1\">LCeq</button></div>\n"
+    "<div class=\"row\"><button class=\"btn wide\" id=\"whoStd\" type=\"button\">Use venue standard: 100 dB(A) over 15 min</button></div>\n"
+    "<p class=\"note\">The WHO standard for venues is 100 dB LAeq over 15 minutes. The meter turns amber from the Amber level and red at the limit. Set them, then Save as a venue to keep it under that venue's name (up to 8). Tap a venue to use it: the alarm turns on with its limit and its name shows on the meter.</p>\n"
+    "</div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
-"    <h2>Meter screen</h2>\n"
-"    <div data-lock>\n"
-"    <div class=\"row\"><label>Brightness</label><input type=\"range\" id=\"bright\" min=\"1\" max=\"16\" step=\"1\"></div>\n"
-"    <div class=\"row\"><label>Amber from</label><div class=\"step\"><button data-k=\"amber\" data-d=\"-1\">−</button><output id=\"amber\">--</output><button data-k=\"amber\" data-d=\"1\">+</button></div></div>\n"
-"    <div class=\"row\"><label>Red from</label><div class=\"step\"><button data-k=\"red\" data-d=\"-1\">−</button><output id=\"red\">--</output><button data-k=\"red\" data-d=\"1\">+</button></div></div>\n"
-"    <p class=\"note\">Brightness all the way up is Outdoor: about a third brighter, for daylight. It uses more battery.</p>\n"
-"    <p class=\"note\">The level turns amber and then red at these levels, on the meter and the phone.</p>\n"
-"    </div>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
+    "<h2>Meter screen</h2>\n"
+    "<div data-lock>\n"
+    "<div class=\"row\"><label>Brightness</label><input type=\"range\" id=\"bright\" min=\"1\" max=\"16\" step=\"1\"></div>\n"
+    "<div class=\"row\"><label>Amber from</label><div class=\"step\"><button data-k=\"amber\" data-d=\"-1\">−</button><output id=\"amber\">--</output><button data-k=\"amber\" data-d=\"1\">+</button></div></div>\n"
+    "<div class=\"row\"><label>Red from</label><div class=\"step\"><button data-k=\"red\" data-d=\"-1\">−</button><output id=\"red\">--</output><button data-k=\"red\" data-d=\"1\">+</button></div></div>\n"
+    "<p class=\"note\">Brightness all the way up is Outdoor: about a third brighter, for daylight. It uses more battery.</p>\n"
+    "<p class=\"note\">The level turns amber and then red at these levels, on the meter and the phone.</p>\n"
+    "</div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
-"    <h2>Screen saver</h2>\n"
-"    <div data-lock>\n"
-"    <label class=\"check\"><input type=\"checkbox\" id=\"ssOn\"> Turn the screen off when it's not being used</label>\n"
-"    <div id=\"ssOpts\">\n"
-"    <div class=\"ctl stack\"><span>Turns off after</span><div class=\"seg\" id=\"segSsSecs\"><button type=\"button\" data-v=\"30\">30 s</button><button type=\"button\" data-v=\"60\">1 min</button><button type=\"button\" data-v=\"300\">5 min</button><button type=\"button\" data-v=\"600\">10 min</button><button type=\"button\" data-v=\"1800\">30 min</button></div></div>\n"
-"    <div class=\"ctl stack\"><span>What the screen does</span><div class=\"seg\" id=\"segSsMode\"><button type=\"button\" data-v=\"0\">Off</button><button type=\"button\" data-v=\"1\">Dim</button></div></div>\n"
-"    <p class=\"note\" style=\"margin:14px 0 2px\">Also comes back on by itself when:</p>\n"
-"    <label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"4\"> The level reaches amber</label>\n"
-"    <label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"1\"> The level reaches red</label>\n"
-"    <label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"2\"> It's over the limit</label>\n"
-"    </div>\n"
-"    <p class=\"note\">A press always brings the screen back, and that press does nothing else.</p>\n"
-"    </div>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
+    "<h2>Screen saver</h2>\n"
+    "<div data-lock>\n"
+    "<label class=\"check\"><input type=\"checkbox\" id=\"ssOn\"> Turn the screen off when it's not being used</label>\n"
+    "<div id=\"ssOpts\">\n"
+    "<div class=\"ctl stack\"><span>Turns off after</span><div class=\"seg\" id=\"segSsSecs\"><button type=\"button\" data-v=\"30\">30 s</button><button type=\"button\" data-v=\"60\">1 min</button><button type=\"button\" data-v=\"300\">5 min</button><button type=\"button\" data-v=\"600\">10 min</button><button type=\"button\" data-v=\"1800\">30 min</button></div></div>\n"
+    "<div class=\"ctl stack\"><span>What the screen does</span><div class=\"seg\" id=\"segSsMode\"><button type=\"button\" data-v=\"0\">Off</button><button type=\"button\" data-v=\"1\">Dim</button></div></div>\n"
+    "<p class=\"note\" style=\"margin:14px 0 2px\">Also comes back on by itself when:</p>\n"
+    "<label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"4\"> The level reaches amber</label>\n"
+    "<label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"1\"> The level reaches red</label>\n"
+    "<label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"2\"> It's over the limit</label>\n"
+    "</div>\n"
+    "<p class=\"note\">A press always brings the screen back, and that press does nothing else.</p>\n"
+    "</div>\n"
+  "</div>\n"
 "\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"alerts\">\n"
-"    <h2>Alerts</h2>\n"
-"    <p class=\"note\" id=\"alState\"></p>\n"
-"    <div data-lock>\n"
-"    <label class=\"check\"><input type=\"checkbox\" id=\"alOn\"> Send an alert when it's over the limit</label>\n"
-"    <div class=\"ctl stack\"><span>When it's been over for</span><div class=\"seg\" id=\"segAlHold\"><button type=\"button\" data-v=\"0\">Now</button><button type=\"button\" data-v=\"2\">2 min</button><button type=\"button\" data-v=\"5\">5 min</button><button type=\"button\" data-v=\"10\">10 min</button></div></div>\n"
-"    <div class=\"ctl stack\"><span>Repeat every</span><div class=\"seg\" id=\"segAlRep\"><button type=\"button\" data-v=\"15\">15 min</button><button type=\"button\" data-v=\"30\">30 min</button><button type=\"button\" data-v=\"60\">1 hour</button></div></div>\n"
-"    <label class=\"check\"><input type=\"checkbox\" id=\"alBack\"> Also when it's back under</label>\n"
-"    <h3>Phone</h3>\n"
-"    <p class=\"note\">Install the free <b>ntfy</b> app (App Store or Google Play), tap <b>+</b> and add this topic. Keep it private: anyone with the topic can see the alerts.</p>\n"
-"    <div class=\"pinrow\"><input id=\"alTopic\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"ntfy topic\"><button class=\"btn\" id=\"alCopy\" type=\"button\">Copy</button></div>\n"
-"    <div class=\"row\"><button class=\"btn\" id=\"alNew\" type=\"button\">New topic</button></div>\n"
-"    <div class=\"schbtns\" style=\"margin-top:12px\"><button class=\"btn\" id=\"alSave\" type=\"button\">Save</button><button class=\"btn\" id=\"alTest\" type=\"button\">Send a test</button></div>\n"
-"    </div>\n"
-"    <p class=\"note\">Uses the limit, the average (1, 5 or 15 min) and LAeq or LCeq from <b>Limit alarm</b>. The meter needs to be on a WiFi network with internet (Settings → WiFi).</p>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"alerts\">\n"
+    "<h2>Alerts</h2>\n"
+    "<p class=\"note\" id=\"alState\"></p>\n"
+    "<div data-lock>\n"
+    "<label class=\"check\"><input type=\"checkbox\" id=\"alOn\"> Send an alert when it's over the limit</label>\n"
+    "<div class=\"ctl stack\"><span>When it's been over for</span><div class=\"seg\" id=\"segAlHold\"><button type=\"button\" data-v=\"0\">Now</button><button type=\"button\" data-v=\"2\">2 min</button><button type=\"button\" data-v=\"5\">5 min</button><button type=\"button\" data-v=\"10\">10 min</button></div></div>\n"
+    "<div class=\"ctl stack\"><span>Repeat every</span><div class=\"seg\" id=\"segAlRep\"><button type=\"button\" data-v=\"15\">15 min</button><button type=\"button\" data-v=\"30\">30 min</button><button type=\"button\" data-v=\"60\">1 hour</button></div></div>\n"
+    "<label class=\"check\"><input type=\"checkbox\" id=\"alBack\"> Also when it's back under</label>\n"
+    "<h3>Phone</h3>\n"
+    "<p class=\"note\">Install the free <b>ntfy</b> app (App Store or Google Play), tap <b>+</b> and add this topic. Keep it private: anyone with the topic can see the alerts.</p>\n"
+    "<div class=\"pinrow\"><input id=\"alTopic\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"ntfy topic\"><button class=\"btn\" id=\"alCopy\" type=\"button\">Copy</button></div>\n"
+    "<div class=\"row\"><button class=\"btn\" id=\"alNew\" type=\"button\">New topic</button></div>\n"
+    "<div class=\"schbtns\" style=\"margin-top:12px\"><button class=\"btn\" id=\"alSave\" type=\"button\">Save</button><button class=\"btn\" id=\"alTest\" type=\"button\">Send a test</button></div>\n"
+    "</div>\n"
+    "<p class=\"note\">Uses the limit, the average (1, 5 or 15 min) and LAeq or LCeq from <b>Limit alarm</b>. The meter needs to be on a WiFi network with internet (Settings → WiFi).</p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"plugins\">\n"
-"    <h2>Plugins</h2>\n"
-"    <p class=\"note\">Add-ons for your meter. Each one is unlocked with a licence code made for this meter.</p>\n"
-"    <div class=\"row\"><label>Licence ID</label><output id=\"lidVal\">--</output></div>\n"
-"    <div class=\"row\"><button class=\"btn\" id=\"lidCopy\" type=\"button\">Copy licence ID</button></div>\n"
-"    <p class=\"note\">Give this ID when you buy a plugin. To buy one, contact Overdrive Music Studio: overdrivestudios21@gmail.com or 0418 587 668.</p>\n"
-"    <div id=\"plgList\"></div>\n"
-"    <h3 id=\"mtxHead\" hidden>Yamaha MTX settings</h3>\n"
-"    <div id=\"mtxSet\" hidden data-lock>\n"
-"      <p class=\"note\" id=\"mtxMsg\"></p>\n"
-"      <label class=\"check\"><input type=\"checkbox\" id=\"mtxOn\"> Control the MTX</label>\n"
-"      <div class=\"ctl stack\"><span>MTX model</span><div class=\"seg\" id=\"segMtxModel\"><button type=\"button\" data-v=\"0\">MTX3</button><button type=\"button\" data-v=\"1\">MTX5-D</button></div></div>\n"
-"      <div class=\"ctl stack\"><span>MTX IP address</span><div class=\"pinrow\"><input id=\"mtxIp\" inputmode=\"decimal\" placeholder=\"192.168.0.20\" autocomplete=\"off\" aria-label=\"MTX IP address\"><button class=\"btn\" id=\"mtxIpSave\" type=\"button\">Save</button></div></div>\n"
-"      <div class=\"ctl stack\"><span>Turn down</span><div class=\"seg\" id=\"segMtxTgt\"><button type=\"button\" data-v=\"0\">Zone</button><button type=\"button\" data-v=\"1\">Output</button></div></div>\n"
-"      <div class=\"ctl stack\"><span>Number</span><div class=\"seg\" id=\"segMtxIdx\"></div></div>\n"
-"      <div class=\"ctl stack\"><span>Each step</span><div class=\"seg\" id=\"segMtxStep\"><button type=\"button\" data-v=\"1\">1 dB</button><button type=\"button\" data-v=\"2\">2 dB</button><button type=\"button\" data-v=\"3\">3 dB</button></div></div>\n"
-"      <div class=\"ctl stack\"><span>Turn down no more than</span><div class=\"seg\" id=\"segMtxMax\"><button type=\"button\" data-v=\"3\">3 dB</button><button type=\"button\" data-v=\"6\">6 dB</button><button type=\"button\" data-v=\"10\">10 dB</button><button type=\"button\" data-v=\"15\">15 dB</button></div></div>\n"
-"      <div class=\"ctl stack\"><span>Bring it back up after it's been under for</span><div class=\"seg\" id=\"segMtxRec\"><button type=\"button\" data-v=\"1\">1 min</button><button type=\"button\" data-v=\"2\">2 min</button><button type=\"button\" data-v=\"5\">5 min</button><button type=\"button\" data-v=\"10\">10 min</button></div></div>\n"
-"      <div class=\"row\"><button class=\"btn\" id=\"mtxTest\" type=\"button\">Check the connection</button></div>\n"
-"      <details class=\"adv\"><summary>Advanced</summary>\n"
-"        <p class=\"note\">Only if your MTX setup needs a different parameter. Leave empty to use the zone or output above.</p>\n"
-"        <div class=\"pinrow\"><input id=\"mtxAdr\" placeholder=\"MTX:mem_512/60002/0/0/0/0/0\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"MTX address\"><button class=\"btn\" id=\"mtxAdrSave\" type=\"button\">Save</button></div>\n"
-"      </details>\n"
-"      <p class=\"note\">Uses the limit and average from <b>Limit alarm</b>. The meter and the MTX must be on the same network (Settings → WiFi), and the MTX's remote control must be allowed in ProVisionaire.</p>\n"
-"    </div>\n"
-"    <h3 id=\"mixHead\" hidden>Mixer control settings</h3>\n"
-"    <div id=\"mixSet\" hidden data-lock>\n"
-"      <p class=\"note\" id=\"mixMsg\"></p>\n"
-"      <label class=\"check\"><input type=\"checkbox\" id=\"mixOn\"> Control the desk</label>\n"
-"      <div class=\"ctl stack\"><span>Desk</span><div class=\"seg wrap\" id=\"segMixKind\"></div></div>\n"
-"      <div class=\"ctl stack\"><span id=\"mixIpLbl\">Desk IP address</span><div class=\"pinrow\"><input id=\"mixIp\" inputmode=\"decimal\" placeholder=\"192.168.0.20\" autocomplete=\"off\" aria-label=\"Desk IP address\"><button class=\"btn\" id=\"mixIpSave\" type=\"button\">Save</button></div></div>\n"
-"      <div id=\"mixQsys\" hidden>\n"
-"        <div class=\"ctl stack\"><span>Named control (a gain in your design)</span><div class=\"pinrow\"><input id=\"mixName\" placeholder=\"PocketSPL\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"Named control\"><button class=\"btn\" id=\"mixNameSave\" type=\"button\">Save</button></div></div>\n"
-"        <p class=\"note\">In Q-SYS Designer, add the gain control you want turned down to Named Controls with this name. If the Core needs a login for external control, enter it below.</p>\n"
-"        <div class=\"pinrow\"><input id=\"mixUser\" placeholder=\"User (if needed)\" autocomplete=\"off\" autocapitalize=\"off\" aria-label=\"Q-SYS user\"><input id=\"mixPin\" placeholder=\"PIN\" inputmode=\"numeric\" autocomplete=\"off\" aria-label=\"Q-SYS PIN\"><button class=\"btn\" id=\"mixLoginSave\" type=\"button\">Save</button></div>\n"
-"      </div>\n"
-"      <div id=\"mixTgtWrap\">\n"
-"        <div class=\"ctl stack\"><span>Turn down</span><div class=\"seg\" id=\"segMixTgt\"></div></div>\n"
-"        <div class=\"ctl stack\" id=\"mixIdxWrap\"><span>Number</span><div class=\"seg wrap\" id=\"segMixIdx\"></div></div>\n"
-"      </div>\n"
-"      <div class=\"ctl stack\" id=\"mixChWrap\" hidden><span>Desk MIDI channel</span><div class=\"seg wrap\" id=\"segMixCh\"></div></div>\n"
-"      <div class=\"ctl stack\"><span>Each step</span><div class=\"seg\" id=\"segMixStep\"><button type=\"button\" data-v=\"1\">1 dB</button><button type=\"button\" data-v=\"2\">2 dB</button><button type=\"button\" data-v=\"3\">3 dB</button></div></div>\n"
-"      <div class=\"ctl stack\"><span>Turn down no more than</span><div class=\"seg\" id=\"segMixMax\"><button type=\"button\" data-v=\"3\">3 dB</button><button type=\"button\" data-v=\"6\">6 dB</button><button type=\"button\" data-v=\"10\">10 dB</button><button type=\"button\" data-v=\"15\">15 dB</button></div></div>\n"
-"      <div class=\"ctl stack\"><span>Bring it back up after it's been under for</span><div class=\"seg\" id=\"segMixRec\"><button type=\"button\" data-v=\"1\">1 min</button><button type=\"button\" data-v=\"2\">2 min</button><button type=\"button\" data-v=\"5\">5 min</button><button type=\"button\" data-v=\"10\">10 min</button></div></div>\n"
-"      <div class=\"row\"><button class=\"btn\" id=\"mixTest\" type=\"button\">Check the connection</button></div>\n"
-"      <details class=\"adv\" id=\"mixAdv\" hidden><summary>Advanced</summary>\n"
-"        <p class=\"note\">Only if you want a different fader. Leave empty to use the one above.</p>\n"
-"        <div class=\"pinrow\"><input id=\"mixAdr\" placeholder=\"/main/st/mix/fader\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"OSC address\"><button class=\"btn\" id=\"mixAdrSave\" type=\"button\">Save</button></div>\n"
-"      </details>\n"
-"      <p class=\"note\" id=\"mixHelp\"></p>\n"
-"    </div>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"plugins\">\n"
+    "<h2>Plugins</h2>\n"
+    "<p class=\"note\">Add-ons for your meter. Each one is unlocked with a licence code made for this meter.</p>\n"
+    "<div class=\"row\"><label>Licence ID</label><output id=\"lidVal\">--</output></div>\n"
+    "<div class=\"row\"><button class=\"btn\" id=\"lidCopy\" type=\"button\">Copy licence ID</button></div>\n"
+    "<p class=\"note\">Give this ID when you buy a plugin. To buy one, contact Overdrive Music Studio: overdrivestudios21@gmail.com or 0418 587 668.</p>\n"
+    "<div id=\"plgList\"></div>\n"
+    "<h3 id=\"mtxHead\" hidden>Yamaha MTX settings</h3>\n"
+    "<div id=\"mtxSet\" hidden data-lock>\n"
+      "<p class=\"note\" id=\"mtxMsg\"></p>\n"
+      "<label class=\"check\"><input type=\"checkbox\" id=\"mtxOn\"> Control the MTX</label>\n"
+      "<div class=\"ctl stack\"><span>MTX model</span><div class=\"seg\" id=\"segMtxModel\"><button type=\"button\" data-v=\"0\">MTX3</button><button type=\"button\" data-v=\"1\">MTX5-D</button></div></div>\n"
+      "<div class=\"ctl stack\"><span>MTX IP address</span><div class=\"pinrow\"><input id=\"mtxIp\" inputmode=\"decimal\" placeholder=\"192.168.0.20\" autocomplete=\"off\" aria-label=\"MTX IP address\"><button class=\"btn\" id=\"mtxIpSave\" type=\"button\">Save</button></div></div>\n"
+      "<div class=\"ctl stack\"><span>Turn down</span><div class=\"seg\" id=\"segMtxTgt\"><button type=\"button\" data-v=\"0\">Zone</button><button type=\"button\" data-v=\"1\">Output</button></div></div>\n"
+      "<div class=\"ctl stack\"><span>Number</span><div class=\"seg\" id=\"segMtxIdx\"></div></div>\n"
+      "<div class=\"ctl stack\"><span>Each step</span><div class=\"seg\" id=\"segMtxStep\"><button type=\"button\" data-v=\"1\">1 dB</button><button type=\"button\" data-v=\"2\">2 dB</button><button type=\"button\" data-v=\"3\">3 dB</button></div></div>\n"
+      "<div class=\"ctl stack\"><span>Turn down no more than</span><div class=\"seg\" id=\"segMtxMax\"><button type=\"button\" data-v=\"3\">3 dB</button><button type=\"button\" data-v=\"6\">6 dB</button><button type=\"button\" data-v=\"10\">10 dB</button><button type=\"button\" data-v=\"15\">15 dB</button></div></div>\n"
+      "<div class=\"ctl stack\"><span>Bring it back up after it's been under for</span><div class=\"seg\" id=\"segMtxRec\"><button type=\"button\" data-v=\"1\">1 min</button><button type=\"button\" data-v=\"2\">2 min</button><button type=\"button\" data-v=\"5\">5 min</button><button type=\"button\" data-v=\"10\">10 min</button></div></div>\n"
+      "<div class=\"row\"><button class=\"btn\" id=\"mtxTest\" type=\"button\">Check the connection</button></div>\n"
+      "<details class=\"adv\"><summary>Advanced</summary>\n"
+        "<p class=\"note\">Only if your MTX setup needs a different parameter. Leave empty to use the zone or output above.</p>\n"
+        "<div class=\"pinrow\"><input id=\"mtxAdr\" placeholder=\"MTX:mem_512/60002/0/0/0/0/0\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"MTX address\"><button class=\"btn\" id=\"mtxAdrSave\" type=\"button\">Save</button></div>\n"
+      "</details>\n"
+      "<p class=\"note\">Uses the limit and average from <b>Limit alarm</b>. The meter and the MTX must be on the same network (Settings → WiFi), and the MTX's remote control must be allowed in ProVisionaire.</p>\n"
+    "</div>\n"
+    "<h3 id=\"mixHead\" hidden>Mixer control settings</h3>\n"
+    "<div id=\"mixSet\" hidden data-lock>\n"
+      "<p class=\"note\" id=\"mixMsg\"></p>\n"
+      "<label class=\"check\"><input type=\"checkbox\" id=\"mixOn\"> Control the desk</label>\n"
+      "<div class=\"ctl stack\"><span>Desk</span><div class=\"seg wrap\" id=\"segMixKind\"></div></div>\n"
+      "<div class=\"ctl stack\"><span id=\"mixIpLbl\">Desk IP address</span><div class=\"pinrow\"><input id=\"mixIp\" inputmode=\"decimal\" placeholder=\"192.168.0.20\" autocomplete=\"off\" aria-label=\"Desk IP address\"><button class=\"btn\" id=\"mixIpSave\" type=\"button\">Save</button></div></div>\n"
+      "<div id=\"mixQsys\" hidden>\n"
+        "<div class=\"ctl stack\"><span>Named control (a gain in your design)</span><div class=\"pinrow\"><input id=\"mixName\" placeholder=\"PocketSPL\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"Named control\"><button class=\"btn\" id=\"mixNameSave\" type=\"button\">Save</button></div></div>\n"
+        "<p class=\"note\">In Q-SYS Designer, add the gain control you want turned down to Named Controls with this name. If the Core needs a login for external control, enter it below.</p>\n"
+        "<div class=\"pinrow\"><input id=\"mixUser\" placeholder=\"User (if needed)\" autocomplete=\"off\" autocapitalize=\"off\" aria-label=\"Q-SYS user\"><input id=\"mixPin\" placeholder=\"PIN\" inputmode=\"numeric\" autocomplete=\"off\" aria-label=\"Q-SYS PIN\"><button class=\"btn\" id=\"mixLoginSave\" type=\"button\">Save</button></div>\n"
+      "</div>\n"
+      "<div id=\"mixTgtWrap\">\n"
+        "<div class=\"ctl stack\"><span>Turn down</span><div class=\"seg\" id=\"segMixTgt\"></div></div>\n"
+        "<div class=\"ctl stack\" id=\"mixIdxWrap\"><span>Number</span><div class=\"seg wrap\" id=\"segMixIdx\"></div></div>\n"
+      "</div>\n"
+      "<div class=\"ctl stack\" id=\"mixChWrap\" hidden><span>Desk MIDI channel</span><div class=\"seg wrap\" id=\"segMixCh\"></div></div>\n"
+      "<div class=\"ctl stack\"><span>Each step</span><div class=\"seg\" id=\"segMixStep\"><button type=\"button\" data-v=\"1\">1 dB</button><button type=\"button\" data-v=\"2\">2 dB</button><button type=\"button\" data-v=\"3\">3 dB</button></div></div>\n"
+      "<div class=\"ctl stack\"><span>Turn down no more than</span><div class=\"seg\" id=\"segMixMax\"><button type=\"button\" data-v=\"3\">3 dB</button><button type=\"button\" data-v=\"6\">6 dB</button><button type=\"button\" data-v=\"10\">10 dB</button><button type=\"button\" data-v=\"15\">15 dB</button></div></div>\n"
+      "<div class=\"ctl stack\"><span>Bring it back up after it's been under for</span><div class=\"seg\" id=\"segMixRec\"><button type=\"button\" data-v=\"1\">1 min</button><button type=\"button\" data-v=\"2\">2 min</button><button type=\"button\" data-v=\"5\">5 min</button><button type=\"button\" data-v=\"10\">10 min</button></div></div>\n"
+      "<div class=\"row\"><button class=\"btn\" id=\"mixTest\" type=\"button\">Check the connection</button></div>\n"
+      "<details class=\"adv\" id=\"mixAdv\" hidden><summary>Advanced</summary>\n"
+        "<p class=\"note\">Only if you want a different fader. Leave empty to use the one above.</p>\n"
+        "<div class=\"pinrow\"><input id=\"mixAdr\" placeholder=\"/main/st/mix/fader\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" aria-label=\"OSC address\"><button class=\"btn\" id=\"mixAdrSave\" type=\"button\">Save</button></div>\n"
+      "</details>\n"
+      "<p class=\"note\" id=\"mixHelp\"></p>\n"
+    "</div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"cal\" data-lock>\n"
-"    <h2>Calibration</h2>\n"
-"    <div class=\"row\"><label>Offset</label><div class=\"step\"><button data-c=\"-1\">−1</button><button data-c=\"-0.1\">−.1</button><output id=\"cal\">--</output><button data-c=\"0.1\">+.1</button><button data-c=\"1\">+1</button></div></div>\n"
-"    <div class=\"row\"><button class=\"btn wide\" id=\"cal94\">Calibrate with 94 dB calibrator</button></div>\n"
-"    <p class=\"note\">Or set it beside a trusted meter and nudge the offset until they agree.</p>\n"
-"    <div id=\"fcalBox\" hidden><p class=\"note\">Factory calibration for this meter: <b id=\"fcalVal\">--</b></p>\n"
-"      <button class=\"btn wide\" id=\"fcalBack\" type=\"button\">Back to factory calibration</button></div>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"cal\" data-lock>\n"
+    "<h2>Calibration</h2>\n"
+    "<div class=\"row\"><label>Offset</label><div class=\"step\"><button data-c=\"-1\">−1</button><button data-c=\"-0.1\">−.1</button><output id=\"cal\">--</output><button data-c=\"0.1\">+.1</button><button data-c=\"1\">+1</button></div></div>\n"
+    "<div class=\"row\"><button class=\"btn wide\" id=\"cal94\">Calibrate with 94 dB calibrator</button></div>\n"
+    "<p class=\"note\">Or set it beside a trusted meter and nudge the offset until they agree.</p>\n"
+    "<div id=\"fcalBox\" hidden><p class=\"note\">Factory calibration for this meter: <b id=\"fcalVal\">--</b></p>\n"
+      "<button class=\"btn wide\" id=\"fcalBack\" type=\"button\">Back to factory calibration</button></div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-menu data-lock>\n"
-"    <h2>Network</h2>\n"
-"    <div class=\"netnow\"><i class=\"dot\" id=\"netDot\"></i><div><b id=\"netName\">--</b><span id=\"netAddr\"></span></div></div>\n"
-"    <p class=\"note\" id=\"netMsg\"></p>\n"
-"    <p class=\"note\">Stage display: open <a id=\"stageAddr\" href=\"/stage\" target=\"_blank\">/stage</a> on a TV, monitor or tablet on the same WiFi. Shows the current level; the whole screen goes green, amber, red (flashing) using the venue limit.</p>\n"
-"    <div class=\"done\" id=\"netDone\" hidden>\n"
-"      <b>Joined <span id=\"doneName\"></span>.</b>\n"
-"      <ol><li>On your phone, join <b id=\"doneName2\"></b> in WiFi settings.</li>\n"
-"      <li>Open <b id=\"doneIp\"></b> (on iPhone, <b id=\"doneMdns\">pocketspl.local</b> also works).</li></ol>\n"
-"      <p class=\"note\">The meter's own network (<span id=\"doneAp\">PocketSPL</span>) switches off in 2 minutes.</p>\n"
-"      <button class=\"btn wide\" id=\"netFinish\">Switch it off now</button>\n"
-"    </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-menu data-lock>\n"
+    "<h2>Network</h2>\n"
+    "<div class=\"netnow\"><i class=\"dot\" id=\"netDot\"></i><div><b id=\"netName\">--</b><span id=\"netAddr\"></span></div></div>\n"
+    "<p class=\"note\" id=\"netMsg\"></p>\n"
+    "<p class=\"note\">Stage display: open <a id=\"stageAddr\" href=\"/stage\" target=\"_blank\">/stage</a> on a TV, monitor or tablet on the same WiFi. Shows the current level; the whole screen goes green, amber, red (flashing) using the venue limit.</p>\n"
+    "<div class=\"done\" id=\"netDone\" hidden>\n"
+      "<b>Joined <span id=\"doneName\"></span>.</b>\n"
+      "<ol><li>On your phone, join <b id=\"doneName2\"></b> in WiFi settings.</li>\n"
+      "<li>Open <b id=\"doneIp\"></b> (on iPhone, <b id=\"doneMdns\">pocketspl.local</b> also works).</li></ol>\n"
+      "<p class=\"note\">The meter's own network (<span id=\"doneAp\">PocketSPL</span>) switches off in 2 minutes.</p>\n"
+      "<button class=\"btn wide\" id=\"netFinish\">Switch it off now</button>\n"
+    "</div>\n"
 "\n"
-"  </div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card menu\" data-tab=\"settings\" data-sub=\"wifi\" data-menu>\n"
-"    <div class=\"mgroup\">\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"saved\"><i class=\"ic\" style=\"background:#0a84ff\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0\"/><circle cx=\"12\" cy=\"19.5\" r=\"1\"/><path d=\"M2 9a14.5 14.5 0 0 1 20 0\"/></svg></i><b>Saved networks</b><span id=\"sum_saved\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"add\"><i class=\"ic\" style=\"background:#30d158\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg></i><b>Add a network</b><span id=\"sum_add\"></span></button>\n"
-"      <button type=\"button\" class=\"mrow\" data-go=\"ap\"><i class=\"ic\" style=\"background:#bf5af2\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"2\"/><path d=\"M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5\"/></svg></i><b>Meter's own WiFi</b><span id=\"sum_ap\"></span></button>\n"
-"    </div>\n"
-"  </div>\n"
+  "<div class=\"card menu\" data-tab=\"settings\" data-sub=\"wifi\" data-menu>\n"
+    "<div class=\"mgroup\">\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"saved\"><i class=\"ic\" style=\"background:#0a84ff\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0\"/><circle cx=\"12\" cy=\"19.5\" r=\"1\"/><path d=\"M2 9a14.5 14.5 0 0 1 20 0\"/></svg></i><b>Saved networks</b><span id=\"sum_saved\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"add\"><i class=\"ic\" style=\"background:#30d158\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg></i><b>Add a network</b><span id=\"sum_add\"></span></button>\n"
+      "<button type=\"button\" class=\"mrow\" data-go=\"ap\"><i class=\"ic\" style=\"background:#bf5af2\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"2\"/><path d=\"M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5\"/></svg></i><b>Meter's own WiFi</b><span id=\"sum_ap\"></span></button>\n"
+    "</div>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-page=\"saved\" data-lock>\n"
-"    <h2>Saved networks</h2>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-page=\"saved\" data-lock>\n"
+    "<h2>Saved networks</h2>\n"
 
-"    <div id=\"savedList\" class=\"list\"></div>\n"
-"    <label class=\"check\"><input type=\"checkbox\" id=\"joinSaved\"> Join a saved network when the meter switches on</label>\n"
-"    <p class=\"note\">The meter tries these at switch-on. If none is around, it makes its own WiFi.</p>\n"
-"  </div>\n"
+    "<div id=\"savedList\" class=\"list\"></div>\n"
+    "<label class=\"check\"><input type=\"checkbox\" id=\"joinSaved\"> Join a saved network when the meter switches on</label>\n"
+    "<p class=\"note\">The meter tries these at switch-on. If none is around, it makes its own WiFi.</p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-page=\"add\" data-lock>\n"
-"    <h2>Add a network</h2>\n"
-"    <p class=\"note\">Add your home, studio or venue WiFi. The meter shows its new address on screen once it joins.</p>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-page=\"add\" data-lock>\n"
+    "<h2>Add a network</h2>\n"
+    "<p class=\"note\">Add your home, studio or venue WiFi. The meter shows its new address on screen once it joins.</p>\n"
 
-"    <button class=\"btn wide\" id=\"scanBtn\">Find networks</button>\n"
-"    <div id=\"scanList\" class=\"list\"></div>\n"
-"    <div id=\"joinForm\" class=\"joinform\" hidden>\n"
-"      <label for=\"ssid\">Network name</label>\n"
-"      <input id=\"ssid\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\">\n"
-"      <label for=\"pass\">Password</label>\n"
-"      <div class=\"pw\"><input id=\"pass\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\"><button class=\"btn small\" id=\"showPw\" type=\"button\">Show</button></div>\n"
-"      <label>IP address</label>\n"
-"      <div class=\"addr\" id=\"jAddr\"></div>\n"
-"      <button class=\"btn wide primary\" id=\"joinBtn\">Join this network</button>\n"
-"      <p class=\"note\">Your phone may drop off the meter for a few seconds while it joins. It comes back by itself.</p>\n"
-"    </div>\n"
-"    <p class=\"note\"><a href=\"#\" id=\"manual\">Type a network name instead</a></p>\n"
-"  </div>\n"
+    "<button class=\"btn wide\" id=\"scanBtn\">Find networks</button>\n"
+    "<div id=\"scanList\" class=\"list\"></div>\n"
+    "<div id=\"joinForm\" class=\"joinform\" hidden>\n"
+      "<label for=\"ssid\">Network name</label>\n"
+      "<input id=\"ssid\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\">\n"
+      "<label for=\"pass\">Password</label>\n"
+      "<div class=\"pw\"><input id=\"pass\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\"><button class=\"btn small\" id=\"showPw\" type=\"button\">Show</button></div>\n"
+      "<label>IP address</label>\n"
+      "<div class=\"addr\" id=\"jAddr\"></div>\n"
+      "<button class=\"btn wide primary\" id=\"joinBtn\">Join this network</button>\n"
+      "<p class=\"note\">Your phone may drop off the meter for a few seconds while it joins. It comes back by itself.</p>\n"
+    "</div>\n"
+    "<p class=\"note\"><a href=\"#\" id=\"manual\">Type a network name instead</a></p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card battonly\" data-tab=\"settings\" data-sub=\"wifi\" data-menu data-lock>\n"
-"    <h2>WiFi power</h2>\n"
+  "<div class=\"card battonly\" data-tab=\"settings\" data-sub=\"wifi\" data-menu data-lock>\n"
+    "<h2>WiFi power</h2>\n"
 
-"    <div class=\"ctl battonly\"><span>Turn off by itself</span><div class=\"seg\" id=\"segWofm\"><button data-v=\"0\">Never</button><button data-v=\"5\">5 min</button><button data-v=\"10\">10 min</button><button data-v=\"15\">15 min</button><button data-v=\"30\">30 min</button></div></div>\n"
-"    <p class=\"note\">WiFi uses the most battery. It turns itself off when the app hasn't been open for this long (not while the meter is on another network).</p>\n"
-"    <div class=\"row battonly\"><button class=\"btn wide danger\" id=\"wifiOff\">Turn WiFi off (saves battery)</button></div>\n"
-"    <p class=\"note battonly\">To turn WiFi back on, hold the meter's button for 3 seconds.</p>\n"
-"  </div>\n"
+    "<div class=\"ctl battonly\"><span>Turn off by itself</span><div class=\"seg\" id=\"segWofm\"><button data-v=\"0\">Never</button><button data-v=\"5\">5 min</button><button data-v=\"10\">10 min</button><button data-v=\"15\">15 min</button><button data-v=\"30\">30 min</button></div></div>\n"
+    "<p class=\"note\">WiFi uses the most battery. It turns itself off when the app hasn't been open for this long (not while the meter is on another network).</p>\n"
+    "<div class=\"row battonly\"><button class=\"btn wide danger\" id=\"wifiOff\">Turn WiFi off (saves battery)</button></div>\n"
+    "<p class=\"note battonly\">To turn WiFi back on, hold the meter's button for 3 seconds.</p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-page=\"ap\" data-lock>\n"
-"    <h2>Meter's own WiFi</h2>\n"
-"    <p class=\"note\">The network the meter makes itself when it isn't on another WiFi. Now: <b id=\"apNow\">PocketSPL</b><span id=\"apDefNote\"></span></p>\n"
-"    <div class=\"joinform\">\n"
-"      <label for=\"apNameIn\">Name</label>\n"
-"      <input id=\"apNameIn\" maxlength=\"32\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\">\n"
-"      <label for=\"apPassIn\">New password</label>\n"
-"      <div class=\"pw\"><input id=\"apPassIn\" type=\"password\" maxlength=\"63\" placeholder=\"8 or more characters\" autocomplete=\"new-password\" autocapitalize=\"off\" spellcheck=\"false\"><button class=\"btn small\" id=\"apShow\" type=\"button\">Show</button></div>\n"
-"      <p class=\"note\">Leave the password empty to keep the current one.</p>\n"
-"      <button class=\"btn wide primary\" id=\"apSave\" type=\"button\">Save name and password</button>\n"
-"      <button class=\"btn wide\" id=\"apDefault\" type=\"button\">Back to its own name / pocketspl</button>\n"
-"    </div>\n"
-"    <details class=\"how\"><summary>Good to know</summary>\n"
-"    <p class=\"note\">If your phone is on the meter's own WiFi, it drops off after saving. Join the new name, then open http://192.168.4.1 again.</p>\n"
-"    <p class=\"note\"><b>Forgot the password?</b> <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. It goes back to its own name (PocketSPL and its serial number) / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
-"    </details>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-page=\"ap\" data-lock>\n"
+    "<h2>Meter's own WiFi</h2>\n"
+    "<p class=\"note\">The network the meter makes itself when it isn't on another WiFi. Now: <b id=\"apNow\">PocketSPL</b><span id=\"apDefNote\"></span></p>\n"
+    "<div class=\"joinform\">\n"
+      "<label for=\"apNameIn\">Name</label>\n"
+      "<input id=\"apNameIn\" maxlength=\"32\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\">\n"
+      "<label for=\"apPassIn\">New password</label>\n"
+      "<div class=\"pw\"><input id=\"apPassIn\" type=\"password\" maxlength=\"63\" placeholder=\"8 or more characters\" autocomplete=\"new-password\" autocapitalize=\"off\" spellcheck=\"false\"><button class=\"btn small\" id=\"apShow\" type=\"button\">Show</button></div>\n"
+      "<p class=\"note\">Leave the password empty to keep the current one.</p>\n"
+      "<button class=\"btn wide primary\" id=\"apSave\" type=\"button\">Save name and password</button>\n"
+      "<button class=\"btn wide\" id=\"apDefault\" type=\"button\">Back to its own name / pocketspl</button>\n"
+    "</div>\n"
+    "<details class=\"how\"><summary>Good to know</summary>\n"
+    "<p class=\"note\">If your phone is on the meter's own WiFi, it drops off after saving. Join the new name, then open http://192.168.4.1 again.</p>\n"
+    "<p class=\"note\"><b>Forgot the password?</b> <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. It goes back to its own name (PocketSPL and its serial number) / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
+    "</details>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
-"    <h2>Software</h2>\n"
-"    <div class=\"row\"><label>Version on the meter</label><output id=\"fwVer\">--</output></div>\n"
-"    <div class=\"updbox\" id=\"updBox\">\n"
-"      <span id=\"updMsg\">Checking for updates…</span>\n"
-"      <div id=\"updAvail\" hidden><b id=\"updVer\"></b><div class=\"notes\" id=\"updNotes\"></div></div>\n"
-"      <button class=\"btn wide primary\" id=\"updInstall\" type=\"button\" hidden>Install update</button>\n"
-"      <div id=\"updProg\" hidden><div class=\"progress\"><div id=\"updBar\"></div></div><small id=\"updStep\"></small></div>\n"
-"      <button class=\"btn wide\" id=\"updCheck\" type=\"button\">Check again</button>\n"
-"    </div>\n"
-"    <label class=\"btn wide fileBtn\" for=\"updFile\" id=\"updFileBtn\">Install from a file…</label>\n"
-"    <input type=\"file\" id=\"updFile\" accept=\".bin,application/octet-stream\" hidden>\n"
-"    <p class=\"note\" id=\"updNoOta\" hidden><b>This meter can't update itself yet.</b> Load the software once by USB with the <b>Partition Scheme</b> from the build guide. After that, updates work from here.</p>\n"
-"    <p class=\"note\">Updates keep your settings, calibration, saved networks and saved gigs. The meter restarts and starts a new gig log. Checking online needs the phone to have internet.</p>\n"
-"    <label class=\"check\"><input type=\"checkbox\" id=\"autoUpd\"> Install approved updates by itself</label>\n"
-"    <p class=\"note\">On venue WiFi with internet, the meter installs an update once Overdrive has approved it, while the venue is closed (outside the scheduled events, or 3 to 5 am without a schedule) and it's quiet. Its stage signs update at the same time. <span id=\"autoLast\"></span></p>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
+    "<h2>Software</h2>\n"
+    "<div class=\"row\"><label>Version on the meter</label><output id=\"fwVer\">--</output></div>\n"
+    "<div class=\"updbox\" id=\"updBox\">\n"
+      "<span id=\"updMsg\">Checking for updates…</span>\n"
+      "<div id=\"updAvail\" hidden><b id=\"updVer\"></b><div class=\"notes\" id=\"updNotes\"></div></div>\n"
+      "<button class=\"btn wide primary\" id=\"updInstall\" type=\"button\" hidden>Install update</button>\n"
+      "<div id=\"updProg\" hidden><div class=\"progress\"><div id=\"updBar\"></div></div><small id=\"updStep\"></small></div>\n"
+      "<button class=\"btn wide\" id=\"updCheck\" type=\"button\">Check again</button>\n"
+    "</div>\n"
+    "<label class=\"btn wide fileBtn\" for=\"updFile\" id=\"updFileBtn\">Install from a file…</label>\n"
+    "<input type=\"file\" id=\"updFile\" accept=\".bin,application/octet-stream\" hidden>\n"
+    "<p class=\"note\" id=\"updNoOta\" hidden><b>This meter can't update itself yet.</b> Load the software once by USB with the <b>Partition Scheme</b> from the build guide. After that, updates work from here.</p>\n"
+    "<p class=\"note\">Updates keep your settings, calibration, saved networks and saved gigs. The meter restarts and starts a new gig log. Checking online needs the phone to have internet.</p>\n"
+    "<label class=\"check\"><input type=\"checkbox\" id=\"autoUpd\"> Install approved updates by itself</label>\n"
+    "<p class=\"note\">On venue WiFi with internet, the meter installs an update once Overdrive has approved it, while the venue is closed (outside the scheduled events, or 3 to 5 am without a schedule) and it's quiet. Its stage signs update at the same time. <span id=\"autoLast\"></span></p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
-"    <h2>Stage signs</h2>\n"
-"    <div id=\"signList\"><p class=\"note\">No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.</p></div>\n"
-"    <p class=\"note\" id=\"signMsg\" hidden></p>\n"
-"    <p class=\"note\">Updating a sign keeps its WiFi and brightness. It shows UPDATING, restarts, and is back in about 20 seconds. The phone needs internet once to download the update.</p>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
+    "<h2>Stage signs</h2>\n"
+    "<div id=\"signList\"><p class=\"note\">No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.</p></div>\n"
+    "<p class=\"note\" id=\"signMsg\" hidden></p>\n"
+    "<p class=\"note\">Updating a sign keeps its WiFi and brightness. It shows UPDATING, restarts, and is back in about 20 seconds. The phone needs internet once to download the update.</p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"lock\">\n"
-"    <h2>Lock</h2>\n"
-"    <div id=\"lockOff\">\n"
-"      <p class=\"note\">With a PIN, anyone can read the meter but only you can change the limit, calibration, WiFi or reset the gig.</p>\n"
-"      <div class=\"pinrow\"><input id=\"pinNew\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]*\" maxlength=\"8\" placeholder=\"4 to 8 numbers\" autocomplete=\"off\"><button class=\"btn primary\" id=\"lockBtn\" type=\"button\">Lock</button></div>\n"
-"    </div>\n"
-"    <div id=\"lockOn\" hidden>\n"
-"      <p class=\"note\" id=\"lockState\">Locked.</p>\n"
-"      <div class=\"pinrow\" id=\"unlockRow\"><input id=\"pinIn\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]*\" maxlength=\"8\" placeholder=\"PIN\" autocomplete=\"off\"><button class=\"btn primary\" id=\"unlockBtn\" type=\"button\">Unlock</button></div>\n"
-"      <div id=\"unlockedActs\" hidden>\n"
-"        <div class=\"row\"><button class=\"btn wide\" id=\"relockBtn\" type=\"button\">Lock this phone again</button></div>\n"
-"        <div class=\"row\"><button class=\"btn wide danger\" id=\"lockRemove\" type=\"button\">Remove the lock</button></div>\n"
-"      </div>\n"
-"    </div>\n"
-"    <p class=\"note\">Forgot the PIN? <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. The lock comes off and the WiFi goes back to its own name (PocketSPL and its serial number) / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
-"  </div>\n"
+  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"lock\">\n"
+    "<h2>Lock</h2>\n"
+    "<div id=\"lockOff\">\n"
+      "<p class=\"note\">With a PIN, anyone can read the meter but only you can change the limit, calibration, WiFi or reset the gig.</p>\n"
+      "<div class=\"pinrow\"><input id=\"pinNew\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]*\" maxlength=\"8\" placeholder=\"4 to 8 numbers\" autocomplete=\"off\"><button class=\"btn primary\" id=\"lockBtn\" type=\"button\">Lock</button></div>\n"
+    "</div>\n"
+    "<div id=\"lockOn\" hidden>\n"
+      "<p class=\"note\" id=\"lockState\">Locked.</p>\n"
+      "<div class=\"pinrow\" id=\"unlockRow\"><input id=\"pinIn\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]*\" maxlength=\"8\" placeholder=\"PIN\" autocomplete=\"off\"><button class=\"btn primary\" id=\"unlockBtn\" type=\"button\">Unlock</button></div>\n"
+      "<div id=\"unlockedActs\" hidden>\n"
+        "<div class=\"row\"><button class=\"btn wide\" id=\"relockBtn\" type=\"button\">Lock this phone again</button></div>\n"
+        "<div class=\"row\"><button class=\"btn wide danger\" id=\"lockRemove\" type=\"button\">Remove the lock</button></div>\n"
+      "</div>\n"
+    "</div>\n"
+    "<p class=\"note\">Forgot the PIN? <span class=\"battonly\">Switch the meter off, hold its button, switch it on and keep holding for 5 seconds. The lock comes off and the WiFi goes back to its own name (PocketSPL and its serial number) / pocketspl.</span><span class=\"wiredonly\">Contact Overdrive Music Studio on 0418 587 668 to reset it.</span></p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card wiredonly\" data-tab=\"settings\" data-sub=\"general\" data-page=\"sched\" id=\"schCard\">\n"
-"    <h2>Scheduler</h2>\n"
-"    <p class=\"note\" id=\"schLocked\" hidden>The Scheduler is a plugin. Unlock it on the Plugins page (Settings → Plugins).</p>\n"
-"    <div id=\"schBody\">\n"
-"    <p class=\"note\" id=\"schState\"></p>\n"
-"    <div class=\"schbtns\" id=\"wakeBtns\" hidden><button class=\"btn\" type=\"button\" data-wake=\"60\">Wake for 1 hour</button><button class=\"btn\" type=\"button\" data-wake=\"180\">Wake for 3 hours</button><button class=\"btn\" type=\"button\" data-wake=\"-1\">Stay on until I stop it</button><button class=\"btn\" type=\"button\" data-wake=\"0\" id=\"wakeEnd\" hidden>Back to the schedule</button></div>\n"
-"    <div data-lock>\n"
-"    <label class=\"check\"><input type=\"checkbox\" id=\"schOn\"> Turn on and off by itself</label>\n"
-"    <div id=\"schList\"></div>\n"
-"    <div class=\"schbtns\"><button class=\"btn\" id=\"schAdd\" type=\"button\">Add an event</button><button class=\"btn\" id=\"schSave\" type=\"button\">Save schedule</button></div>\n"
-"    </div>\n"
-"    <h3>Next 14 days</h3>\n"
-"    <div class=\"cal\" id=\"schCal\"></div>\n"
-"    <p class=\"note\">Each event is either every week on a day, or on one date. An off time earlier than the on time finishes the next morning: 6:30 pm to 2:00 am runs into the next day. If an event on a date overlaps a weekly one, the dated one's name and limit are used.</p>\n"
-"    <p class=\"note\">Outside the events the meter goes to standby: no logging, no limit alarm or desk control, screen dark, WiFi still on. A press shows when it comes on next. Each session is saved as its own log, and the event's name goes in the log. Events on dates that have passed are removed when you save.</p>\n"
-"    </div>\n"
-"    <p class=\"note\" id=\"schClock\"></p>\n"
-"  </div>\n"
+  "<div class=\"card wiredonly\" data-tab=\"settings\" data-sub=\"general\" data-page=\"sched\" id=\"schCard\">\n"
+    "<h2>Scheduler</h2>\n"
+    "<p class=\"note\" id=\"schLocked\" hidden>The Scheduler is a plugin. Unlock it on the Plugins page (Settings → Plugins).</p>\n"
+    "<div id=\"schBody\">\n"
+    "<p class=\"note\" id=\"schState\"></p>\n"
+    "<div class=\"schbtns\" id=\"wakeBtns\" hidden><button class=\"btn\" type=\"button\" data-wake=\"60\">Wake for 1 hour</button><button class=\"btn\" type=\"button\" data-wake=\"180\">Wake for 3 hours</button><button class=\"btn\" type=\"button\" data-wake=\"-1\">Stay on until I stop it</button><button class=\"btn\" type=\"button\" data-wake=\"0\" id=\"wakeEnd\" hidden>Back to the schedule</button></div>\n"
+    "<div data-lock>\n"
+    "<label class=\"check\"><input type=\"checkbox\" id=\"schOn\"> Turn on and off by itself</label>\n"
+    "<div id=\"schList\"></div>\n"
+    "<div class=\"schbtns\"><button class=\"btn\" id=\"schAdd\" type=\"button\">Add an event</button><button class=\"btn\" id=\"schSave\" type=\"button\">Save schedule</button></div>\n"
+    "</div>\n"
+    "<h3>Next 14 days</h3>\n"
+    "<div class=\"cal\" id=\"schCal\"></div>\n"
+    "<p class=\"note\">Each event is either every week on a day, or on one date. An off time earlier than the on time finishes the next morning: 6:30 pm to 2:00 am runs into the next day. If an event on a date overlaps a weekly one, the dated one's name and limit are used.</p>\n"
+    "<p class=\"note\">Outside the events the meter goes to standby: no logging, no limit alarm or desk control, screen dark, WiFi still on. A press shows when it comes on next. Each session is saved as its own log, and the event's name goes in the log. Events on dates that have passed are removed when you save.</p>\n"
+    "</div>\n"
+    "<p class=\"note\" id=\"schClock\"></p>\n"
+  "</div>\n"
 "\n"
-"  <div class=\"card about\" data-tab=\"settings\" data-sub=\"general\" data-page=\"about\">\n"
-"    <h2>About and help</h2>\n"
-"    <div class=\"row\"><label>Model</label><output id=\"modelVal\">--</output></div>\n"
-"    <div class=\"row\"><label>Serial number</label><output id=\"snVal\">--</output></div>\n"
-"    <div class=\"row\"><label>Software</label><output id=\"fwVer2\">--</output></div>\n"
-"    <div class=\"row\"><label>Inside temperature</label><output id=\"chipT\">--</output></div>\n"
-"    <button class=\"btn wide\" id=\"tcView\" type=\"button\">Terms of use</button>\n"
-"    <p class=\"note\">PocketSPL is made by Overdrive Music Studio. Help, updates and USB repair: <a href=\"https://overdrive-studios.github.io/pocketspl/\" target=\"_blank\" rel=\"noopener\">overdrive-studios.github.io/pocketspl</a></p>\n"
-"    <p class=\"note\"><a href=\"https://www.instagram.com/studio_overdrive/\" target=\"_blank\" rel=\"noopener\">Instagram</a>&emsp;<a href=\"https://www.facebook.com/profile.php?id=61558215059242\" target=\"_blank\" rel=\"noopener\">Facebook</a></p>\n"
-"    <p class=\"note\">A sound level indicator for live sound. Not a certified Class 1 or Class 2 sound level meter.</p>\n"
-"    <h3>Restart</h3>\n"
-"    <p class=\"note\">Turns the meter off and on again. Nothing is lost: settings, WiFi and the current gig log are kept.</p>\n"
-"    <button class=\"btn wide\" id=\"restartBtn\" type=\"button\" data-lock>Restart the meter</button>\n"
-"    <h3>Factory reset</h3>\n"
-"    <button class=\"btn wide danger\" id=\"factoryBtn\" type=\"button\" data-lock>Factory reset</button>\n"
-"    <div class=\"confirm\" id=\"factoryConfirm\" hidden>\n"
-"      <b>Reset everything?</b>\n"
-"      <p>Clears all settings, saved networks, the WiFi name and password, the lock and saved gigs. Keeps the factory calibration, serial number and plugin licences. The meter restarts.</p>\n"
-"      <div class=\"confirmbtns\"><button class=\"btn\" id=\"factoryNo\" type=\"button\">Cancel</button><button class=\"btn danger solid\" id=\"factoryYes\" type=\"button\">Yes, reset</button></div>\n"
-"    </div>\n"
-"  </div>\n"
+  "<div class=\"card about\" data-tab=\"settings\" data-sub=\"general\" data-page=\"about\">\n"
+    "<h2>About and help</h2>\n"
+    "<div class=\"row\"><label>Model</label><output id=\"modelVal\">--</output></div>\n"
+    "<div class=\"row\"><label>Serial number</label><output id=\"snVal\">--</output></div>\n"
+    "<div class=\"row\"><label>Software</label><output id=\"fwVer2\">--</output></div>\n"
+    "<div class=\"row\"><label>Inside temperature</label><output id=\"chipT\">--</output></div>\n"
+    "<button class=\"btn wide\" id=\"tcView\" type=\"button\">Terms of use</button>\n"
+    "<p class=\"note\">PocketSPL is made by Overdrive Music Studio. Help, updates and USB repair: <a href=\"https://overdrive-studios.github.io/pocketspl/\" target=\"_blank\" rel=\"noopener\">overdrive-studios.github.io/pocketspl</a></p>\n"
+    "<p class=\"note\"><a href=\"https://www.instagram.com/studio_overdrive/\" target=\"_blank\" rel=\"noopener\">Instagram</a>&emsp;<a href=\"https://www.facebook.com/profile.php?id=61558215059242\" target=\"_blank\" rel=\"noopener\">Facebook</a></p>\n"
+    "<p class=\"note\">A sound level indicator for live sound. Not a certified Class 1 or Class 2 sound level meter.</p>\n"
+    "<h3>Restart</h3>\n"
+    "<p class=\"note\">Turns the meter off and on again. Nothing is lost: settings, WiFi and the current gig log are kept.</p>\n"
+    "<button class=\"btn wide\" id=\"restartBtn\" type=\"button\" data-lock>Restart the meter</button>\n"
+    "<h3>Factory reset</h3>\n"
+    "<button class=\"btn wide danger\" id=\"factoryBtn\" type=\"button\" data-lock>Factory reset</button>\n"
+    "<div class=\"confirm\" id=\"factoryConfirm\" hidden>\n"
+      "<b>Reset everything?</b>\n"
+      "<p>Clears all settings, saved networks, the WiFi name and password, the lock and saved gigs. Keeps the factory calibration, serial number and plugin licences. The meter restarts.</p>\n"
+      "<div class=\"confirmbtns\"><button class=\"btn\" id=\"factoryNo\" type=\"button\">Cancel</button><button class=\"btn danger solid\" id=\"factoryYes\" type=\"button\">Yes, reset</button></div>\n"
+    "</div>\n"
+  "</div>\n"
 "</div>\n"
 "<nav class=\"tabs\" id=\"tabs\"><button type=\"button\" data-t=\"meter\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><path d=\"M4 17a8 8 0 1 1 16 0\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/><path d=\"M12 17l4-5\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Meter</span></button><button type=\"button\" data-t=\"gig\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><path d=\"M3 17l5-6 4 3 5-7 4 4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M3 21h18\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Gig</span></button><button type=\"button\" data-t=\"settings\"><svg viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"3.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/><path d=\"M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg><span>Settings</span></button></nav>\n"
 "<div class=\"toast\" id=\"toast\"></div>\n"
@@ -4697,20 +4715,20 @@ const char PAGE[] PROGMEM =
 "function cv(n){ return CVc[n] || (CVc[n]=getComputedStyle(document.body).getPropertyValue(n).trim() || \"#888\"); }\n"
 "function cvFont(){ return (cv(\"--font-ui\")||\"sans-serif\")+\", sans-serif\"; }\n"
 "function applyLook(i){\n"
-"  i = (i>=0 && i<2) ? i : 0; if(i===look) return; look=i;\n"
-"  LOOKS.forEach((n,k)=>document.body.classList.toggle(\"th-\"+n, k===i));\n"
-"  CVc={}; try{ localStorage.setItem(\"pocketspl-look\", i); }catch(e){}\n"
-"  document.querySelectorAll(\"#looks button\").forEach(b=>b.classList.toggle(\"on\", +b.dataset.v===i));\n"
+  "i = (i>=0 && i<2) ? i : 0; if(i===look) return; look=i;\n"
+  "LOOKS.forEach((n,k)=>document.body.classList.toggle(\"th-\"+n, k===i));\n"
+  "CVc={}; try{ localStorage.setItem(\"pocketspl-look\", i); }catch(e){}\n"
+  "document.querySelectorAll(\"#looks button\").forEach(b=>b.classList.toggle(\"on\", +b.dataset.v===i));\n"
 "}\n"
 "try{ applyLook(+(localStorage.getItem(\"pocketspl-look\") ?? 1)); }catch(e){ applyLook(1); }\n"
 "/* Appearance (light / dark / auto), saved on this phone */\n"
 "let mode=\"auto\"; try{ mode=localStorage.getItem(\"pocketspl-mode\")||\"auto\"; }catch(e){}\n"
 "const darkQ = window.matchMedia ? matchMedia(\"(prefers-color-scheme: dark)\") : null;\n"
 "function applyMode(){\n"
-"  const dark = mode===\"dark\" || (mode===\"auto\" && darkQ && darkQ.matches);\n"
-"  document.body.classList.toggle(\"dark\", dark); document.body.classList.toggle(\"light\", !dark);\n"
-"  document.querySelectorAll(\"#segMode button\").forEach(b=>b.classList.toggle(\"on\", b.dataset.v===mode));\n"
-"  CVc={}; if(st) render();\n"
+  "const dark = mode===\"dark\" || (mode===\"auto\" && darkQ && darkQ.matches);\n"
+  "document.body.classList.toggle(\"dark\", dark); document.body.classList.toggle(\"light\", !dark);\n"
+  "document.querySelectorAll(\"#segMode button\").forEach(b=>b.classList.toggle(\"on\", b.dataset.v===mode));\n"
+  "CVc={}; if(st) render();\n"
 "}\n"
 "if(darkQ) (darkQ.addEventListener ? darkQ.addEventListener(\"change\",applyMode) : darkQ.addListener(applyMode));\n"
 "document.querySelectorAll(\"#segMode button\").forEach(b=>b.onclick=()=>{ mode=b.dataset.v; try{ localStorage.setItem(\"pocketspl-mode\",mode); }catch(e){} applyMode(); toast(mode===\"auto\"?\"Appearance follows the phone\":mode===\"light\"?\"Light appearance\":\"Dark appearance\"); });\n"
@@ -4719,98 +4737,98 @@ const char PAGE[] PROGMEM =
 "let lookPending=0;\n"
 "const RING_LEN=570;\n"
 "function drawRing(){\n"
-"  const lit=$(\"ringLit\"), pk=$(\"ringPk\"); if(!lit) return;\n"
-"  const F=vis.fast??st.fast, P=vis.peak??st.peak;\n"
-"  const off=st.warm||st.micfault, frac=off?0:Math.max(0,Math.min(1,(F-BAR_MIN)/(BAR_MAX-BAR_MIN)));\n"
-"  lit.setAttribute(\"stroke-dashoffset\", RING_LEN*(1-frac)); lit.style.stroke = off?\"transparent\":col(F).replace(\"var(--ink)\",cv(\"--green\"));\n"
-"  const pf=off?-1:Math.max(0,Math.min(1,(P-BAR_MIN)/(BAR_MAX-BAR_MIN))), a=(135+270*pf)*Math.PI/180;\n"
-"  if(pf>0){ pk.setAttribute(\"cx\",150+121*Math.cos(a)); pk.setAttribute(\"cy\",150+121*Math.sin(a)); } else { pk.setAttribute(\"cx\",-20); pk.setAttribute(\"cy\",-20); }\n"
+  "const lit=$(\"ringLit\"), pk=$(\"ringPk\"); if(!lit) return;\n"
+  "const F=vis.fast??st.fast, P=vis.peak??st.peak;\n"
+  "const off=st.warm||st.micfault, frac=off?0:Math.max(0,Math.min(1,(F-BAR_MIN)/(BAR_MAX-BAR_MIN)));\n"
+  "lit.setAttribute(\"stroke-dashoffset\", RING_LEN*(1-frac)); lit.style.stroke = off?\"transparent\":col(F).replace(\"var(--ink)\",cv(\"--green\"));\n"
+  "const pf=off?-1:Math.max(0,Math.min(1,(P-BAR_MIN)/(BAR_MAX-BAR_MIN))), a=(135+270*pf)*Math.PI/180;\n"
+  "if(pf>0){ pk.setAttribute(\"cx\",150+121*Math.cos(a)); pk.setAttribute(\"cy\",150+121*Math.sin(a)); } else { pk.setAttribute(\"cx\",-20); pk.setAttribute(\"cy\",-20); }\n"
 "}\n"
 "function levelState(){\n"
-"  const off=st.warm||st.micfault||!ok;\n"
-"  document.body.dataset.level = off?\"off\":st.fast>=st.red?\"r\":st.fast>=st.amber?\"a\":\"g\";\n"
-"  let m = off?\"\":st.fast>=st.red?\"Very loud\":st.fast>=st.amber?\"Getting loud\":\"Comfortable\";\n"
-"  if(!off && st.lim && st.lim.on && typeof st.lim.val===\"number\"){ const d=st.lim.db-st.lim.val; m += d>=0 ? \", \"+d.toFixed(1)+\" dB under your limit\" : \", \"+(-d).toFixed(1)+\" dB over your limit\"; }\n"
-"  $(\"mood\").textContent=m;\n"
+  "const off=st.warm||st.micfault||!ok;\n"
+  "document.body.dataset.level = off?\"off\":st.fast>=st.red?\"r\":st.fast>=st.amber?\"a\":\"g\";\n"
+  "let m = off?\"\":st.fast>=st.red?\"Very loud\":st.fast>=st.amber?\"Getting loud\":\"Comfortable\";\n"
+  "if(!off && st.lim && st.lim.on && typeof st.lim.val===\"number\"){ const d=st.lim.db-st.lim.val; m += d>=0 ? \", \"+d.toFixed(1)+\" dB under your limit\" : \", \"+(-d).toFixed(1)+\" dB over your limit\"; }\n"
+  "$(\"mood\").textContent=m;\n"
 "}\n"
 "\n"
 "/* LED ladder: 40 segments from 60 to 110 dB, the same as the meter's own screen */\n"
 "const SEGS=40; let lastResp=0;\n"
 "(function buildLadder(){ const L=document.getElementById(\"ladder\"); for(let i=0;i<SEGS;i++) L.appendChild(document.createElement(\"i\"));\n"
-"  const S=document.getElementById(\"scale\"); [60,70,80,90,100,110].forEach((v,k,a)=>{ const s=document.createElement(\"span\"); s.textContent=v; s.style.left=((v-60)/50*100)+\"%\"; if(k===a.length-1) s.className=\"end\"; S.appendChild(s); }); })();\n"
+  "const S=document.getElementById(\"scale\"); [60,70,80,90,100,110].forEach((v,k,a)=>{ const s=document.createElement(\"span\"); s.textContent=v; s.style.left=((v-60)/50*100)+\"%\"; if(k===a.length-1) s.className=\"end\"; S.appendChild(s); }); })();\n"
 "function drawLadder(){\n"
-"  const segs=document.getElementById(\"ladder\").children, lvl=st.warm||st.micfault?-1:(vis.fast??st.fast), pk=st.warm||st.micfault?-1:(vis.peak??st.peak);\n"
-"  const pkI = pk>=BAR_MIN ? Math.min(SEGS-1, Math.floor((pk-BAR_MIN)/(BAR_MAX-BAR_MIN)*SEGS)) : -1;\n"
-"  for(let i=0;i<SEGS;i++){ const lo=BAR_MIN+i*(BAR_MAX-BAR_MIN)/SEGS;\n"
-"    const c = lvl>=lo ? (lo>=st.red?\"r\":lo>=st.amber?\"a\":\"g\") : (i===pkI?\"pk\":\"\");\n"
-"    if(segs[i].className!==c) segs[i].className=c; }\n"
+  "const segs=document.getElementById(\"ladder\").children, lvl=st.warm||st.micfault?-1:(vis.fast??st.fast), pk=st.warm||st.micfault?-1:(vis.peak??st.peak);\n"
+  "const pkI = pk>=BAR_MIN ? Math.min(SEGS-1, Math.floor((pk-BAR_MIN)/(BAR_MAX-BAR_MIN)*SEGS)) : -1;\n"
+  "for(let i=0;i<SEGS;i++){ const lo=BAR_MIN+i*(BAR_MAX-BAR_MIN)/SEGS;\n"
+    "const c = lvl>=lo ? (lo>=st.red?\"r\":lo>=st.amber?\"a\":\"g\") : (i===pkI?\"pk\":\"\");\n"
+    "if(segs[i].className!==c) segs[i].className=c; }\n"
 "}\n"
 "function col(db){ const calm = look===1 ? \"var(--green)\" : \"var(--ink)\"; if(!st) return calm; return db>=st.red?\"var(--red)\":db>=st.amber?\"var(--amber)\":calm; }\n"
 "function f1(v){ return (v===null||v===undefined)?\"--\":v.toFixed(1); }\n"
 "function pct(db){ return Math.max(0,Math.min(100,(db-BAR_MIN)/(BAR_MAX-BAR_MIN)*100)); }\n"
 "function hms(s){ s=Math.floor(s); const h=Math.floor(s/3600),m=Math.floor(s/60)%60,x=s%60;\n"
-"  return h?`${h}h${String(m).padStart(2,\"0\")}m`:`${String(m).padStart(2,\"0\")}:${String(x).padStart(2,\"0\")}`; }\n"
+  "return h?`${h}h${String(m).padStart(2,\"0\")}m`:`${String(m).padStart(2,\"0\")}:${String(x).padStart(2,\"0\")}`; }\n"
 "function toast(t){ const e=$(\"toast\"); e.textContent=t; e.classList.add(\"show\"); clearTimeout(e._t); e._t=setTimeout(()=>e.classList.remove(\"show\"),1800); }\n"
 "\n"
 "let held=false;\n"
 "function renderGate(){ const need = st && st.tc===false; const g=$(\"tcGate\");\n"
-"  if(need && g.hidden){ g.hidden=false; $(\"tcAsk\").hidden=false; $(\"tcClose\").hidden=true; document.body.classList.add(\"gated\"); g.scrollTop=0; }\n"
+  "if(need && g.hidden){ g.hidden=false; $(\"tcAsk\").hidden=false; $(\"tcClose\").hidden=true; document.body.classList.add(\"gated\"); g.scrollTop=0; }\n"
 "}\n"
 "$(\"tcChk\").onchange=e=>{ $(\"tcOk\").disabled=!e.target.checked; };\n"
 "$(\"tcOk\").onclick=async()=>{ const good=await call(\"/api/set?tcok=1\"); render();\n"
-"  if(good && st && st.tc){ $(\"tcGate\").hidden=true; document.body.classList.remove(\"gated\"); toast(\"Thanks. Enjoy your meter\"); } else toast(\"Not connected. Try again\"); };\n"
+  "if(good && st && st.tc){ $(\"tcGate\").hidden=true; document.body.classList.remove(\"gated\"); toast(\"Thanks. Enjoy your meter\"); } else toast(\"Not connected. Try again\"); };\n"
 "$(\"tcView\").onclick=()=>{ const g=$(\"tcGate\"); g.hidden=false; $(\"tcAsk\").hidden=true; $(\"tcClose\").hidden=false; document.body.classList.add(\"gated\"); g.scrollTop=0; };\n"
 "$(\"tcClose\").onclick=()=>{ $(\"tcGate\").hidden=true; document.body.classList.remove(\"gated\"); };\n"
 "\n"
 "/* ---- plugins ---- */\n"
 "const PLG=[{id:\"mtx\",n:\"Yamaha MTX control\",d:\"Turns a zone or output on a Yamaha MTX3 or MTX5-D down a little at a time when the room goes over your limit, and back up once it settles.\"},\n"
-"  {id:\"x32\",n:\"Behringer / Midas control\",d:\"X32, M32, X-Air and MR desks. Turns the main LR, a DCA, bus or matrix down when it's over the limit.\"},\n"
-"  {id:\"sq\",n:\"Allen & Heath SQ control\",d:\"SQ-5, SQ-6 and SQ-7. Turns the LR, a DCA, aux or matrix down when it's over the limit.\"},\n"
-"  {id:\"qu\",n:\"Allen & Heath Qu control\",d:\"Qu desks. Turns the main LR or a DCA down when it's over the limit.\"},\n"
-"  {id:\"dlive\",n:\"Allen & Heath dLive control\",d:\"dLive MixRack or surface. Turns a main or a DCA down when it's over the limit.\"},\n"
-"  {id:\"qsys\",n:\"Q-SYS control\",d:\"Any Q-SYS Core. Turns down a gain you name in your design when it's over the limit.\"},\n"
-"  {id:\"sched\",n:\"Scheduler\",d:\"For installed (wired) meters. A calendar of events, weekly or on a date, that turns the meter on and off, names each event in the log, and can set its own limit.\",wired:1}];\n"
+  "{id:\"x32\",n:\"Behringer / Midas control\",d:\"X32, M32, X-Air and MR desks. Turns the main LR, a DCA, bus or matrix down when it's over the limit.\"},\n"
+  "{id:\"sq\",n:\"Allen & Heath SQ control\",d:\"SQ-5, SQ-6 and SQ-7. Turns the LR, a DCA, aux or matrix down when it's over the limit.\"},\n"
+  "{id:\"qu\",n:\"Allen & Heath Qu control\",d:\"Qu desks. Turns the main LR or a DCA down when it's over the limit.\"},\n"
+  "{id:\"dlive\",n:\"Allen & Heath dLive control\",d:\"dLive MixRack or surface. Turns a main or a DCA down when it's over the limit.\"},\n"
+  "{id:\"qsys\",n:\"Q-SYS control\",d:\"Any Q-SYS Core. Turns down a gain you name in your design when it's over the limit.\"},\n"
+  "{id:\"sched\",n:\"Scheduler\",d:\"For installed (wired) meters. A calendar of events, weekly or on a date, that turns the meter on and off, names each event in the log, and can set its own limit.\",wired:1}];\n"
 "const MIXK=[[\"x32\",\"X32 / M32\"],[\"x32\",\"X-Air / MR\"],[\"sq\",\"SQ\"],[\"qu\",\"Qu\"],[\"dlive\",\"dLive\"],[\"qsys\",\"Q-SYS\"]];\n"
 "function plgListUi(){ const box=$(\"plgList\"); if(box.childElementCount) return;\n"
-"  PLG.forEach(p=>{ const d=document.createElement(\"div\"); d.className=\"plg\"; if(p.wired) d.classList.add(\"wiredonly\"); d.innerHTML=\"<div class='plghead'><h3>\"+p.n+\" <span class='pill' id='pb_\"+p.id+\"'>Locked</span></h3><button class='btn small' type='button' id='pk_\"+p.id+\"'>Enter code</button></div><p class='note'>\"+p.d+\"</p>\"+\n"
-"      \"<div class='pinrow' id='pu_\"+p.id+\"' hidden><input placeholder='Paste your licence code' autocomplete='off' autocapitalize='off' spellcheck='false' aria-label='Licence code for \"+p.n+\"'><button class='btn primary unl' type='button'>Unlock</button></div>\";\n"
-"    const inp=d.querySelector(\"input\"), row=d.querySelector(\".pinrow\"), open=d.querySelector(\"#pk_\"+p.id);\n"
-"    open.onclick=()=>{ row.hidden=false; open.hidden=true; inp.focus(); };\n"
-"    d.querySelector(\".unl\").onclick=async()=>{ const code=inp.value.trim(); if(!code){ toast(\"Paste the licence code first\"); return; }\n"
-"      try{ const r=await fetch(\"/api/set?plg=\"+p.id+\"&lic=\"+encodeURIComponent(code),{cache:\"no-store\"});\n"
-"        if(!r.ok){ toast(await r.text()||\"That code isn't valid for this meter\"); return; }\n"
-"        st=await r.json(); inp.value=\"\"; render(); toast(p.n+\" unlocked\"); }catch(e){ toast(\"Not connected\"); } };\n"
-"    box.appendChild(d); });\n"
+  "PLG.forEach(p=>{ const d=document.createElement(\"div\"); d.className=\"plg\"; if(p.wired) d.classList.add(\"wiredonly\"); d.innerHTML=\"<div class='plghead'><h3>\"+p.n+\" <span class='pill' id='pb_\"+p.id+\"'>Locked</span></h3><button class='btn small' type='button' id='pk_\"+p.id+\"'>Enter code</button></div><p class='note'>\"+p.d+\"</p>\"+\n"
+      "\"<div class='pinrow' id='pu_\"+p.id+\"' hidden><input placeholder='Paste your licence code' autocomplete='off' autocapitalize='off' spellcheck='false' aria-label='Licence code for \"+p.n+\"'><button class='btn primary unl' type='button'>Unlock</button></div>\";\n"
+    "const inp=d.querySelector(\"input\"), row=d.querySelector(\".pinrow\"), open=d.querySelector(\"#pk_\"+p.id);\n"
+    "open.onclick=()=>{ row.hidden=false; open.hidden=true; inp.focus(); };\n"
+    "d.querySelector(\".unl\").onclick=async()=>{ const code=inp.value.trim(); if(!code){ toast(\"Paste the licence code first\"); return; }\n"
+      "try{ const r=await fetch(\"/api/set?plg=\"+p.id+\"&lic=\"+encodeURIComponent(code),{cache:\"no-store\"});\n"
+        "if(!r.ok){ toast(await r.text()||\"That code isn't valid for this meter\"); return; }\n"
+        "st=await r.json(); inp.value=\"\"; render(); toast(p.n+\" unlocked\"); }catch(e){ toast(\"Not connected\"); } };\n"
+    "box.appendChild(d); });\n"
 "}\n"
 "plgListUi();\n"
 "function segFill(id,list,cur,onPick){ const seg=$(id), key=list.map(x=>x[0]+\":\"+x[1]).join(\"|\"); if(seg.dataset.k!==key){ seg.dataset.k=key; seg.innerHTML=\"\";\n"
-"    list.forEach(([v,t])=>{ const b=document.createElement(\"button\"); b.type=\"button\"; b.dataset.v=v; b.textContent=t; b.onclick=()=>onPick(v,t); seg.appendChild(b); }); }\n"
-"  seg.querySelectorAll(\"button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===cur)); }\n"
+    "list.forEach(([v,t])=>{ const b=document.createElement(\"button\"); b.type=\"button\"; b.dataset.v=v; b.textContent=t; b.onclick=()=>onPick(v,t); seg.appendChild(b); }); }\n"
+  "seg.querySelectorAll(\"button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===cur)); }\n"
 "function renderPlugins(){ if(!st||!st.plg) return; const P=st.plg;\n"
-"  $(\"lidVal\").textContent=st.lid||\"--\";\n"
-"  let n=0; PLG.forEach(p=>{ const on=!!P[p.id]; if(on) n++; const b=$(\"pb_\"+p.id); if(b){ b.textContent=on?\"Active\":\"Locked\"; b.classList.toggle(\"on\",on); } const u=$(\"pu_\"+p.id), k=$(\"pk_\"+p.id); if(u&&on) u.hidden=true; if(k) k.hidden=on||(u&&!u.hidden); });\n"
-"  const sp=$(\"sum_plugins\"); if(sp) sp.textContent=n?n+\" active\":\"\";\n"
-"  const m=st.mtx||{}, mtxOn=!!P.mtx; $(\"mtxHead\").hidden=!mtxOn; $(\"mtxSet\").hidden=!mtxOn;\n"
-"  if(mtxOn){ $(\"mtxMsg\").textContent=m.msg||\"\"; if(document.activeElement!==$(\"mtxOn\")) $(\"mtxOn\").checked=!!m.on;\n"
-"    if(document.activeElement!==$(\"mtxIp\")) $(\"mtxIp\").value=m.ip||\"\"; if(document.activeElement!==$(\"mtxAdr\")) $(\"mtxAdr\").value=m.adr||\"\";\n"
-"    const nn=m.model?16:8; segFill(\"segMtxIdx\",Array.from({length:nn},(_,i)=>[i+1,String(i+1)]),m.idx,v=>set(\"mtxidx=\"+v,(m.tgt?\"Output \":\"Zone \")+v));\n"
-"    [[\"segMtxModel\",m.model],[\"segMtxTgt\",m.tgt],[\"segMtxStep\",m.step],[\"segMtxMax\",m.max],[\"segMtxRec\",m.rec]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v))); }\n"
-"  const x=st.mix||{}, kinds=MIXK.map((k,i)=>[i,k[1],k[0]]).filter(k=>P[k[2]]), anyMix=kinds.length>0; $(\"mixHead\").hidden=!anyMix; $(\"mixSet\").hidden=!anyMix;\n"
-"  if(!anyMix) return;\n"
-"  $(\"mixMsg\").textContent=x.msg||\"\"; if(document.activeElement!==$(\"mixOn\")) $(\"mixOn\").checked=!!x.on;\n"
-"  segFill(\"segMixKind\",kinds.map(k=>[k[0],k[1]]),x.kind,(v,t)=>set(\"mixkind=\"+v,\"Desk: \"+t));\n"
-"  const qs=x.kind===5, ah=x.kind>=2&&x.kind<=4, osc=x.kind<=1; $(\"mixQsys\").hidden=!qs; $(\"mixTgtWrap\").hidden=qs; $(\"mixChWrap\").hidden=!ah; $(\"mixAdv\").hidden=!osc;\n"
-"  $(\"mixIpLbl\").textContent=qs?\"Core IP address\":x.kind===4?\"MixRack IP address\":\"Desk IP address\";\n"
-"  [[\"mixIp\",x.ip],[\"mixName\",x.name],[\"mixUser\",x.user],[\"mixAdr\",x.adr]].forEach(([id,v])=>{ if(document.activeElement!==$(id)) $(id).value=v||\"\"; });\n"
-"  const TN=[x.kind===4?\"Main\":\"Main LR\",\"DCA\",x.kind===2?\"Aux\":\"Bus\",\"Matrix\"], nlist=x.n||[1,0,0,0];\n"
-"  segFill(\"segMixTgt\",TN.map((t,i)=>[i,t]).filter(t=>nlist[t[0]]>0),x.tgt,(v,t)=>set(\"mixtgt=\"+v,\"Turns down: \"+t));\n"
-"  const cnt=nlist[x.tgt]||1; $(\"mixIdxWrap\").hidden=cnt<=1; segFill(\"segMixIdx\",Array.from({length:cnt},(_,i)=>[i+1,String(i+1)]),x.idx,v=>set(\"mixidx=\"+v,TN[x.tgt]+\" \"+v));\n"
-"  segFill(\"segMixCh\",Array.from({length:12},(_,i)=>[i+1,String(i+1)]),x.ch,v=>set(\"mixch=\"+v,\"MIDI channel \"+v));\n"
-"  [[\"segMixStep\",x.step],[\"segMixMax\",x.max],[\"segMixRec\",x.rec]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v)));\n"
-"  const H=[\"X32 / M32: the meter talks to the desk on UDP 10023. Works alongside X32-Edit and the apps.\",\"X-Air / MR: the meter talks to the desk on UDP 10024. Works alongside X-Air Edit and the apps.\",\n"
-"    \"SQ: set the desk's MIDI channel to match (Setup → Control → MIDI). The meter uses TCP 51325.\",\"Qu: set the desk's MIDI channel to match (Setup → Control → MIDI). The Qu allows one MIDI-over-network connection, so close MIDI Control apps.\",\n"
-"    \"dLive: enter the MixRack's IP and set the MIDI channel to match (Utility → Control → MIDI). The meter uses TCP 51325.\",\"Q-SYS: the meter uses the External Control Protocol (TCP 1702).\"];\n"
-"  $(\"mixHelp\").innerHTML=(H[x.kind]||\"\")+\" Uses the limit and average from <b>Limit alarm</b>. The meter and the desk must be on the same network (Settings → WiFi).\";\n"
+  "$(\"lidVal\").textContent=st.lid||\"--\";\n"
+  "let n=0; PLG.forEach(p=>{ const on=!!P[p.id]; if(on) n++; const b=$(\"pb_\"+p.id); if(b){ b.textContent=on?\"Active\":\"Locked\"; b.classList.toggle(\"on\",on); } const u=$(\"pu_\"+p.id), k=$(\"pk_\"+p.id); if(u&&on) u.hidden=true; if(k) k.hidden=on||(u&&!u.hidden); });\n"
+  "const sp=$(\"sum_plugins\"); if(sp) sp.textContent=n?n+\" active\":\"\";\n"
+  "const m=st.mtx||{}, mtxOn=!!P.mtx; $(\"mtxHead\").hidden=!mtxOn; $(\"mtxSet\").hidden=!mtxOn;\n"
+  "if(mtxOn){ $(\"mtxMsg\").textContent=m.msg||\"\"; if(document.activeElement!==$(\"mtxOn\")) $(\"mtxOn\").checked=!!m.on;\n"
+    "if(document.activeElement!==$(\"mtxIp\")) $(\"mtxIp\").value=m.ip||\"\"; if(document.activeElement!==$(\"mtxAdr\")) $(\"mtxAdr\").value=m.adr||\"\";\n"
+    "const nn=m.model?16:8; segFill(\"segMtxIdx\",Array.from({length:nn},(_,i)=>[i+1,String(i+1)]),m.idx,v=>set(\"mtxidx=\"+v,(m.tgt?\"Output \":\"Zone \")+v));\n"
+    "[[\"segMtxModel\",m.model],[\"segMtxTgt\",m.tgt],[\"segMtxStep\",m.step],[\"segMtxMax\",m.max],[\"segMtxRec\",m.rec]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v))); }\n"
+  "const x=st.mix||{}, kinds=MIXK.map((k,i)=>[i,k[1],k[0]]).filter(k=>P[k[2]]), anyMix=kinds.length>0; $(\"mixHead\").hidden=!anyMix; $(\"mixSet\").hidden=!anyMix;\n"
+  "if(!anyMix) return;\n"
+  "$(\"mixMsg\").textContent=x.msg||\"\"; if(document.activeElement!==$(\"mixOn\")) $(\"mixOn\").checked=!!x.on;\n"
+  "segFill(\"segMixKind\",kinds.map(k=>[k[0],k[1]]),x.kind,(v,t)=>set(\"mixkind=\"+v,\"Desk: \"+t));\n"
+  "const qs=x.kind===5, ah=x.kind>=2&&x.kind<=4, osc=x.kind<=1; $(\"mixQsys\").hidden=!qs; $(\"mixTgtWrap\").hidden=qs; $(\"mixChWrap\").hidden=!ah; $(\"mixAdv\").hidden=!osc;\n"
+  "$(\"mixIpLbl\").textContent=qs?\"Core IP address\":x.kind===4?\"MixRack IP address\":\"Desk IP address\";\n"
+  "[[\"mixIp\",x.ip],[\"mixName\",x.name],[\"mixUser\",x.user],[\"mixAdr\",x.adr]].forEach(([id,v])=>{ if(document.activeElement!==$(id)) $(id).value=v||\"\"; });\n"
+  "const TN=[x.kind===4?\"Main\":\"Main LR\",\"DCA\",x.kind===2?\"Aux\":\"Bus\",\"Matrix\"], nlist=x.n||[1,0,0,0];\n"
+  "segFill(\"segMixTgt\",TN.map((t,i)=>[i,t]).filter(t=>nlist[t[0]]>0),x.tgt,(v,t)=>set(\"mixtgt=\"+v,\"Turns down: \"+t));\n"
+  "const cnt=nlist[x.tgt]||1; $(\"mixIdxWrap\").hidden=cnt<=1; segFill(\"segMixIdx\",Array.from({length:cnt},(_,i)=>[i+1,String(i+1)]),x.idx,v=>set(\"mixidx=\"+v,TN[x.tgt]+\" \"+v));\n"
+  "segFill(\"segMixCh\",Array.from({length:12},(_,i)=>[i+1,String(i+1)]),x.ch,v=>set(\"mixch=\"+v,\"MIDI channel \"+v));\n"
+  "[[\"segMixStep\",x.step],[\"segMixMax\",x.max],[\"segMixRec\",x.rec]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v)));\n"
+  "const H=[\"X32 / M32: the meter talks to the desk on UDP 10023. Works alongside X32-Edit and the apps.\",\"X-Air / MR: the meter talks to the desk on UDP 10024. Works alongside X-Air Edit and the apps.\",\n"
+    "\"SQ: set the desk's MIDI channel to match (Setup → Control → MIDI). The meter uses TCP 51325.\",\"Qu: set the desk's MIDI channel to match (Setup → Control → MIDI). The Qu allows one MIDI-over-network connection, so close MIDI Control apps.\",\n"
+    "\"dLive: enter the MixRack's IP and set the MIDI channel to match (Utility → Control → MIDI). The meter uses TCP 51325.\",\"Q-SYS: the meter uses the External Control Protocol (TCP 1702).\"];\n"
+  "$(\"mixHelp\").innerHTML=(H[x.kind]||\"\")+\" Uses the limit and average from <b>Limit alarm</b>. The meter and the desk must be on the same network (Settings → WiFi).\";\n"
 "}\n"
 "$(\"lidCopy\").onclick=async()=>{ try{ await navigator.clipboard.writeText(st.lid); toast(\"Licence ID copied\"); }catch(e){ toast(st&&st.lid?st.lid:\"Not connected\"); } };\n"
 "async function setChecked(q,msg){ try{ const r=await fetch(\"/api/set?\"+q+pinQ(),{cache:\"no-store\"}); if(!r.ok){ toast(await r.text()); return; } st=await r.json(); render(); toast(st.denied?\"Locked: enter the PIN in Settings → General → Lock\":msg); }catch(e){ toast(\"Not connected\"); } }\n"
@@ -4829,110 +4847,110 @@ const char PAGE[] PROGMEM =
 "function safe(f){ try{ f(); }catch(e){ if(window.console) console.warn(e); } }   // one odd value never stops the rest of the page updating\n"
 "function render(){ safe(render2); }\n"
 "function render2(){\n"
-"  if(st){ safe(renderGate); safe(renderPlugins); safe(renderUpd); safe(renderLock); safe(renderSchedule); safe(renderAlerts); safe(renderMenu); if(st.logo!==logoSeen){ logoSeen=st.logo; safe(loadLogoPrev); } }\n"
-"  $(\"dot\").classList.toggle(\"ok\", ok);\n"
-"  $(\"conn\").textContent = ok ? (st&&st.standby ? \"Standby until \"+(st.next||\"--\") : \"Live\") : \"Not connected\";\n"
-"  $(\"meter\").classList.toggle(\"off\", !ok);\n"
-"  if(!st) return;\n"
-"  safe(renderGig);\n"
-"  if(!held){\n"
-"  $(\"wLbl\").textContent = W[st.w]; $(\"rLbl\").textContent = st.r>=3 ? \"Fast\" : R[st.r];\n"
-"  const big = $(\"db\"); const isNum = !st.calst && !st.micfault && !st.warm && !st.over; big.classList.toggle(\"word\", !isNum && !st.warm);\n"
-"  if(st.calst){ big.textContent = \"CAL\"; big.style.color=\"var(--ink)\"; $(\"unit\").textContent = st.calst==1?\"Fit the 94 dB calibrator…\":\"Measuring…\"; }\n"
-"  else if(st.micfault){ big.textContent=\"MIC FAULT\"; big.style.color=\"var(--red)\"; $(\"unit\").textContent=\"No signal from the mic. Check its 5 wires.\"; }\n"
-"  else if(st.warm){ big.textContent=\"--\"; big.style.color=\"var(--faint)\"; $(\"unit\").textContent=\"Starting…\"; }\n"
-"  else if(st.over){ big.textContent=\"OVER\"; big.style.color=\"var(--red)\"; $(\"unit\").textContent=\"Above the mic's range (~120 dB)\"; }\n"
-"  else { if(vis.db==null) big.textContent=f1(st.db); big.style.color=col(vis.db??st.db); $(\"unit\").textContent = \"dB SPL\"; }   // the number glides in frame()\n"
-"  const clip=st.clip&&!st.over&&!st.calst&&!st.warm&&!st.micfault; $(\"unit\").style.color=clip?\"var(--red)\":\"\";\n"
-"  if(clip) $(\"unit\").textContent=\"Mic clipping: very loud peaks (over about 120 dB) are being cut off\";\n"
-"  levelState();\n"
-"  $(\"max\").textContent = f1(st.max); $(\"leq\").textContent = f1(st.leq); $(\"time\").textContent = st.leqs?hms(st.leqs):\"--\";\n"
-"  if(st.stg){ const g=st.stg; $(\"stgCard\").hidden=!g.on; if(document.activeElement!==$(\"stgOn\")) $(\"stgOn\").checked=!!g.on;\n"
-"    $(\"stgA\").textContent=f1(g.a); $(\"stgC\").textContent=f1(g.c); $(\"stgT\").textContent=Math.floor(g.secs/60)+\":\"+String(g.secs%60).padStart(2,\"0\");\n"
-"    $(\"stgHead\").textContent=g.done?(\"Stage check \"+g.n+\": done\"):\"Stage check: measuring\"; $(\"stgHead\").style.color=g.done?\"var(--green)\":\"\"; }\n"
-"  }\n"
-"  if(st.theme!==undefined && Date.now()-lookPending>3000) applyLook(st.theme);\n"
-"  // battery: green with a bolt while charging (red until 20%), otherwise grey, amber under 30%, red when low\n"
-"  $(\"batWrap\").style.display = st.wired ? \"none\" : \"\";   // wired model: no battery\n"
-"  if(typeof st.batt!==\"number\") st.batt=0, st.battUnknown=true;\n"
-"  $(\"batt\").textContent = st.battUnknown ? \"--%\" : st.batt + \"%\";\n"
-"  $(\"batBolt\").style.display = st.chg ? \"\" : \"none\";\n"
-"  $(\"batFill\").setAttribute(\"width\", Math.max(1, 16*Math.min(100,Math.max(0,st.batt))/100));\n"
-"  $(\"batWrap\").style.color = st.chg ? (st.batt<20?\"var(--red)\":\"var(--green)\") : st.batt<15?\"var(--red)\":st.batt<30?\"var(--amber)\":\"var(--mute)\";\n"
-"  $(\"batWrap\").title = st.chg ? \"Charging\" : \"Battery\";\n"
-"  document.querySelectorAll(\"#segW button\").forEach(b=>b.classList.toggle(\"on\", +b.dataset.v===st.w));\n"
-"  if(st.r<3) lastResp=st.r;\n"
-"  document.querySelectorAll(\"#segR button\").forEach(b=>b.classList.toggle(\"on\", +b.dataset.v===(st.r<3?st.r:lastResp)));\n"
-"  document.querySelectorAll(\"#segScr button\").forEach(b=>b.classList.toggle(\"on\", st.r<3 ? b.dataset.v===\"lvl\" : +b.dataset.v===st.r));\n"
-"  if(st.wifiauto!==undefined) document.querySelectorAll(\"#segWofm button\").forEach(b=>b.classList.toggle(\"on\", +b.dataset.v===st.wifiauto));\n"
-"  if(document.activeElement!==$(\"bright\")) $(\"bright\").value = st.bright;\n"
-"  $(\"amber\").textContent = st.amber+\" dB\"; $(\"red\").textContent = st.red+\" dB\";\n"
-"  $(\"cal\").textContent = typeof st.cal===\"number\" ? (st.cal>=0?\"+\":\"\")+st.cal.toFixed(1) : \"--\";\n"
+  "if(st){ safe(renderGate); safe(renderPlugins); safe(renderUpd); safe(renderLock); safe(renderSchedule); safe(renderAlerts); safe(renderMenu); if(st.logo!==logoSeen){ logoSeen=st.logo; safe(loadLogoPrev); } }\n"
+  "$(\"dot\").classList.toggle(\"ok\", ok);\n"
+  "$(\"conn\").textContent = ok ? (st&&st.standby ? \"Standby until \"+(st.next||\"--\") : \"Live\") : \"Not connected\";\n"
+  "$(\"meter\").classList.toggle(\"off\", !ok);\n"
+  "if(!st) return;\n"
+  "safe(renderGig);\n"
+  "if(!held){\n"
+  "$(\"wLbl\").textContent = W[st.w]; $(\"rLbl\").textContent = st.r>=3 ? \"Fast\" : R[st.r];\n"
+  "const big = $(\"db\"); const isNum = !st.calst && !st.micfault && !st.warm && !st.over; big.classList.toggle(\"word\", !isNum && !st.warm);\n"
+  "if(st.calst){ big.textContent = \"CAL\"; big.style.color=\"var(--ink)\"; $(\"unit\").textContent = st.calst==1?\"Fit the 94 dB calibrator…\":\"Measuring…\"; }\n"
+  "else if(st.micfault){ big.textContent=\"MIC FAULT\"; big.style.color=\"var(--red)\"; $(\"unit\").textContent=\"No signal from the mic. Check its 5 wires.\"; }\n"
+  "else if(st.warm){ big.textContent=\"--\"; big.style.color=\"var(--faint)\"; $(\"unit\").textContent=\"Starting…\"; }\n"
+  "else if(st.over){ big.textContent=\"OVER\"; big.style.color=\"var(--red)\"; $(\"unit\").textContent=\"Above the mic's range (~120 dB)\"; }\n"
+  "else { if(vis.db==null) big.textContent=f1(st.db); big.style.color=col(vis.db??st.db); $(\"unit\").textContent = \"dB SPL\"; }   // the number glides in frame()\n"
+  "const clip=st.clip&&!st.over&&!st.calst&&!st.warm&&!st.micfault; $(\"unit\").style.color=clip?\"var(--red)\":\"\";\n"
+  "if(clip) $(\"unit\").textContent=\"Mic clipping: very loud peaks (over about 120 dB) are being cut off\";\n"
+  "levelState();\n"
+  "$(\"max\").textContent = f1(st.max); $(\"leq\").textContent = f1(st.leq); $(\"time\").textContent = st.leqs?hms(st.leqs):\"--\";\n"
+  "if(st.stg){ const g=st.stg; $(\"stgCard\").hidden=!g.on; if(document.activeElement!==$(\"stgOn\")) $(\"stgOn\").checked=!!g.on;\n"
+    "$(\"stgA\").textContent=f1(g.a); $(\"stgC\").textContent=f1(g.c); $(\"stgT\").textContent=Math.floor(g.secs/60)+\":\"+String(g.secs%60).padStart(2,\"0\");\n"
+    "$(\"stgHead\").textContent=g.done?(\"Stage check \"+g.n+\": done\"):\"Stage check: measuring\"; $(\"stgHead\").style.color=g.done?\"var(--green)\":\"\"; }\n"
+  "}\n"
+  "if(st.theme!==undefined && Date.now()-lookPending>3000) applyLook(st.theme);\n"
+  "// battery: green with a bolt while charging (red until 20%), otherwise grey, amber under 30%, red when low\n"
+  "$(\"batWrap\").style.display = st.wired ? \"none\" : \"\";   // wired model: no battery\n"
+  "if(typeof st.batt!==\"number\") st.batt=0, st.battUnknown=true;\n"
+  "$(\"batt\").textContent = st.battUnknown ? \"--%\" : st.batt + \"%\";\n"
+  "$(\"batBolt\").style.display = st.chg ? \"\" : \"none\";\n"
+  "$(\"batFill\").setAttribute(\"width\", Math.max(1, 16*Math.min(100,Math.max(0,st.batt))/100));\n"
+  "$(\"batWrap\").style.color = st.chg ? (st.batt<20?\"var(--red)\":\"var(--green)\") : st.batt<15?\"var(--red)\":st.batt<30?\"var(--amber)\":\"var(--mute)\";\n"
+  "$(\"batWrap\").title = st.chg ? \"Charging\" : \"Battery\";\n"
+  "document.querySelectorAll(\"#segW button\").forEach(b=>b.classList.toggle(\"on\", +b.dataset.v===st.w));\n"
+  "if(st.r<3) lastResp=st.r;\n"
+  "document.querySelectorAll(\"#segR button\").forEach(b=>b.classList.toggle(\"on\", +b.dataset.v===(st.r<3?st.r:lastResp)));\n"
+  "document.querySelectorAll(\"#segScr button\").forEach(b=>b.classList.toggle(\"on\", st.r<3 ? b.dataset.v===\"lvl\" : +b.dataset.v===st.r));\n"
+  "if(st.wifiauto!==undefined) document.querySelectorAll(\"#segWofm button\").forEach(b=>b.classList.toggle(\"on\", +b.dataset.v===st.wifiauto));\n"
+  "if(document.activeElement!==$(\"bright\")) $(\"bright\").value = st.bright;\n"
+  "$(\"amber\").textContent = st.amber+\" dB\"; $(\"red\").textContent = st.red+\" dB\";\n"
+  "$(\"cal\").textContent = typeof st.cal===\"number\" ? (st.cal>=0?\"+\":\"\")+st.cal.toFixed(1) : \"--\";\n"
 
-"  renderNet();\n"
+  "renderNet();\n"
 "}\n"
 "\n"
 "/* ---- gig mode ---- */\n"
 "const WIN=[\"1 min\",\"5 min\",\"15 min\"];\n"
 "function renderGig(){\n"
-"  const L=st.lim, ban=$(\"limBanner\");\n"
-"  if(L && L.on && L.st>0 && L.val!=null){\n"
-"    ban.hidden=false; ban.className=\"limbanner \"+(L.st===2?\"red\":\"amber\");\n"
-"    ban.textContent=(L.st===2?\"Over the limit: \":\"Near the limit: \")+(L.w===1?\"LCeq \":\"LAeq \")+(WIN[L.win]||\"\")+\" \"+L.val.toFixed(1)+\" dB (limit \"+L.db+\")\";\n"
-"  } else ban.hidden=true;\n"
-"  if(!held && st.roll){ let part=false;\n"
-"    for(let k=0;k<3;k++){ const p=!(st.rollfull||[])[k];          // not a full window yet: shown grey, explained underneath\n"
-"      for(const [id,v] of [[\"ra\"+k,st.roll[k][0]],[\"rc\"+k,st.roll[k][1]]]){ const e=$(id); e.textContent=f1(v); e.classList.toggle(\"part\",p&&v!==null); if(p&&v!==null) part=true; } }\n"
-"    $(\"rollNote\").hidden=!part; }\n"
+  "const L=st.lim, ban=$(\"limBanner\");\n"
+  "if(L && L.on && L.st>0 && L.val!=null){\n"
+    "ban.hidden=false; ban.className=\"limbanner \"+(L.st===2?\"red\":\"amber\");\n"
+    "ban.textContent=(L.st===2?\"Over the limit: \":\"Near the limit: \")+(L.w===1?\"LCeq \":\"LAeq \")+(WIN[L.win]||\"\")+\" \"+L.val.toFixed(1)+\" dB (limit \"+L.db+\")\";\n"
+  "} else ban.hidden=true;\n"
+  "if(!held && st.roll){ let part=false;\n"
+    "for(let k=0;k<3;k++){ const p=!(st.rollfull||[])[k];          // not a full window yet: shown grey, explained underneath\n"
+      "for(const [id,v] of [[\"ra\"+k,st.roll[k][0]],[\"rc\"+k,st.roll[k][1]]]){ const e=$(id); e.textContent=f1(v); e.classList.toggle(\"part\",p&&v!==null); if(p&&v!==null) part=true; } }\n"
+    "$(\"rollNote\").hidden=!part; }\n"
 
-"  if(!held && st.dose!==undefined){ const d=$(\"dose\"); d.textContent=st.dose.toFixed(st.dose<10?1:0)+\"%\"; d.style.color=st.dose>=100?\"var(--red)\":st.dose>=50?\"var(--amber)\":\"var(--ink)\"; }\n"
-"  if(st.log){ const sec=st.log.secs, h=Math.floor(sec/3600), m=Math.floor(sec/60)%60, s2=sec%60;\n"
-"    $(\"logInfo\").textContent = \"Logging for \"+(h? h+\" h \"+m+\" min\" : m? m+\" min \"+s2+\" s\" : s2+\" s\")+(st.log.marks?\", \"+st.log.marks+\" marker\"+(st.log.marks>1?\"s\":\"\"):\"\"); }\n"
-"  if(L){ if(document.activeElement!==$(\"limOn\")) $(\"limOn\").checked=L.on; $(\"limDb\").textContent=L.db+\" dB\"; $(\"limAmb\").textContent=(L.db-(L.gap||3))+\" dB\";\n"
-"    document.querySelectorAll(\"#segLimWin button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===L.win));\n"
-"    document.querySelectorAll(\"#segLimW button\").forEach(b=>b.classList.toggle(\"on\",(+b.dataset.v===1)===(L.w===1)));\n"
-"    renderVen(L);\n"
-"    const who=L.on&&L.db===100&&L.win===2&&L.w!==1; $(\"whoStd\").textContent=who?\"✓ Venue standard, 100 dB(A) over 15 min\":\"Use the venue standard (100 dB(A), 15 min)\"; $(\"whoStd\").classList.toggle(\"on\",who); }\n"
-"  if(st.ss){ if(document.activeElement!==$(\"ssOn\")) $(\"ssOn\").checked=st.ss.on; $(\"ssOpts\").hidden=!st.ss.on;\n"
-"    document.querySelectorAll(\".ssWk\").forEach(c=>{ if(document.activeElement!==c) c.checked=!!(st.ss.wake & +c.dataset.b); });\n"
-"    [[\"segSsSecs\",st.ss.secs],[\"segSsMode\",st.ss.mode]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v))); }\n"
+  "if(!held && st.dose!==undefined){ const d=$(\"dose\"); d.textContent=st.dose.toFixed(st.dose<10?1:0)+\"%\"; d.style.color=st.dose>=100?\"var(--red)\":st.dose>=50?\"var(--amber)\":\"var(--ink)\"; }\n"
+  "if(st.log){ const sec=st.log.secs, h=Math.floor(sec/3600), m=Math.floor(sec/60)%60, s2=sec%60;\n"
+    "$(\"logInfo\").textContent = \"Logging for \"+(h? h+\" h \"+m+\" min\" : m? m+\" min \"+s2+\" s\" : s2+\" s\")+(st.log.marks?\", \"+st.log.marks+\" marker\"+(st.log.marks>1?\"s\":\"\"):\"\"); }\n"
+  "if(L){ if(document.activeElement!==$(\"limOn\")) $(\"limOn\").checked=L.on; $(\"limDb\").textContent=L.db+\" dB\"; $(\"limAmb\").textContent=(L.db-(L.gap||3))+\" dB\";\n"
+    "document.querySelectorAll(\"#segLimWin button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===L.win));\n"
+    "document.querySelectorAll(\"#segLimW button\").forEach(b=>b.classList.toggle(\"on\",(+b.dataset.v===1)===(L.w===1)));\n"
+    "renderVen(L);\n"
+    "const who=L.on&&L.db===100&&L.win===2&&L.w!==1; $(\"whoStd\").textContent=who?\"✓ Venue standard, 100 dB(A) over 15 min\":\"Use the venue standard (100 dB(A), 15 min)\"; $(\"whoStd\").classList.toggle(\"on\",who); }\n"
+  "if(st.ss){ if(document.activeElement!==$(\"ssOn\")) $(\"ssOn\").checked=st.ss.on; $(\"ssOpts\").hidden=!st.ss.on;\n"
+    "document.querySelectorAll(\".ssWk\").forEach(c=>{ if(document.activeElement!==c) c.checked=!!(st.ss.wake & +c.dataset.b); });\n"
+    "[[\"segSsSecs\",st.ss.secs],[\"segSsMode\",st.ss.mode]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v))); }\n"
 "}\n"
 "let gigLog=null;\n"
 "async function loadLog(){\n"
-"  try{ const r=await fetch(\"/api/log.json\",{cache:\"no-store\"}); gigLog=await r.json(); drawGigChart(); }catch(e){}\n"
+  "try{ const r=await fetch(\"/api/log.json\",{cache:\"no-store\"}); gigLog=await r.json(); drawGigChart(); }catch(e){}\n"
 "}\n"
 "function drawGigChart(){\n"
-"  const c=$(\"gigChart\"), g=c.getContext(\"2d\"), w=c.width, h=c.height; g.clearRect(0,0,w,h);\n"
-"  const X0=62, lo=50, hi=120, y=v=>h-30-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*(h-44);\n"
-"  g.font=\"500 30px \"+cvFont(); g.fillStyle=cv(\"--mute\"); g.strokeStyle=cv(\"--rule\"); g.lineWidth=1;\n"
-"  for(const v of [60,80,100]){ g.beginPath(); g.moveTo(X0,y(v)); g.lineTo(w,y(v)); g.stroke(); g.fillText(v,4,y(v)+10); }\n"
-"  const pts=gigLog?gigLog.laeq.slice():[]; const live=gigLog&&gigLog.cur!==null&&gigLog.cur!==undefined;\n"
-"  if(live) pts.push(gigLog.cur);                       // the minute that's still building\n"
-"  if(!pts.length){ g.fillText(\"Logging has started. The chart appears in a second or two.\",50,h/2); return; }\n"
-"  const n=pts.length, span=Math.max(n-1,10), x=i=>X0+i/span*(w-X0-10);   // at least a 10-minute-wide view so early points start on the left\n"
-"  if(st&&st.lim&&st.lim.on){ g.setLineDash([8,8]); g.strokeStyle=cv(\"--red\"); g.beginPath(); g.moveTo(X0,y(st.lim.db)); g.lineTo(w,y(st.lim.db)); g.stroke(); g.setLineDash([]); }\n"
-"  g.lineWidth=4; g.lineJoin=\"round\";\n"
-"  for(let i=1;i<n;i++){ if(pts[i-1]==null||pts[i]==null) continue; const a=pts[i-1]/10, b=pts[i]/10;   // no reading: a gap\n"
-"    g.strokeStyle=st&&st.lim&&st.lim.on?(b>=st.lim.db?cv(\"--red\"):b>=st.lim.db-3?cv(\"--amber\"):cv(\"--green\")):(b>=st.red?cv(\"--red\"):b>=st.amber?cv(\"--amber\"):cv(\"--green\"));\n"
-"    g.beginPath(); g.moveTo(x(i-1),y(a)); g.lineTo(x(i),y(b)); g.stroke(); }\n"
-"  if(live){ const v=pts[n-1]/10; g.fillStyle=cv(\"--ink\"); g.beginPath(); g.arc(x(n-1),y(v),7,0,7); g.fill(); }\n"
-"  g.fillStyle=cv(\"--ink\"); g.font=\"500 28px \"+cvFont();\n"
-"  (gigLog.marks||[]).forEach(([sec,t],j)=>{ const i=Math.floor(sec/60)-gigLog.first; if(i<0||i>=n) return; const xx=x(Math.min(i,n-1));\n"
-"    g.fillStyle=cv(\"--faint\"); g.fillRect(xx-1,10,2,h-40); g.fillStyle=cv(\"--ink\"); g.fillText(t,Math.min(xx+6,w-g.measureText(t).width-2),32+(j%2)*28); });\n"
-"  const hrs=n/60; g.fillStyle=cv(\"--mute\"); g.font=\"500 28px \"+cvFont(); g.textAlign=\"right\"; g.fillText(hrs>=1?hrs.toFixed(1)+\" h\":n+\" min\",w-4,h-2); g.textAlign=\"left\";\n"
+  "const c=$(\"gigChart\"), g=c.getContext(\"2d\"), w=c.width, h=c.height; g.clearRect(0,0,w,h);\n"
+  "const X0=62, lo=50, hi=120, y=v=>h-30-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*(h-44);\n"
+  "g.font=\"500 30px \"+cvFont(); g.fillStyle=cv(\"--mute\"); g.strokeStyle=cv(\"--rule\"); g.lineWidth=1;\n"
+  "for(const v of [60,80,100]){ g.beginPath(); g.moveTo(X0,y(v)); g.lineTo(w,y(v)); g.stroke(); g.fillText(v,4,y(v)+10); }\n"
+  "const pts=gigLog?gigLog.laeq.slice():[]; const live=gigLog&&gigLog.cur!==null&&gigLog.cur!==undefined;\n"
+  "if(live) pts.push(gigLog.cur);                       // the minute that's still building\n"
+  "if(!pts.length){ g.fillText(\"Logging has started. The chart appears in a second or two.\",50,h/2); return; }\n"
+  "const n=pts.length, span=Math.max(n-1,10), x=i=>X0+i/span*(w-X0-10);   // at least a 10-minute-wide view so early points start on the left\n"
+  "if(st&&st.lim&&st.lim.on){ g.setLineDash([8,8]); g.strokeStyle=cv(\"--red\"); g.beginPath(); g.moveTo(X0,y(st.lim.db)); g.lineTo(w,y(st.lim.db)); g.stroke(); g.setLineDash([]); }\n"
+  "g.lineWidth=4; g.lineJoin=\"round\";\n"
+  "for(let i=1;i<n;i++){ if(pts[i-1]==null||pts[i]==null) continue; const a=pts[i-1]/10, b=pts[i]/10;   // no reading: a gap\n"
+    "g.strokeStyle=st&&st.lim&&st.lim.on?(b>=st.lim.db?cv(\"--red\"):b>=st.lim.db-3?cv(\"--amber\"):cv(\"--green\")):(b>=st.red?cv(\"--red\"):b>=st.amber?cv(\"--amber\"):cv(\"--green\"));\n"
+    "g.beginPath(); g.moveTo(x(i-1),y(a)); g.lineTo(x(i),y(b)); g.stroke(); }\n"
+  "if(live){ const v=pts[n-1]/10; g.fillStyle=cv(\"--ink\"); g.beginPath(); g.arc(x(n-1),y(v),7,0,7); g.fill(); }\n"
+  "g.fillStyle=cv(\"--ink\"); g.font=\"500 28px \"+cvFont();\n"
+  "(gigLog.marks||[]).forEach(([sec,t],j)=>{ const i=Math.floor(sec/60)-gigLog.first; if(i<0||i>=n) return; const xx=x(Math.min(i,n-1));\n"
+    "g.fillStyle=cv(\"--faint\"); g.fillRect(xx-1,10,2,h-40); g.fillStyle=cv(\"--ink\"); g.fillText(t,Math.min(xx+6,w-g.measureText(t).width-2),32+(j%2)*28); });\n"
+  "const hrs=n/60; g.fillStyle=cv(\"--mute\"); g.font=\"500 28px \"+cvFont(); g.textAlign=\"right\"; g.fillText(hrs>=1?hrs.toFixed(1)+\" h\":n+\" min\",w-4,h-2); g.textAlign=\"left\";\n"
 "}\n"
 "let timeSent=false;\n"
 "function tzPosix(){                         // this phone's time zone as a rule the meter understands (daylight saving included)\n"
-"  const z=(Intl.DateTimeFormat().resolvedOptions().timeZone||\"\");\n"
-"  const E=\"AEST-10AEDT,M10.1.0,M4.1.0/3\", C=\"ACST-9:30ACDT,M10.1.0,M4.1.0/3\";\n"
-"  const AU={\"Australia/Brisbane\":\"AEST-10\",\"Australia/Lindeman\":\"AEST-10\",\"Australia/Sydney\":E,\"Australia/Melbourne\":E,\"Australia/Canberra\":E,\n"
-"    \"Australia/ACT\":E,\"Australia/NSW\":E,\"Australia/Victoria\":E,\"Australia/Hobart\":E,\"Australia/Tasmania\":E,\"Australia/Currie\":E,\n"
-"    \"Australia/Adelaide\":C,\"Australia/South\":C,\"Australia/Broken_Hill\":C,\"Australia/Darwin\":\"ACST-9:30\",\"Australia/North\":\"ACST-9:30\",\n"
-"    \"Australia/Perth\":\"AWST-8\",\"Australia/West\":\"AWST-8\",\"Australia/Eucla\":\"<+0845>-8:45\",\"Australia/Lord_Howe\":\"<+1030>-10:30<+11>-11,M10.1.0,M4.1.0\",\n"
-"    \"Pacific/Auckland\":\"NZST-12NZDT,M9.5.0,M4.1.0/3\"};\n"
-"  if(AU[z]) return AU[z];\n"
-"  const o=-new Date().getTimezoneOffset(), a=Math.abs(o), hh=Math.floor(a/60), mm=a%60, p2=n=>String(n).padStart(2,\"0\");\n"
-"  return \"<\"+(o>=0?\"+\":\"-\")+p2(hh)+p2(mm)+\">\"+(o>=0?\"-\":\"+\")+hh+(mm?\":\"+p2(mm):\"\");\n"
+  "const z=(Intl.DateTimeFormat().resolvedOptions().timeZone||\"\");\n"
+  "const E=\"AEST-10AEDT,M10.1.0,M4.1.0/3\", C=\"ACST-9:30ACDT,M10.1.0,M4.1.0/3\";\n"
+  "const AU={\"Australia/Brisbane\":\"AEST-10\",\"Australia/Lindeman\":\"AEST-10\",\"Australia/Sydney\":E,\"Australia/Melbourne\":E,\"Australia/Canberra\":E,\n"
+    "\"Australia/ACT\":E,\"Australia/NSW\":E,\"Australia/Victoria\":E,\"Australia/Hobart\":E,\"Australia/Tasmania\":E,\"Australia/Currie\":E,\n"
+    "\"Australia/Adelaide\":C,\"Australia/South\":C,\"Australia/Broken_Hill\":C,\"Australia/Darwin\":\"ACST-9:30\",\"Australia/North\":\"ACST-9:30\",\n"
+    "\"Australia/Perth\":\"AWST-8\",\"Australia/West\":\"AWST-8\",\"Australia/Eucla\":\"<+0845>-8:45\",\"Australia/Lord_Howe\":\"<+1030>-10:30<+11>-11,M10.1.0,M4.1.0\",\n"
+    "\"Pacific/Auckland\":\"NZST-12NZDT,M9.5.0,M4.1.0/3\"};\n"
+  "if(AU[z]) return AU[z];\n"
+  "const o=-new Date().getTimezoneOffset(), a=Math.abs(o), hh=Math.floor(a/60), mm=a%60, p2=n=>String(n).padStart(2,\"0\");\n"
+  "return \"<\"+(o>=0?\"+\":\"-\")+p2(hh)+p2(mm)+\">\"+(o>=0?\"-\":\"+\")+hh+(mm?\":\"+p2(mm):\"\");\n"
 "}\n"
 "async function sendTime(){ if(timeSent||!ok) return; timeSent=true; try{ await fetch(\"/api/time?t=\"+Date.now()+\"&tz=\"+(-new Date().getTimezoneOffset())+\"&tzp=\"+encodeURIComponent(tzPosix())+pinQ(),{cache:\"no-store\"}); }catch(e){ timeSent=false; } }\n"
 "setInterval(()=>{ sendTime(); if(!document.querySelector('.card[data-tab=\"gig\"]').hidden) loadLog(); },5000); setTimeout(()=>{ sendTime(); loadLog(); },1500);\n"
@@ -4942,45 +4960,45 @@ const char PAGE[] PROGMEM =
 "$(\"resetGig\").onclick=()=>{ $(\"resetConfirm\").hidden=false; $(\"resetGig\").hidden=true; $(\"resetConfirm\").scrollIntoView({block:\"nearest\",behavior:\"smooth\"}); };\n"
 "$(\"resetNo\").onclick=()=>{ $(\"resetConfirm\").hidden=true; $(\"resetGig\").hidden=false; };\n"
 "$(\"resetYes\").onclick=async()=>{ $(\"resetConfirm\").hidden=true; $(\"resetGig\").hidden=false;\n"
-"  hist=[]; gigLog=null; await set(\"newlog=1&reset=1\",\"Gig reset. Logging again now\"); timeSent=false; drawGigChart(); setTimeout(()=>{ sendTime(); loadLog(); logsKey=\"\"; loadSavedLogs(); },1200); };\n"
+  "if(!await set(\"newlog=1&reset=1\",\"Gig reset. Logging again now\")) return; hist=[]; gigLog=null; timeSent=false; drawGigChart(); setTimeout(()=>{ sendTime(); loadLog(); logsKey=\"\"; loadSavedLogs(); },1200); };\n"
 "$(\"dlCsv\").onclick=async(e)=>{ e.preventDefault(); const P=window.parent!==window&&window.parent.PocketSim; if(!P){ gigView(\"/api/log.csv\", csvName(st&&st.log&&st.log.t0), \"This gig\", $(\"dlCsv\")); return; }\n"
-"  const txt=P.csv(); const v=document.createElement(\"div\"); v.className=\"csvview\"; const pre=document.createElement(\"pre\"); pre.textContent=txt+\"\\n(Simulator: on the real meter this downloads as a spreadsheet file. Tap to close.)\"; v.append(pre); v.onclick=()=>v.remove(); document.body.append(v); };\n"
+  "const txt=P.csv(); const v=document.createElement(\"div\"); v.className=\"csvview\"; const pre=document.createElement(\"pre\"); pre.textContent=txt+\"\\n(Simulator: on the real meter this downloads as a spreadsheet file. Tap to close.)\"; v.append(pre); v.onclick=()=>v.remove(); document.body.append(v); };\n"
 "const pend={};                      // quick taps on a stepper build on each other, not on the last reply\n"
 "function stepVal(k,cur,d,lo,hi){ const p=pend[k];\n"
-"  const live=p&&Date.now()-p.t<2500&&(cur===p.from||((cur-p.from)*(p.v-p.from)>0&&Math.abs(cur-p.from)<=Math.abs(p.v-p.from)));   // replies still catching up\n"
-"  const base=live?p.v:cur, v=Math.max(lo,Math.min(hi,Math.round((base+d)*10)/10)); pend[k]={v,from:live?p.from:cur,t:Date.now()}; return v; }\n"
+  "const live=p&&Date.now()-p.t<2500&&(cur===p.from||((cur-p.from)*(p.v-p.from)>0&&Math.abs(cur-p.from)<=Math.abs(p.v-p.from)));   // replies still catching up\n"
+  "const base=live?p.v:cur, v=Math.max(lo,Math.min(hi,Math.round((base+d)*10)/10)); pend[k]={v,from:live?p.from:cur,t:Date.now()}; return v; }\n"
 "$(\"limOn\").onchange=e=>set(\"limOn=\"+(e.target.checked?1:0), e.target.checked?\"Limit alarm on\":\"Limit alarm off\");\n"
 "$(\"stgOn\").onchange=e=>set(\"stgOn=\"+(e.target.checked?1:0), e.target.checked?\"Stage check on: 5 min LAeq and LCeq\":\"Stage check off\");\n"
 "document.querySelectorAll(\"[data-g]\").forEach(b=>b.onclick=()=>{ if(!st||!st.lim) return; const db=(pend.limDb&&Date.now()-pend.limDb.t<2500)?pend.limDb.v:st.lim.db;\n"
-"  const a=stepVal(\"limAmb\",db-(st.lim.gap||3),+b.dataset.g,db-20,db-1);\n"
-"  set(\"limAmb=\"+a,\"Amber from \"+a+\" dB\"); });\n"
+  "const a=stepVal(\"limAmb\",db-(st.lim.gap||3),+b.dataset.g,db-20,db-1);\n"
+  "set(\"limAmb=\"+a,\"Amber from \"+a+\" dB\"); });\n"
 "document.querySelectorAll(\"[data-l]\").forEach(b=>b.onclick=()=>{ if(!st||!st.lim) return; const v=stepVal(\"limDb\",st.lim.db,+b.dataset.l,60,125); delete pend.limAmb; set(\"limDb=\"+v,\"Limit \"+v+\" dB\"); });\n"
 "document.querySelectorAll(\"#segLimWin button\").forEach(b=>b.onclick=()=>set(\"limWin=\"+b.dataset.v,\"Limit over \"+WIN[+b.dataset.v]));\n"
 "function venTxt(v){ return \"amber \"+(v.db-(v.gap||3))+\", red \"+v.db+\" dB(\"+(v.w===1?\"C\":\"A\")+\"), \"+WIN[v.win]; }\n"
 "let venSig=\"\";\n"
 "function venBase(L){ return { on: L.bon!=null?L.bon:L.on, db: L.bdb!=null?L.bdb:L.db }; }   // during an event: the normal limit\n"
 "function renderVen(L){ const vs=L.vens||[], a=L.ven, cur=vs[a], B=venBase(L);\n"
-"  const changed=!!cur&&(!B.on||cur.db!==B.db||cur.win!==L.win||cur.w!==(L.w===1?1:0)||(cur.gap||3)!==(L.gap||3));\n"
-"  $(\"venNow\").textContent=cur?(cur.n+(changed?\" (changed)\":\"\")):(vs.length?\"None picked\":\"None saved yet\");\n"
-"  $(\"venDelB\").hidden=!cur;\n"
-"  const box=$(\"venList\"), sig=JSON.stringify(vs);\n"
-"  if(sig!==venSig){ venSig=sig; box.innerHTML=\"\";                 // rebuilt only when the list itself changes\n"
-"    vs.forEach((v,i)=>{ const b=document.createElement(\"button\"); b.type=\"button\"; b.className=\"btn wide\";\n"
-"      b.style.textAlign=\"left\"; b.textContent=v.n+\"  \\u00b7  \"+venTxt(v);\n"
-"      b.onclick=()=>set(\"venUse=\"+i+\"&venName=\"+encodeURIComponent(v.n),\"Venue: \"+v.n+\", \"+venTxt(v)); box.appendChild(b); }); }\n"
-"  [...box.children].forEach((b,i)=>b.classList.toggle(\"on\",i===a&&!changed)); }\n"
+  "const changed=!!cur&&(!B.on||cur.db!==B.db||cur.win!==L.win||cur.w!==(L.w===1?1:0)||(cur.gap||3)!==(L.gap||3));\n"
+  "$(\"venNow\").textContent=cur?(cur.n+(changed?\" (changed)\":\"\")):(vs.length?\"None picked\":\"None saved yet\");\n"
+  "$(\"venDelB\").hidden=!cur;\n"
+  "const box=$(\"venList\"), sig=JSON.stringify(vs);\n"
+  "if(sig!==venSig){ venSig=sig; box.innerHTML=\"\";                 // rebuilt only when the list itself changes\n"
+    "vs.forEach((v,i)=>{ const b=document.createElement(\"button\"); b.type=\"button\"; b.className=\"btn wide\";\n"
+      "b.style.textAlign=\"left\"; b.textContent=v.n+\"  \\u00b7  \"+venTxt(v);\n"
+      "b.onclick=()=>set(\"venUse=\"+i+\"&venName=\"+encodeURIComponent(v.n),\"Venue: \"+v.n+\", \"+venTxt(v)); box.appendChild(b); }); }\n"
+  "[...box.children].forEach((b,i)=>b.classList.toggle(\"on\",i===a&&!changed)); }\n"
 "function cut20(t){ const out=[]; let n=0; for(const ch of Array.from(t)){ const b=new TextEncoder().encode(ch).length; if(n+b>20) break; out.push(ch); n+=b; } return out.join(\"\"); }   // 20 bytes, whole characters\n"
 "$(\"venSaveB\").onclick=async()=>{ if(!st||!st.lim) return; const vs=st.lim.vens||[], cur=vs[st.lim.ven];\n"
-"  const raw=prompt(\"Venue name (up to 20 letters; fewer with accents or emoji). Use an existing name to update it.\", cur?cur.n:\"\"); if(!raw||!raw.trim()) return;\n"
-"  const n=cut20(raw.trim()).trim(); if(!n) return;\n"
-"  if(vs.length>=8 && !vs.some(v=>v.n.toLowerCase()===n.toLowerCase())){ toast(\"8 venues already. Delete one first\"); return; }\n"
-"  if(!(await set(\"venSave=\"+encodeURIComponent(n),null))) return;\n"
-"  const got=(st.lim&&st.lim.vens||[]).find(v=>v.n.toLowerCase()===n.toLowerCase());\n"
-"  toast(got?\"Saved \"+got.n+\": amber \"+(got.db-(got.gap||3))+\", red \"+got.db+\" dB\":\"Couldn't save the venue\"); };\n"
+  "const raw=prompt(\"Venue name (up to 20 letters; fewer with accents or emoji). Use an existing name to update it.\", cur?cur.n:\"\"); if(!raw||!raw.trim()) return;\n"
+  "const n=cut20(raw.trim()).trim(); if(!n) return;\n"
+  "if(vs.length>=8 && !vs.some(v=>v.n.toLowerCase()===n.toLowerCase())){ toast(\"8 venues already. Delete one first\"); return; }\n"
+  "if(!(await set(\"venSave=\"+encodeURIComponent(n),null))) return;\n"
+  "const got=(st.lim&&st.lim.vens||[]).find(v=>v.n.toLowerCase()===n.toLowerCase());\n"
+  "toast(got?\"Saved \"+got.n+\": amber \"+(got.db-(got.gap||3))+\", red \"+got.db+\" dB\":\"Couldn't save the venue\"); };\n"
 "$(\"venDelB\").onclick=async()=>{ if(!st||!st.lim) return; const i=st.lim.ven, v=(st.lim.vens||[])[i]; if(!v) return;\n"
-"  if(!confirm(\"Delete the venue \"+v.n+\"? The limit stays as it is.\")) return;\n"
-"  if(!(await set(\"venDel=\"+i+\"&venName=\"+encodeURIComponent(v.n),null))) return;\n"
-"  toast((st.lim&&st.lim.vens||[]).some(x=>x.n===v.n)?\"Couldn't delete \"+v.n+\": the list changed, try again\":\"Deleted \"+v.n); };\n"
+  "if(!confirm(\"Delete the venue \"+v.n+\"? The limit stays as it is.\")) return;\n"
+  "if(!(await set(\"venDel=\"+i+\"&venName=\"+encodeURIComponent(v.n),null))) return;\n"
+  "toast((st.lim&&st.lim.vens||[]).some(x=>x.n===v.n)?\"Couldn't delete \"+v.n+\": the list changed, try again\":\"Deleted \"+v.n); };\n"
 "$(\"whoStd\").onclick=()=>set(\"limOn=1&limDb=100&limWin=2&limW=0\",\"Limit: 100 dB(A) over 15 min\");\n"
 "document.querySelectorAll(\"#segLimW button\").forEach(b=>b.onclick=()=>set(\"limW=\"+b.dataset.v,b.dataset.v===\"1\"?\"Limit in dB C\":\"Limit in dB A\"));\n"
 "$(\"ssOn\").onchange=()=>set(\"ss=\"+($(\"ssOn\").checked?1:0),$(\"ssOn\").checked?\"Screen saver on\":\"Screen stays on\");\n"
@@ -4990,184 +5008,185 @@ const char PAGE[] PROGMEM =
 "\n"
 "\n"
 "/* level graph: 20 readings a second from the meter, follows the level automatically.\n"
-"   Pinch to zoom (where your fingers are), drag sideways to look back, double-tap to go back to live. */\n"
+   "Pinch to zoom (where your fingers are), drag sideways to look back, double-tap to go back to live. */\n"
 "var gz={span:60, end:null, lo:null, hi:null, autoLo:40, autoHi:110, pinch:null, drag:null, tapAt:0, cols:false};\n"
 "var histLong=[];   // 10 hours, a high and a low every 10 seconds, from the meter\n"
 "const maxSpan=()=>st&&st.h10?36000:3600;\n"
 "function graphTitle(){ const s=Math.round(gz.span), hrs=Math.round(s/3600), hr=s>=3570, t = s<120 ? s+\" seconds\" : hr ? (hrs<=1?\"hour\":hrs+\" hours\") : Math.round(s/60)+\" minutes\";\n"
-"  $(\"graphTitle\").textContent = gz.end ? (hr&&hrs<=1?\"1 hour\":t)+\" · looking back\" : \"Last \"+t; if(window.spanSeg) spanSeg(); }\n"
+  "$(\"graphTitle\").textContent = gz.end ? (hr&&hrs<=1?\"1 hour\":t)+\" · looking back\" : \"Last \"+t; if(window.spanSeg) spanSeg(); }\n"
 "function graphLive(){ gz.end=null; graphTitle(); }\n"
 "function spanSeg(){ document.querySelectorAll(\"#segSpan button\").forEach(b=>b.classList.toggle(\"on\",Math.abs(+b.dataset.v-gz.span)<1)); }\n"
 
 "function drawGraph(){\n"
-"  const c=$(\"graph\"), dpr=window.devicePixelRatio||1, w=c.clientWidth||300, h=c.clientHeight||100, now=Date.now();\n"
-"  const bw=Math.round(w*dpr), bh=Math.round(h*dpr); if(c.width!==bw||c.height!==bh){ c.width=bw; c.height=bh; }   // drawn at the real screen size: sharp and never squashed\n"
-"  const g=c.getContext(\"2d\"); g.setTransform(dpr,0,0,dpr,0,0);\n"
-"  g.clearRect(0,0,w,h);\n"
-"  const span=gz.span*1000, R=gz.end||now, L=R-span, pb=16;\n"
-"  let a0=0, a1=hist.length; while(a0<a1){ const m=(a0+a1)>>1; if(hist[m].t<L-1000) a0=m+1; else a1=m; }   // jump straight to what is on screen\n"
-"  const pts=[], fine0=hist.length?hist[0].t:now;\n"
-"  if(L<fine0) for(const p of histLong){ if(p.t>=fine0) break; if(p.t>=L-20000 && p.t<=R) pts.push(p); }   // older than the last hour: the 10-hour history\n"
-"  for(let i=a0;i<hist.length && hist[i].t<=R;i++) pts.push(hist[i]);\n"
-"  if(!gz.end && pts.length && vis.fast!=null && st && !st.warm && !st.calst && !st.over && now-pts[pts.length-1].t<2000) pts.push({t:now, v:vis.fast});\n"
-"  // range: automatic (fits what's on screen, glides) unless pinched up/down\n"
-"  if(pts.length){ let mn=Infinity,mx=-Infinity; for(const p of pts){ if(p.t<L) continue; if(p.v<mn)mn=p.v; if(p.v>mx)mx=p.v; }\n"
-"    if(mn<=mx){ let tl=Math.floor((mn-4)/5)*5, th=Math.ceil((mx+4)/5)*5; if(th-tl<20){ const m=(tl+th)/2; tl=Math.floor((m-10)/5)*5; th=tl+20; }\n"
-"      tl=Math.max(10,tl); th=Math.min(140,Math.max(th,tl+20));\n"
-"      gz.autoLo+=(tl-gz.autoLo)*0.1; gz.autoHi+=(th-gz.autoHi)*0.1; } }\n"
-"  const lo=gz.lo??gz.autoLo, hi=gz.hi??gz.autoHi, gh=h-pb, y=v=>gh-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*gh;\n"
-"  const x=t=>w-(R-t)/span*w;\n"
-"  g.font=\"500 12px \"+cvFont(); g.lineWidth=1;\n"
-"  const step=(hi-lo)<=12?2:(hi-lo)<=30?5:(hi-lo)<=80?10:20;\n"
-"  for(let v=Math.ceil(lo/step)*step; v<=hi; v+=step){ if(y(v)<10) continue; g.strokeStyle=cv(\"--rule\"); g.beginPath(); g.moveTo(0,y(v)); g.lineTo(w,y(v)); g.stroke(); g.fillStyle=cv(\"--mute\"); g.fillText(v,3,y(v)-3); }\n"
-"  const ts=gz.span<=6?1:gz.span<=20?5:gz.span<=60?10:gz.span<=150?30:gz.span<=330?60:gz.span<=660?120:gz.span<=1800?300:gz.span<=3600?600:gz.span<=10800?1800:gz.span<=21600?3600:7200;     // time marks, counted back from now\n"
-"  g.fillStyle=cv(\"--faint\"); g.textAlign=\"center\";\n"
-"  for(let s=Math.ceil((now-R)/1000/ts)*ts; now-s*1000>=L; s+=ts){ if(s<=0) continue; const xx=x(now-s*1000); if(xx>w-4) continue;\n"
-"    g.strokeStyle=cv(\"--rule\"); g.globalAlpha=.5; g.beginPath(); g.moveTo(xx,0); g.lineTo(xx,gh); g.stroke(); g.globalAlpha=1;\n"
-"    if(xx>16 && xx<w-16) g.fillText(s<60?\"-\"+s+\"s\":s>=3600?\"-\"+(s%3600?(s/3600).toFixed(1):s/3600)+\"h\":(s%60?\"-\"+(s/60).toFixed(1)+\"m\":\"-\"+(s/60)+\"m\"),xx,h-3); }\n"
-"  g.textAlign=\"left\";\n"
-"  if(st){ for(const [v,cl] of [[st.amber,cv(\"--amber\")],[st.red,cv(\"--red\")]]){ if(v<lo||v>hi) continue; g.setLineDash([4,4]); g.strokeStyle=cl; g.globalAlpha=.6;\n"
-"    g.beginPath(); g.moveTo(0,y(v)); g.lineTo(w,y(v)); g.stroke(); g.setLineDash([]); g.globalAlpha=1; } }\n"
-"  if(pts.length<2) return;\n"
-"  const colr=v=>v>=st.red?cv(\"--red\"):v>=st.amber?cv(\"--amber\"):cv(\"--green\");\n"
-"  // zoomed out (more readings than pixels): one column per pixel showing its highest and lowest.\n"
-"  // The style only switches at clearly different zoom levels, and the columns are tied to the clock,\n"
-"  // so the graph doesn't flicker between styles or shimmer as it scrolls.\n"
-"  const pxMs=span/w;                                       // 2+ readings per pixel: columns; otherwise a line\n"
-"  if(!gz.cols && pxMs>110) gz.cols=true; else if(gz.cols && pxMs<75) gz.cols=false;\n"
-"  if(gz.cols){\n"
-"    const cols=new Map();\n"
-"    for(const p of pts){ const k=Math.floor(p.t/pxMs); const e=cols.get(k); if(!e) cols.set(k,[p.v,p.v,p.v,p.t]); else { if(p.v<e[0])e[0]=p.v; if(p.v>e[1])e[1]=p.v; e[2]=p.v; e[3]=p.t; } }\n"
-"    g.lineWidth=1.6; g.lineCap=\"butt\";\n"
-"    let prev=null, prevT=0;\n"
-"    for(const [k,e] of cols){ const xx=x((k+0.5)*pxMs);\n"
-"      let a=e[0], b=e[1]; if(prev!==null && e[3]-prevT<2000+pxMs){ if(prev<a)a=prev; if(prev>b)b=prev; }   // join to the column before: one unbroken trace\n"
-"      prev=e[2]; prevT=e[3]; if(xx<-2||xx>w+2) continue; const ya=y(a), yb=y(b);\n"
-"      g.strokeStyle=colr(b); g.beginPath(); g.moveTo(xx,Math.max(ya,yb+1.5)); g.lineTo(xx,yb); g.stroke(); }\n"
-"    return;\n"
-"  }\n"
-"  g.lineWidth=2; g.lineJoin=\"round\"; g.lineCap=\"round\";\n"
-"  for(let i=1;i<pts.length;i++){\n"
-"    const a=pts[i-1], b=pts[i]; if(b.t-a.t>2000) continue;\n"
-"    g.strokeStyle=colr(Math.max(a.v,b.v));\n"
-"    g.beginPath(); g.moveTo(x(a.t), y(a.v)); g.lineTo(x(b.t), y(b.v)); g.stroke();\n"
-"  }\n"
-"  if(gz.span<=10){ g.fillStyle=cv(\"--ink\"); for(const p of pts){ const xx=x(p.t); if(xx<0) continue; g.beginPath(); g.arc(xx,y(p.v),1.8,0,7); g.fill(); } }   // close in: show each reading\n"
+  "const c=$(\"graph\"), dpr=window.devicePixelRatio||1, w=c.clientWidth||300, h=c.clientHeight||100, now=Date.now();\n"
+  "const bw=Math.round(w*dpr), bh=Math.round(h*dpr); if(c.width!==bw||c.height!==bh){ c.width=bw; c.height=bh; }   // drawn at the real screen size: sharp and never squashed\n"
+  "const g=c.getContext(\"2d\"); g.setTransform(dpr,0,0,dpr,0,0);\n"
+  "g.clearRect(0,0,w,h);\n"
+  "const span=gz.span*1000, R=gz.end||now, L=R-span, pb=16;\n"
+  "let a0=0, a1=hist.length; while(a0<a1){ const m=(a0+a1)>>1; if(hist[m].t<L-1000) a0=m+1; else a1=m; }   // jump straight to what is on screen\n"
+  "const pts=[], fine0=hist.length?hist[0].t:now;\n"
+  "if(L<fine0) for(const p of histLong){ if(p.t>=fine0) break; if(p.t>=L-20000 && p.t<=R) pts.push(p); }   // older than the last hour: the 10-hour history\n"
+  "for(let i=a0;i<hist.length && hist[i].t<=R;i++) pts.push(hist[i]);\n"
+  "if(!gz.end && pts.length && vis.fast!=null && st && !st.warm && !st.calst && !st.over && now-pts[pts.length-1].t<2000) pts.push({t:now, v:vis.fast});\n"
+  "// range: automatic (fits what's on screen, glides) unless pinched up/down\n"
+  "if(pts.length){ let mn=Infinity,mx=-Infinity; for(const p of pts){ if(p.t<L) continue; if(p.v<mn)mn=p.v; if(p.v>mx)mx=p.v; }\n"
+    "if(mn<=mx){ let tl=Math.floor((mn-4)/5)*5, th=Math.ceil((mx+4)/5)*5; if(th-tl<20){ const m=(tl+th)/2; tl=Math.floor((m-10)/5)*5; th=tl+20; }\n"
+      "tl=Math.max(10,tl); th=Math.min(140,Math.max(th,tl+20));\n"
+      "gz.autoLo+=(tl-gz.autoLo)*0.1; gz.autoHi+=(th-gz.autoHi)*0.1; } }\n"
+  "const lo=gz.lo??gz.autoLo, hi=gz.hi??gz.autoHi, gh=h-pb, y=v=>gh-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*gh;\n"
+  "const x=t=>w-(R-t)/span*w;\n"
+  "g.font=\"500 12px \"+cvFont(); g.lineWidth=1;\n"
+  "const step=(hi-lo)<=12?2:(hi-lo)<=30?5:(hi-lo)<=80?10:20;\n"
+  "for(let v=Math.ceil(lo/step)*step; v<=hi; v+=step){ if(y(v)<10) continue; g.strokeStyle=cv(\"--rule\"); g.beginPath(); g.moveTo(0,y(v)); g.lineTo(w,y(v)); g.stroke(); g.fillStyle=cv(\"--mute\"); g.fillText(v,3,y(v)-3); }\n"
+  "const ts=gz.span<=6?1:gz.span<=20?5:gz.span<=60?10:gz.span<=150?30:gz.span<=330?60:gz.span<=660?120:gz.span<=1800?300:gz.span<=3600?600:gz.span<=10800?1800:gz.span<=21600?3600:7200;     // time marks, counted back from now\n"
+  "g.fillStyle=cv(\"--faint\"); g.textAlign=\"center\";\n"
+  "for(let s=Math.ceil((now-R)/1000/ts)*ts; now-s*1000>=L; s+=ts){ if(s<=0) continue; const xx=x(now-s*1000); if(xx>w-4) continue;\n"
+    "g.strokeStyle=cv(\"--rule\"); g.globalAlpha=.5; g.beginPath(); g.moveTo(xx,0); g.lineTo(xx,gh); g.stroke(); g.globalAlpha=1;\n"
+    "if(xx>16 && xx<w-16) g.fillText(s<60?\"-\"+s+\"s\":s>=3600?\"-\"+(s%3600?(s/3600).toFixed(1):s/3600)+\"h\":(s%60?\"-\"+(s/60).toFixed(1)+\"m\":\"-\"+(s/60)+\"m\"),xx,h-3); }\n"
+  "g.textAlign=\"left\";\n"
+  "if(st){ for(const [v,cl] of [[st.amber,cv(\"--amber\")],[st.red,cv(\"--red\")]]){ if(v<lo||v>hi) continue; g.setLineDash([4,4]); g.strokeStyle=cl; g.globalAlpha=.6;\n"
+    "g.beginPath(); g.moveTo(0,y(v)); g.lineTo(w,y(v)); g.stroke(); g.setLineDash([]); g.globalAlpha=1; } }\n"
+  "if(pts.length<2) return;\n"
+  "const colr=v=>v>=st.red?cv(\"--red\"):v>=st.amber?cv(\"--amber\"):cv(\"--green\");\n"
+  "// zoomed out (more readings than pixels): one column per pixel showing its highest and lowest.\n"
+  "// The style only switches at clearly different zoom levels, and the columns are tied to the clock,\n"
+  "// so the graph doesn't flicker between styles or shimmer as it scrolls.\n"
+  "const pxMs=span/w;                                       // 2+ readings per pixel: columns; otherwise a line\n"
+  "if(!gz.cols && pxMs>110) gz.cols=true; else if(gz.cols && pxMs<75) gz.cols=false;\n"
+  "if(gz.cols){\n"
+    "const cols=new Map();\n"
+    "for(const p of pts){ const k=Math.floor(p.t/pxMs); const e=cols.get(k); if(!e) cols.set(k,[p.v,p.v,p.v,p.t]); else { if(p.v<e[0])e[0]=p.v; if(p.v>e[1])e[1]=p.v; e[2]=p.v; e[3]=p.t; } }\n"
+    "g.lineWidth=1.6; g.lineCap=\"butt\";\n"
+    "let prev=null, prevT=0;\n"
+    "for(const [k,e] of cols){ const xx=x((k+0.5)*pxMs);\n"
+      "let a=e[0], b=e[1]; if(prev!==null && e[3]-prevT<2000+pxMs){ if(prev<a)a=prev; if(prev>b)b=prev; }   // join to the column before: one unbroken trace\n"
+      "prev=e[2]; prevT=e[3]; if(xx<-2||xx>w+2) continue; const ya=y(a), yb=y(b);\n"
+      "g.strokeStyle=colr(b); g.beginPath(); g.moveTo(xx,Math.max(ya,yb+1.5)); g.lineTo(xx,yb); g.stroke(); }\n"
+    "return;\n"
+  "}\n"
+  "g.lineWidth=2; g.lineJoin=\"round\"; g.lineCap=\"round\";\n"
+  "for(let i=1;i<pts.length;i++){\n"
+    "const a=pts[i-1], b=pts[i]; if(b.t-a.t>2000) continue;\n"
+    "g.strokeStyle=colr(Math.max(a.v,b.v));\n"
+    "g.beginPath(); g.moveTo(x(a.t), y(a.v)); g.lineTo(x(b.t), y(b.v)); g.stroke();\n"
+  "}\n"
+  "if(gz.span<=10){ g.fillStyle=cv(\"--ink\"); for(const p of pts){ const xx=x(p.t); if(xx<0) continue; g.beginPath(); g.arc(xx,y(p.v),1.8,0,7); g.fill(); } }   // close in: show each reading\n"
 "}\n"
 "(function(){\n"
-"  const c=$(\"graph\");\n"
-"  const d=(a,b,k)=>Math.max(12,Math.abs(a[k]-b[k]));\n"
-"  const oldest=()=>{ const m=Math.min(histLong.length?histLong[0].t:Infinity, hist.length?hist[0].t:Infinity); return m===Infinity?Date.now():m; };\n"
-"  const clampEnd=e=>{ const now=Date.now(); if(e==null) return null; e=Math.max(oldest()+gz.span*1000*0.5, e); return e>=now-250 ? null : e; };\n"
-"  c.addEventListener(\"touchstart\",e=>{\n"
-"    const r=c.getBoundingClientRect();\n"
-"    if(e.touches.length===2){ const [a,b]=e.touches;\n"
-"      const lo=gz.lo??gz.autoLo, hi=gz.hi??gz.autoHi, my=((a.clientY+b.clientY)/2-r.top)/(r.height-16), mx=((a.clientX+b.clientX)/2-r.left)/r.width;\n"
-"      const R=gz.end||Date.now();\n"
-"      gz.pinch={dx:d(a,b,\"clientX\"), dy:d(a,b,\"clientY\"), span:gz.span, lo, hi, mid:hi-my*(hi-lo), mx, tAt:R-(1-mx)*gz.span*1000,\n"
-"        vert:Math.abs(a.clientY-b.clientY)>Math.abs(a.clientX-b.clientX)};\n"
-"      gz.drag=null; e.preventDefault(); }\n"
-"    else if(e.touches.length===1){ const t=Date.now(), p=e.touches[0];\n"
-"      if(t-gz.tapAt<300){ gz.span=60; gz.lo=gz.hi=null; graphLive(); toast(\"Graph back to live\"); e.preventDefault(); }\n"
-"      gz.tapAt=t; gz.drag={x:p.clientX, end:gz.end||Date.now(), w:r.width}; }\n"
-"  },{passive:false});\n"
-"  c.addEventListener(\"touchmove\",e=>{\n"
-"    if(gz.pinch && e.touches.length===2){ e.preventDefault(); const P=gz.pinch, [a,b]=e.touches;\n"
-"      if(P.vert){ const k=P.dy/d(a,b,\"clientY\"), half=Math.max(3,Math.min(60,(P.hi-P.lo)/2*k));   // fingers apart up/down: zoom the dB scale\n"
-"        gz.lo=Math.max(0,P.mid-half); gz.hi=Math.min(150,gz.lo+2*half); }\n"
-"      else { gz.span=Math.max(3,Math.min(maxSpan(),P.span*P.dx/d(a,b,\"clientX\")));                    // apart sideways: zoom the time where your fingers are\n"
-"        gz.end=clampEnd(P.tAt+(1-P.mx)*gz.span*1000); graphTitle(); }\n"
-"      return; }\n"
-"    if(gz.drag && e.touches.length===1){ const dx=e.touches[0].clientX-gz.drag.x; if(Math.abs(dx)<4) return;   // drag sideways: look back in time\n"
-"      gz.end=clampEnd(gz.drag.end-dx/gz.drag.w*gz.span*1000); graphTitle(); }\n"
-"  },{passive:false});\n"
-"  c.addEventListener(\"touchend\",e=>{ if(e.touches.length<2) gz.pinch=null; if(!e.touches.length) gz.drag=null; });\n"
-"  c.addEventListener(\"wheel\",e=>{ if(!e.ctrlKey) return; e.preventDefault(); gz.span=Math.max(3,Math.min(maxSpan(),gz.span*Math.exp(e.deltaY*0.01))); graphTitle(); },{passive:false});   // trackpad pinch on a computer\n"
-"  graphTitle();\n"
-"  document.querySelectorAll(\"#segSpan button\").forEach(b=>b.onclick=()=>{ gz.span=+b.dataset.v; gz.lo=gz.hi=null; gz.end=null; graphTitle(); });\n"
+  "const c=$(\"graph\");\n"
+  "const d=(a,b,k)=>Math.max(12,Math.abs(a[k]-b[k]));\n"
+  "const oldest=()=>{ const m=Math.min(histLong.length?histLong[0].t:Infinity, hist.length?hist[0].t:Infinity); return m===Infinity?Date.now():m; };\n"
+  "const clampEnd=e=>{ const now=Date.now(); if(e==null) return null; e=Math.max(oldest()+gz.span*1000*0.5, e); return e>=now-250 ? null : e; };\n"
+  "c.addEventListener(\"touchstart\",e=>{\n"
+    "const r=c.getBoundingClientRect();\n"
+    "if(e.touches.length===2){ const [a,b]=e.touches;\n"
+      "const lo=gz.lo??gz.autoLo, hi=gz.hi??gz.autoHi, my=((a.clientY+b.clientY)/2-r.top)/(r.height-16), mx=((a.clientX+b.clientX)/2-r.left)/r.width;\n"
+      "const R=gz.end||Date.now();\n"
+      "gz.pinch={dx:d(a,b,\"clientX\"), dy:d(a,b,\"clientY\"), span:gz.span, lo, hi, mid:hi-my*(hi-lo), mx, tAt:R-(1-mx)*gz.span*1000,\n"
+        "vert:Math.abs(a.clientY-b.clientY)>Math.abs(a.clientX-b.clientX)};\n"
+      "gz.drag=null; e.preventDefault(); }\n"
+    "else if(e.touches.length===1){ const t=Date.now(), p=e.touches[0];\n"
+      "if(t-gz.tapAt<300){ gz.span=60; gz.lo=gz.hi=null; graphLive(); toast(\"Graph back to live\"); e.preventDefault(); }\n"
+      "gz.tapAt=t; gz.drag={x:p.clientX, end:gz.end||Date.now(), w:r.width}; }\n"
+  "},{passive:false});\n"
+  "c.addEventListener(\"touchmove\",e=>{\n"
+    "if(gz.pinch && e.touches.length===2){ e.preventDefault(); const P=gz.pinch, [a,b]=e.touches;\n"
+      "if(P.vert){ const k=P.dy/d(a,b,\"clientY\"), half=Math.max(3,Math.min(60,(P.hi-P.lo)/2*k));   // fingers apart up/down: zoom the dB scale\n"
+        "gz.lo=Math.max(0,P.mid-half); gz.hi=Math.min(150,gz.lo+2*half); }\n"
+      "else { gz.span=Math.max(3,Math.min(maxSpan(),P.span*P.dx/d(a,b,\"clientX\")));                    // apart sideways: zoom the time where your fingers are\n"
+        "gz.end=clampEnd(P.tAt+(1-P.mx)*gz.span*1000); graphTitle(); }\n"
+      "return; }\n"
+    "if(gz.drag && e.touches.length===1){ const dx=e.touches[0].clientX-gz.drag.x; if(Math.abs(dx)<4) return;   // drag sideways: look back in time\n"
+      "gz.end=clampEnd(gz.drag.end-dx/gz.drag.w*gz.span*1000); graphTitle(); }\n"
+  "},{passive:false});\n"
+  "c.addEventListener(\"touchend\",e=>{ if(e.touches.length<2) gz.pinch=null; if(!e.touches.length) gz.drag=null; });\n"
+  "c.addEventListener(\"wheel\",e=>{ if(!e.ctrlKey) return; e.preventDefault(); gz.span=Math.max(3,Math.min(maxSpan(),gz.span*Math.exp(e.deltaY*0.01))); graphTitle(); },{passive:false});   // trackpad pinch on a computer\n"
+  "graphTitle();\n"
+  "document.querySelectorAll(\"#segSpan button\").forEach(b=>b.onclick=()=>{ gz.span=+b.dataset.v; gz.lo=gz.hi=null; gz.end=null; graphTitle(); });\n"
 "})();\n"
 "/* 20 readings a second: the meter sends what it measured since the last update */\n"
 "var frSeq=0;\n"
 "function addReadings(){\n"
-"  if(!st || st.warm || st.calst || st.over) return;\n"
-"  const now=Date.now();\n"
-"  if(Array.isArray(st.fr) && typeof st.fseq===\"number\"){\n"
-"    let n = frSeq ? st.fseq-frSeq : 4; if(n<0||n>st.fr.length) n=Math.min(4,st.fr.length);\n"
-"    const k=st.fr.length; for(let i=k-n;i<k;i++) hist.push({t:now-(k-1-i)*50, v:st.fr[i]});\n"
-"    frSeq=st.fseq;\n"
-"  } else hist.push({t:now, v:st.fast});\n"
-"  if(hist.length>1 && hist[hist.length-1].t<hist[hist.length-2].t) hist.sort((a,b)=>a.t-b.t);\n"
+  "if(!st || st.warm || st.calst || st.over) return;\n"
+  "const now=Date.now();\n"
+  "if(Array.isArray(st.fr) && typeof st.fseq===\"number\"){\n"
+    "let n = frSeq ? st.fseq-frSeq : 4; if(n<0||n>st.fr.length) n=Math.min(4,st.fr.length);\n"
+    "const k=st.fr.length; for(let i=k-n;i<k;i++) hist.push({t:now-(k-1-i)*50, v:st.fr[i]});\n"
+    "frSeq=st.fseq;\n"
+  "} else hist.push({t:now, v:st.fast});\n"
+  "if(hist.length>1 && hist[hist.length-1].t<hist[hist.length-2].t) hist.sort((a,b)=>a.t-b.t);\n"
 "}\n"
 "\n"
 "/* smooth display: the phone gets a reading 5 times a second; this glides between them 60 times a second */\n"
 "function frame(){\n"
-"  requestAnimationFrame(frame);\n"
-"  if(!st || held || document.hidden) return;\n"
-"  const now=performance.now(), dt=Math.min(250, vis.at?now-vis.at:0); vis.at=now;\n"
-"  const k=1-Math.exp(-dt/120);\n"
-"  const live=ok && !st.warm && !st.micfault && !st.calst && !st.over;\n"
-"  if(vis.fast==null || !live){ vis.fast=st.fast; vis.db=st.db; vis.peak=st.peak; }\n"
-"  else { vis.fast+=(st.fast-vis.fast)*k; vis.db+=(st.db-vis.db)*k; vis.peak = st.peak>vis.peak ? st.peak : vis.peak+(st.peak-vis.peak)*k; }\n"
-"  drawRing(); drawLadder();\n"
-"  if(live && now-vis.numAt>=100){ vis.numAt=now; const big=$(\"db\"), t=f1(vis.db); if(big.textContent!==t) big.textContent=t; big.style.color=col(vis.db); }\n"
-"  const gr=$(\"graph\"); if(gr.offsetParent!==null) drawGraph();\n"
+  "requestAnimationFrame(frame);\n"
+  "if(!st || held || document.hidden) return;\n"
+  "const now=performance.now(), dt=Math.min(250, vis.at?now-vis.at:0); vis.at=now;\n"
+  "const k=1-Math.exp(-dt/120);\n"
+  "const live=ok && !st.warm && !st.micfault && !st.calst && !st.over;\n"
+  "if(vis.fast==null || !live){ vis.fast=st.fast; vis.db=st.db; vis.peak=st.peak; }\n"
+  "else { vis.fast+=(st.fast-vis.fast)*k; vis.db+=(st.db-vis.db)*k; vis.peak = st.peak>vis.peak ? st.peak : vis.peak+(st.peak-vis.peak)*k; }\n"
+  "drawRing(); drawLadder();\n"
+  "if(live && now-vis.numAt>=100){ vis.numAt=now; const big=$(\"db\"), t=f1(vis.db); if(big.textContent!==t) big.textContent=t; big.style.color=col(vis.db); }\n"
+  "const gr=$(\"graph\"); if(gr.offsetParent!==null) drawGraph();\n"
 "}\n"
 "requestAnimationFrame(frame);\n"
 "\n"
 "/* the meter keeps the last hour itself: fill in whatever the phone missed */\n"
 "let histLoadAt=0;\n"
 "async function loadMeterHist(){\n"
-"  if(Date.now()-histLoadAt<8000) return; histLoadAt=Date.now();\n"
-"  if(window.parent!==window && window.parent.PocketSim) return;\n"
-"  try{\n"
-"    const t0=performance.now(), r=await fetch(\"/api/hist\",{cache:\"no-store\"}); if(!r.ok) return;\n"
-"    const buf=await r.arrayBuffer(), lat=performance.now()-t0, d=new DataView(buf);\n"
-"    if(buf.byteLength<8) return; const n=d.getUint32(0,true), age=d.getUint32(4,true); if(!n||buf.byteLength<8+n*4) return;\n"
-"    const newest=Date.now()-age-lat/2, have=new Set(); for(const p of hist) have.add(Math.floor(p.t/1000));\n"
-"    const add=[];\n"
-"    for(let i=0;i<n;i++){ const hi=d.getInt16(8+i*2,true), lo=d.getInt16(8+n*2+i*2,true); if(hi<=0||lo<=0) continue;\n"
-"      const T=newest-(n-1-i)*1000; if(have.has(Math.floor((T-500)/1000))) continue;\n"
-"      add.push({t:T-750,v:lo/10},{t:T-250,v:hi/10}); }\n"
-"    if(add.length){ hist=add.concat(hist); hist.sort((a,b)=>a.t-b.t); if(add.length>40) toast(\"Graph filled in from the meter\"); }\n"
-"  }catch(e){}\n"
-"  loadLongHist();\n"
+  "if(Date.now()-histLoadAt<8000) return; histLoadAt=Date.now();\n"
+  "if(window.parent!==window && window.parent.PocketSim) return;\n"
+  "try{\n"
+    "const t0=performance.now(), r=await fetch(\"/api/hist\",{cache:\"no-store\"}); if(!r.ok) return;\n"
+    "const buf=await r.arrayBuffer(), lat=performance.now()-t0, d=new DataView(buf);\n"
+    "if(buf.byteLength<8) return; const n=d.getUint32(0,true), age=d.getUint32(4,true); if(!n||buf.byteLength<8+n*4) return;\n"
+    "const newest=Date.now()-age-lat/2, have=new Set(); for(const p of hist) have.add(Math.floor(p.t/1000));\n"
+    "const add=[];\n"
+    "for(let i=0;i<n;i++){ const hi=d.getInt16(8+i*2,true), lo=d.getInt16(8+n*2+i*2,true); if(hi<=0||lo<=0) continue;\n"
+      "const T=newest-(n-1-i)*1000; if(have.has(Math.floor((T-500)/1000))) continue;\n"
+      "add.push({t:T-750,v:lo/10},{t:T-250,v:hi/10}); }\n"
+    "if(add.length){ hist=add.concat(hist); hist.sort((a,b)=>a.t-b.t); if(add.length>40) toast(\"Graph filled in from the meter\"); }\n"
+  "}catch(e){}\n"
+  "loadLongHist();\n"
 "}\n"
 "let longAt=0;\n"
 "async function loadLongHist(){   // 8MB meters: the last 10 hours, refreshed once a minute\n"
-"  if(!st||!st.h10||Date.now()-longAt<55000) return; longAt=Date.now();\n"
-"  try{ const t0=performance.now(), r=await fetch(\"/api/hist10\",{cache:\"no-store\"}); if(!r.ok) return;\n"
-"    const buf=await r.arrayBuffer(), lat=performance.now()-t0, d=new DataView(buf); if(buf.byteLength<8) return;\n"
-"    const n=d.getUint32(0,true), age=d.getUint32(4,true); if(!n||buf.byteLength<8+n*4) return;\n"
-"    const newest=Date.now()-age-lat/2, out=[];\n"
-"    for(let i=0;i<n;i++){ const hi=d.getInt16(8+i*2,true), lo=d.getInt16(8+n*2+i*2,true); if(hi<=0||lo<=0) continue;\n"
-"      const T=newest-(n-1-i)*10000; out.push({t:T-7500,v:lo/10},{t:T-2500,v:hi/10}); }\n"
-"    histLong=out;\n"
-"  }catch(e){}\n"
+  "if(!st||!st.h10||Date.now()-longAt<55000) return; longAt=Date.now();\n"
+  "try{ const t0=performance.now(), r=await fetch(\"/api/hist10\",{cache:\"no-store\"}); if(!r.ok) return;\n"
+    "const buf=await r.arrayBuffer(), lat=performance.now()-t0, d=new DataView(buf); if(buf.byteLength<8) return;\n"
+    "const n=d.getUint32(0,true), age=d.getUint32(4,true); if(!n||buf.byteLength<8+n*4) return;\n"
+    "const newest=Date.now()-age-lat/2, out=[];\n"
+    "for(let i=0;i<n;i++){ const hi=d.getInt16(8+i*2,true), lo=d.getInt16(8+n*2+i*2,true); if(hi<=0||lo<=0) continue;\n"
+      "const T=newest-(n-1-i)*10000; out.push({t:T-7500,v:lo/10},{t:T-2500,v:hi/10}); }\n"
+    "histLong=out;\n"
+  "}catch(e){}\n"
 "}\n"
 "async function call(path){\n"
 
-"  try{\n"
-"    const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),4000);\n"
-"    const r=await fetch(path,{cache:\"no-store\",signal:ctl.signal}); clearTimeout(t);\n"
-"    if(!r.ok) throw 0;\n"
-"    st=await r.json(); ok=true; if(Date.now()-lastOk>3000) setTimeout(loadMeterHist,300); lastOk=Date.now();   // just connected: fill the graph from the meter\n"
-"    addReadings(); const sl=$(\"spanLong\"); if(sl&&sl.hidden===!!st.h10) sl.hidden=!st.h10; if(st.h10) loadLongHist(); else if(gz.span>3600){ gz.span=3600; gz.lo=gz.hi=null; gz.end=null; graphTitle(); }\n"
-"    const cut=Date.now()-3601000; let k=0; while(k<hist.length && hist[k].t<cut) k++; if(k) hist.splice(0,k);   // an hour for the zoomable graph\n"
-"    return true;\n"
-"  }catch(e){ if(e&&e.name===\"AbortError\"||Date.now()-lastOk>6000) ok=false; return false; }\n"
+  "try{\n"
+    "const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),4000);\n"
+    "const r=await fetch(path,{cache:\"no-store\",signal:ctl.signal}); clearTimeout(t);\n"
+    "if(!r.ok) throw 0;\n"
+    "st=await r.json(); ok=true; if(Date.now()-lastOk>3000) setTimeout(loadMeterHist,300); lastOk=Date.now();   // just connected: fill the graph from the meter\n"
+    "addReadings(); const sl=$(\"spanLong\"); if(sl&&sl.hidden===!!st.h10) sl.hidden=!st.h10; if(st.h10) loadLongHist(); else if(gz.span>3600){ gz.span=3600; gz.lo=gz.hi=null; gz.end=null; graphTitle(); }\n"
+    "const cut=Date.now()-3601000; let k=0; while(k<hist.length && hist[k].t<cut) k++; if(k) hist.splice(0,k);   // an hour for the zoomable graph\n"
+    "return true;\n"
+  "}catch(e){ if(e&&e.name===\"AbortError\"||Date.now()-lastOk>6000) ok=false; return false; }\n"
 "}\n"
 "\n"
 "async function poll(){\n"
-"  if(!busy && !upd.sending){ busy=true; await call(\"/api/state\"); busy=false; render(); safe(renderSigns); }   // pause while the update is being sent\n"
-"  setTimeout(poll, 200);\n"
+  "if(!busy && !upd.sending){ busy=true; await call(\"/api/state\"); busy=false; render(); safe(renderSigns); }   // pause while the update is being sent\n"
+  "setTimeout(poll, 200);\n"
 "}\n"
 "\n"
 "function getPin(){ try{ return sessionStorage.getItem(\"pocketspl-pin\")||\"\"; }catch(e){ return window.__pin||\"\"; } }\n"
 "function savePin(v){ try{ if(v) sessionStorage.setItem(\"pocketspl-pin\",v); else sessionStorage.removeItem(\"pocketspl-pin\"); }catch(e){} window.__pin=v; }\n"
 "function pinQ(){ const v=getPin(); return v?\"&pin=\"+encodeURIComponent(v):\"\"; }\n"
 "async function set(q, msg){ const good=await call(\"/api/set?\"+q+pinQ()); render();\n"
-"  if(good && st.denied){ if(getPin()) savePin(\"\"); pinVerified=false; toast(st.pinwait?\"Too many wrong PINs: wait \"+st.pinwait+\" s\":\"Locked: enter the PIN in Settings → General → Lock\"); return false; }\n"
-"  if(msg!==null || !good) toast(good?(msg||\"Saved\"):\"Not connected\"); return good; }\n"
+  "if(good && st.logError){ toast(\"Log could not be saved. Gig continues.\"); return false; }\n"
+  "if(good && st.denied){ if(getPin()) savePin(\"\"); pinVerified=false; toast(st.pinwait?\"Too many wrong PINs: wait \"+st.pinwait+\" s\":\"Locked: enter the PIN in Settings → General → Lock\"); return false; }\n"
+  "if(msg!==null || !good) toast(good?(msg||\"Saved\"):\"Not connected\"); return good; }\n"
 "\n"
 "document.querySelectorAll(\"#segW button\").forEach(b=>b.onclick=()=>set(\"w=\"+b.dataset.v, W[b.dataset.v]));\n"
 "document.querySelectorAll(\"#segR button\").forEach(b=>b.onclick=()=>set(\"r=\"+b.dataset.v, R[b.dataset.v]+(b.dataset.v===\"2\"?\" (Leq restarted)\":\"\")));\n"
@@ -5182,95 +5201,95 @@ const char PAGE[] PROGMEM =
 "let savedKey=\"\";\n"
 "function bars(r){ return r>-55?\"▂▄▆█\":r>-67?\"▂▄▆\":r>-78?\"▂▄\":\"▂\"; }\n"
 "function renderNet(){\n"
-"  if(!st||!st.net) return; const n=st.net;\n"
-"  const sta=n.mode===\"sta\", joining=n.mode===\"joining\";\n"
-"  $(\"netDot\").classList.toggle(\"ok\", sta||n.mode===\"ap\");\n"
-"  $(\"netName\").textContent = sta ? n.ssid : joining ? \"Joining \"+n.ssid+\"…\" : n.mode===\"ap\" ? \"Meter's own WiFi (\"+n.apname+\")\" : \"WiFi off\";\n"
-"  $(\"netAddr\").textContent = n.ip ? \"http://\"+n.ip+(sta?\" or \"+n.mdns+\".local\":\"\") : \"\";\n"
-"  if(n.ip){ $(\"stageAddr\").textContent=\"http://\"+n.ip+\"/stage\"; $(\"stageAddr\").href=\"http://\"+n.ip+\"/stage\"; }\n"
-"  $(\"netMsg\").textContent = n.msg||\"\";\n"
-"  const showDone = sta && n.ap && n.phone;\n"
-"  $(\"netDone\").hidden=!showDone; if(showDone && gpage===\"add\") closePage();\n"
-"  if(showDone){ $(\"doneName\").textContent=n.ssid; $(\"doneName2\").textContent=n.ssid; $(\"doneIp\").textContent=\"http://\"+n.ip; $(\"doneMdns\").textContent=n.mdns+\".local\"; $(\"doneAp\").textContent=n.apname; }\n"
-"  $(\"apNow\").textContent=n.apname; $(\"apDefNote\").textContent=n.apdef?\" (password: pocketspl)\":\"\";\n"
-"  if(document.activeElement!==$(\"apNameIn\") && !$(\"apNameIn\").dataset.edited) $(\"apNameIn\").value=n.apname;\n"
-"  if(document.activeElement!==$(\"joinSaved\")) $(\"joinSaved\").checked=n.join;\n"
-"  const saved=n.saved||[]; const key=JSON.stringify(saved);\n"
-"  if(key!==savedKey){ savedKey=key; const L=$(\"savedList\"); L.innerHTML=\"\";\n"
-"    if(!saved.length){ L.innerHTML='<p class=\"note\">None yet. Go back and tap Add a network.</p>'; }\n"
-"    saved.forEach((net,i)=>{\n"
-"      const wrap=document.createElement(\"div\"); wrap.className=\"savedwrap\";\n"
-"      const d=document.createElement(\"div\"); d.className=\"item\";\n"
-"      const meta=document.createElement(\"div\"); meta.className=\"meta\";\n"
-"      const sp=document.createElement(\"span\"); sp.textContent=net.s;\n"
-"      const sm=document.createElement(\"small\"); sm.textContent=net.ip?\"Fixed address \"+net.ip:\"Automatic address (DHCP)\";\n"
-"      meta.append(sp,sm);\n"
-"      const acts=document.createElement(\"div\"); acts.className=\"acts\";\n"
-"      const ba=document.createElement(\"button\"); ba.className=\"btn small\"; ba.textContent=\"Address\";\n"
-"      const bf=document.createElement(\"button\"); bf.className=\"btn small\"; bf.textContent=\"Forget\";\n"
-"      bf.onclick=()=>netCall(\"forget=\"+i,\"Forgot \"+net.s);\n"
-"      ba.onclick=()=>{ if(wrap.querySelector(\".editor\")){ wrap.querySelector(\".editor\").remove(); return; }\n"
-"        const ed=document.createElement(\"div\"); ed.className=\"editor\";\n"
-"        const box=document.createElement(\"div\"); box.className=\"addr\"; ed.append(box);\n"
-"        const get=addrForm(box,\"e\"+i,net);\n"
-"        const sv=document.createElement(\"button\"); sv.className=\"btn wide primary\"; sv.textContent=\"Save address\";\n"
-"        sv.onclick=async()=>{ const a=get(); if(a===null) return;\n"
-"          await call(\"/api/net?setip=\"+i+\"&ip=\"+encodeURIComponent(a.ip)+\"&mask=\"+encodeURIComponent(a.mask)+\"&gw=\"+encodeURIComponent(a.gw)+pinQ());\n"
-"          render(); toast(st&&st.net&&st.net.msg?st.net.msg:\"Saved\"); };\n"
-"        const nt=document.createElement(\"p\"); nt.className=\"note\";\n"
-"        nt.textContent=\"If the meter is on this network now, it rejoins with the new address. Your phone may need the new address too.\";\n"
-"        ed.append(sv,nt); wrap.append(ed); };\n"
-"      acts.append(ba,bf); d.append(meta,acts); wrap.append(d); L.append(wrap); }); }\n"
+  "if(!st||!st.net) return; const n=st.net;\n"
+  "const sta=n.mode===\"sta\", joining=n.mode===\"joining\";\n"
+  "$(\"netDot\").classList.toggle(\"ok\", sta||n.mode===\"ap\");\n"
+  "$(\"netName\").textContent = sta ? n.ssid : joining ? \"Joining \"+n.ssid+\"…\" : n.mode===\"ap\" ? \"Meter's own WiFi (\"+n.apname+\")\" : \"WiFi off\";\n"
+  "$(\"netAddr\").textContent = n.ip ? \"http://\"+n.ip+(sta?\" or \"+n.mdns+\".local\":\"\") : \"\";\n"
+  "if(n.ip){ $(\"stageAddr\").textContent=\"http://\"+n.ip+\"/stage\"; $(\"stageAddr\").href=\"http://\"+n.ip+\"/stage\"; }\n"
+  "$(\"netMsg\").textContent = n.msg||\"\";\n"
+  "const showDone = sta && n.ap && n.phone;\n"
+  "$(\"netDone\").hidden=!showDone; if(showDone && gpage===\"add\") closePage();\n"
+  "if(showDone){ $(\"doneName\").textContent=n.ssid; $(\"doneName2\").textContent=n.ssid; $(\"doneIp\").textContent=\"http://\"+n.ip; $(\"doneMdns\").textContent=n.mdns+\".local\"; $(\"doneAp\").textContent=n.apname; }\n"
+  "$(\"apNow\").textContent=n.apname; $(\"apDefNote\").textContent=n.apdef?\" (password: pocketspl)\":\"\";\n"
+  "if(document.activeElement!==$(\"apNameIn\") && !$(\"apNameIn\").dataset.edited) $(\"apNameIn\").value=n.apname;\n"
+  "if(document.activeElement!==$(\"joinSaved\")) $(\"joinSaved\").checked=n.join;\n"
+  "const saved=n.saved||[]; const key=JSON.stringify(saved);\n"
+  "if(key!==savedKey){ savedKey=key; const L=$(\"savedList\"); L.innerHTML=\"\";\n"
+    "if(!saved.length){ L.innerHTML='<p class=\"note\">None yet. Go back and tap Add a network.</p>'; }\n"
+    "saved.forEach((net,i)=>{\n"
+      "const wrap=document.createElement(\"div\"); wrap.className=\"savedwrap\";\n"
+      "const d=document.createElement(\"div\"); d.className=\"item\";\n"
+      "const meta=document.createElement(\"div\"); meta.className=\"meta\";\n"
+      "const sp=document.createElement(\"span\"); sp.textContent=net.s;\n"
+      "const sm=document.createElement(\"small\"); sm.textContent=net.ip?\"Fixed address \"+net.ip:\"Automatic address (DHCP)\";\n"
+      "meta.append(sp,sm);\n"
+      "const acts=document.createElement(\"div\"); acts.className=\"acts\";\n"
+      "const ba=document.createElement(\"button\"); ba.className=\"btn small\"; ba.textContent=\"Address\";\n"
+      "const bf=document.createElement(\"button\"); bf.className=\"btn small\"; bf.textContent=\"Forget\";\n"
+      "bf.onclick=()=>netCall(\"forget=\"+i,\"Forgot \"+net.s);\n"
+      "ba.onclick=()=>{ if(wrap.querySelector(\".editor\")){ wrap.querySelector(\".editor\").remove(); return; }\n"
+        "const ed=document.createElement(\"div\"); ed.className=\"editor\";\n"
+        "const box=document.createElement(\"div\"); box.className=\"addr\"; ed.append(box);\n"
+        "const get=addrForm(box,\"e\"+i,net);\n"
+        "const sv=document.createElement(\"button\"); sv.className=\"btn wide primary\"; sv.textContent=\"Save address\";\n"
+        "sv.onclick=async()=>{ const a=get(); if(a===null) return;\n"
+          "await call(\"/api/net?setip=\"+i+\"&ip=\"+encodeURIComponent(a.ip)+\"&mask=\"+encodeURIComponent(a.mask)+\"&gw=\"+encodeURIComponent(a.gw)+pinQ());\n"
+          "render(); toast(st&&st.net&&st.net.msg?st.net.msg:\"Saved\"); };\n"
+        "const nt=document.createElement(\"p\"); nt.className=\"note\";\n"
+        "nt.textContent=\"If the meter is on this network now, it rejoins with the new address. Your phone may need the new address too.\";\n"
+        "ed.append(sv,nt); wrap.append(ed); };\n"
+      "acts.append(ba,bf); d.append(meta,acts); wrap.append(d); L.append(wrap); }); }\n"
 "}\n"
 "\n"
 "/* fixed / automatic address fields; returns a getter that gives {ip,mask,gw} or null if something's wrong */\n"
 "function validIp(v){ const p=v.split(\".\"); return p.length===4 && p.every(x=>/^\\d{1,3}$/.test(x) && +x<=255); }\n"
 "function addrForm(box,id,cur){\n"
-"  cur=cur||{};\n"
-"  box.innerHTML='<div class=\"seg\"><button type=\"button\" data-m=\"auto\">Automatic</button><button type=\"button\" data-m=\"fixed\">Fixed</button></div>'+\n"
-"    '<div class=\"fixed\">'+\n"
-"    '<label for=\"'+id+'ip\">Meter address</label><input id=\"'+id+'ip\" inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"192.168.1.50\">'+\n"
-"    '<label for=\"'+id+'mask\">Subnet mask</label><input id=\"'+id+'mask\" inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"255.255.255.0\">'+\n"
-"    '<label for=\"'+id+'gw\">Router (leave blank if there isn\\'t one)</label><input id=\"'+id+'gw\" inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"192.168.1.1\">'+\n"
-"    '<small>Pick an address no other device on that network is using. Your phone needs one in the same range too.</small></div>'+\n"
-"    '<small class=\"autonote\">Automatic works on most WiFi. Use Fixed when nothing on the network hands out addresses (no DHCP server).</small>';\n"
-"  const ip=box.querySelector(\"#\"+id+\"ip\"), mask=box.querySelector(\"#\"+id+\"mask\"), gw=box.querySelector(\"#\"+id+\"gw\"), fx=box.querySelector(\".fixed\");\n"
-"  ip.value=cur.ip||\"\"; mask.value=cur.mask||\"255.255.255.0\"; gw.value=cur.gw||\"\";\n"
-"  let mode=cur.ip?\"fixed\":\"auto\";\n"
-"  const btns=box.querySelectorAll(\".seg button\");\n"
-"  function show(){ btns.forEach(b=>b.classList.toggle(\"on\",b.dataset.m===mode)); fx.hidden=mode!==\"fixed\"; box.querySelector(\".autonote\").hidden=mode===\"fixed\"; }\n"
-"  btns.forEach(b=>b.onclick=()=>{ mode=b.dataset.m; show(); if(mode===\"fixed\") ip.focus(); });\n"
-"  show();\n"
-"  return ()=>{\n"
-"    if(mode===\"auto\") return {ip:\"\",mask:\"\",gw:\"\"};\n"
-"    const a={ip:ip.value.trim(),mask:mask.value.trim()||\"255.255.255.0\",gw:gw.value.trim()};\n"
-"    if(!validIp(a.ip)){ toast(\"Type the meter address like 192.168.1.50\"); ip.focus(); return null; }\n"
-"    if(!validIp(a.mask)){ toast(\"Type the subnet mask like 255.255.255.0\"); mask.focus(); return null; }\n"
-"    if(a.gw && !validIp(a.gw)){ toast(\"Type the router like 192.168.1.1, or leave it blank\"); gw.focus(); return null; }\n"
-"    if(a.ip.startsWith(\"192.168.4.\")){ toast(\"Use an address outside 192.168.4.x\"); ip.focus(); return null; }\n"
-"    return a;\n"
-"  };\n"
+  "cur=cur||{};\n"
+  "box.innerHTML='<div class=\"seg\"><button type=\"button\" data-m=\"auto\">Automatic</button><button type=\"button\" data-m=\"fixed\">Fixed</button></div>'+\n"
+    "'<div class=\"fixed\">'+\n"
+    "'<label for=\"'+id+'ip\">Meter address</label><input id=\"'+id+'ip\" inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"192.168.1.50\">'+\n"
+    "'<label for=\"'+id+'mask\">Subnet mask</label><input id=\"'+id+'mask\" inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"255.255.255.0\">'+\n"
+    "'<label for=\"'+id+'gw\">Router (leave blank if there isn\\'t one)</label><input id=\"'+id+'gw\" inputmode=\"decimal\" autocomplete=\"off\" placeholder=\"192.168.1.1\">'+\n"
+    "'<small>Pick an address no other device on that network is using. Your phone needs one in the same range too.</small></div>'+\n"
+    "'<small class=\"autonote\">Automatic works on most WiFi. Use Fixed when nothing on the network hands out addresses (no DHCP server).</small>';\n"
+  "const ip=box.querySelector(\"#\"+id+\"ip\"), mask=box.querySelector(\"#\"+id+\"mask\"), gw=box.querySelector(\"#\"+id+\"gw\"), fx=box.querySelector(\".fixed\");\n"
+  "ip.value=cur.ip||\"\"; mask.value=cur.mask||\"255.255.255.0\"; gw.value=cur.gw||\"\";\n"
+  "let mode=cur.ip?\"fixed\":\"auto\";\n"
+  "const btns=box.querySelectorAll(\".seg button\");\n"
+  "function show(){ btns.forEach(b=>b.classList.toggle(\"on\",b.dataset.m===mode)); fx.hidden=mode!==\"fixed\"; box.querySelector(\".autonote\").hidden=mode===\"fixed\"; }\n"
+  "btns.forEach(b=>b.onclick=()=>{ mode=b.dataset.m; show(); if(mode===\"fixed\") ip.focus(); });\n"
+  "show();\n"
+  "return ()=>{\n"
+    "if(mode===\"auto\") return {ip:\"\",mask:\"\",gw:\"\"};\n"
+    "const a={ip:ip.value.trim(),mask:mask.value.trim()||\"255.255.255.0\",gw:gw.value.trim()};\n"
+    "if(!validIp(a.ip)){ toast(\"Type the meter address like 192.168.1.50\"); ip.focus(); return null; }\n"
+    "if(!validIp(a.mask)){ toast(\"Type the subnet mask like 255.255.255.0\"); mask.focus(); return null; }\n"
+    "if(a.gw && !validIp(a.gw)){ toast(\"Type the router like 192.168.1.1, or leave it blank\"); gw.focus(); return null; }\n"
+    "if(a.ip.startsWith(\"192.168.4.\")){ toast(\"Use an address outside 192.168.4.x\"); ip.focus(); return null; }\n"
+    "return a;\n"
+  "};\n"
 "}\n"
 "const joinAddr=addrForm($(\"jAddr\"),\"j\",{});\n"
 "async function netCall(q,msg){ await call(\"/api/net?\"+q+pinQ()); render(); toast(st&&st.denied?\"Locked: enter the PIN in Settings → General → Lock\":msg); }\n"
 "function pick(name){ $(\"joinForm\").hidden=false; $(\"ssid\").value=name; $(\"pass\").value=\"\"; $(\"pass\").focus(); }\n"
 "$(\"scanBtn\").onclick=async()=>{ const b=$(\"scanBtn\"); b.textContent=\"Looking…\"; b.disabled=true;\n"
-"  try{ let j={scanning:true}, q=\"?start=1\";\n"
-"    for(let i=0;i<20&&j.scanning;i++){ if(i) await new Promise(r=>setTimeout(r,700)); const ctl=new AbortController(), tt=setTimeout(()=>ctl.abort(),4000);\n"
-"      const r=await fetch(\"/api/scan\"+q,{cache:\"no-store\",signal:ctl.signal}); clearTimeout(tt); if(!r.ok) throw 0; j=await r.json(); q=\"\"; }\n"
-"    if(!j.nets) throw 0; const L=$(\"scanList\"); L.innerHTML=\"\";\n"
-"    if(!j.nets.length) L.innerHTML='<p class=\"note\">Nothing found. Move closer to the router and try again.</p>';\n"
-"    j.nets.forEach(x=>{ const it=document.createElement(\"button\"); it.className=\"item\"; const sp=document.createElement(\"span\"); sp.textContent=x.s;\n"
-"      const sm=document.createElement(\"small\"); sm.textContent=(x.l?\"🔒 \":\"\")+bars(x.r); it.append(sp,sm); it.onclick=()=>pick(x.s); L.append(it); });\n"
-"  }catch(e){ $(\"scanList\").innerHTML=\"\"; toast(\"Couldn't search. Try again.\"); }\n"
-"  b.textContent=\"Find networks\"; b.disabled=false; };\n"
+  "try{ let j={scanning:true}, q=\"?start=1\";\n"
+    "for(let i=0;i<20&&j.scanning;i++){ if(i) await new Promise(r=>setTimeout(r,700)); const ctl=new AbortController(), tt=setTimeout(()=>ctl.abort(),4000);\n"
+      "const r=await fetch(\"/api/scan\"+q,{cache:\"no-store\",signal:ctl.signal}); clearTimeout(tt); if(!r.ok) throw 0; j=await r.json(); q=\"\"; }\n"
+    "if(!j.nets) throw 0; const L=$(\"scanList\"); L.innerHTML=\"\";\n"
+    "if(!j.nets.length) L.innerHTML='<p class=\"note\">Nothing found. Move closer to the router and try again.</p>';\n"
+    "j.nets.forEach(x=>{ const it=document.createElement(\"button\"); it.className=\"item\"; const sp=document.createElement(\"span\"); sp.textContent=x.s;\n"
+      "const sm=document.createElement(\"small\"); sm.textContent=(x.l?\"🔒 \":\"\")+bars(x.r); it.append(sp,sm); it.onclick=()=>pick(x.s); L.append(it); });\n"
+  "}catch(e){ $(\"scanList\").innerHTML=\"\"; toast(\"Couldn't search. Try again.\"); }\n"
+  "b.textContent=\"Find networks\"; b.disabled=false; };\n"
 "$(\"manual\").onclick=e=>{ e.preventDefault(); pick(\"\"); $(\"ssid\").focus(); };\n"
 "$(\"showPw\").onclick=()=>{ const p=$(\"pass\"); p.type=p.type===\"password\"?\"text\":\"password\"; $(\"showPw\").textContent=p.type===\"password\"?\"Show\":\"Hide\"; };\n"
 "$(\"joinBtn\").onclick=async()=>{ const s=$(\"ssid\").value.trim(); if(!s){ toast(\"Type the network name\"); return; }\n"
-"  const a=joinAddr(); if(a===null) return;\n"
-"  await call(\"/api/join?ssid=\"+encodeURIComponent(s)+\"&pass=\"+encodeURIComponent($(\"pass\").value)+\"&ip=\"+encodeURIComponent(a.ip)+\"&mask=\"+encodeURIComponent(a.mask)+\"&gw=\"+encodeURIComponent(a.gw)+pinQ());\n"
-"  render(); toast(\"Joining \"+s+(a.ip?\" at \"+a.ip:\"\")+\"…\");\n"
-"  $(\"joinForm\").hidden=true; $(\"scanList\").innerHTML=\"\"; };\n"
+  "const a=joinAddr(); if(a===null) return;\n"
+  "await call(\"/api/join?ssid=\"+encodeURIComponent(s)+\"&pass=\"+encodeURIComponent($(\"pass\").value)+\"&ip=\"+encodeURIComponent(a.ip)+\"&mask=\"+encodeURIComponent(a.mask)+\"&gw=\"+encodeURIComponent(a.gw)+pinQ());\n"
+  "render(); toast(\"Joining \"+s+(a.ip?\" at \"+a.ip:\"\")+\"…\");\n"
+  "$(\"joinForm\").hidden=true; $(\"scanList\").innerHTML=\"\"; };\n"
 "$(\"joinSaved\").onchange=e=>netCall(\"join=\"+(e.target.checked?1:0), e.target.checked?\"Will join saved networks\":\"Will use its own WiFi\");\n"
 "$(\"netFinish\").onclick=()=>netCall(\"finish=1\",\"Meter's own WiFi switching off\");\n"
 "\n"
@@ -5279,18 +5298,18 @@ const char PAGE[] PROGMEM =
 "$(\"apNameIn\").oninput=()=>{ $(\"apNameIn\").dataset.edited=\"1\"; };\n"
 "$(\"apShow\").onclick=()=>{ const p=$(\"apPassIn\"); p.type=p.type===\"password\"?\"text\":\"password\"; $(\"apShow\").textContent=p.type===\"password\"?\"Show\":\"Hide\"; };\n"
 "$(\"apSave\").onclick=async()=>{\n"
-"  const name=$(\"apNameIn\").value.trim(), pw=$(\"apPassIn\").value;\n"
-"  if(name.length<1||name.length>32){ toast(\"Name: 1 to 32 characters\"); return; }\n"
-"  if(pw && (pw.length<8||pw.length>63)){ toast(\"Password: 8 to 63 characters\"); return; }\n"
-"  if(/[^\\x20-\\x7e]/.test(name+pw)){ toast(\"Use plain letters, numbers and symbols\"); return; }\n"
-"  const onAp = st && st.net && st.net.mode!==\"sta\";\n"
-"  if(onAp && !confirm(\"Your phone will drop off the meter. Then join \\\"\"+name+\"\\\"\"+(pw?\" with the new password\":\"\")+\" and open http://192.168.4.1 again. Save?\")) return;\n"
-"  await set(\"apname=\"+encodeURIComponent(name)+(pw?\"&appass=\"+encodeURIComponent(pw):\"\"), \"Saved: \"+name);\n"
-"  $(\"apPassIn\").value=\"\"; delete $(\"apNameIn\").dataset.edited;\n"
+  "const name=$(\"apNameIn\").value.trim(), pw=$(\"apPassIn\").value;\n"
+  "if(name.length<1||name.length>32){ toast(\"Name: 1 to 32 characters\"); return; }\n"
+  "if(pw && (pw.length<8||pw.length>63)){ toast(\"Password: 8 to 63 characters\"); return; }\n"
+  "if(/[^\\x20-\\x7e]/.test(name+pw)){ toast(\"Use plain letters, numbers and symbols\"); return; }\n"
+  "const onAp = st && st.net && st.net.mode!==\"sta\";\n"
+  "if(onAp && !confirm(\"Your phone will drop off the meter. Then join \\\"\"+name+\"\\\"\"+(pw?\" with the new password\":\"\")+\" and open http://192.168.4.1 again. Save?\")) return;\n"
+  "await set(\"apname=\"+encodeURIComponent(name)+(pw?\"&appass=\"+encodeURIComponent(pw):\"\"), \"Saved: \"+name);\n"
+  "$(\"apPassIn\").value=\"\"; delete $(\"apNameIn\").dataset.edited;\n"
 "};\n"
 "$(\"apDefault\").onclick=async()=>{\n"
-"  if(!confirm(\"Put the meter's own WiFi back to its own name (PocketSPL and its serial number) and the password pocketspl?\")) return;\n"
-"  await set(\"apdefault=1\",\"Back to its own name / pocketspl\"); delete $(\"apNameIn\").dataset.edited;\n"
+  "if(!confirm(\"Put the meter's own WiFi back to its own name (PocketSPL and its serial number) and the password pocketspl?\")) return;\n"
+  "await set(\"apdefault=1\",\"Back to its own name / pocketspl\"); delete $(\"apNameIn\").dataset.edited;\n"
 "};\n"
 "\n"
 "/* ---- other meters on the same WiFi ---- */\n"
@@ -5300,196 +5319,196 @@ const char PAGE[] PROGMEM =
 "const SIGN_URL=\"https://overdrive-studios.github.io/pocketspl/sign-latest.json\";\n"
 "let signInfo=null, signChecked=0, signBusy=\"\", signKey=\"\";\n"
 "async function checkSign(force){ if(!force && Date.now()-signChecked<30*60000) return; signChecked=Date.now();\n"
-"  try{ const c=new AbortController(), t=setTimeout(()=>c.abort(),8000); const r=await fetch(SIGN_URL+\"?t=\"+Date.now(),{cache:\"no-store\",signal:c.signal}); clearTimeout(t);\n"
-"    const j=await r.json(); if(j.version&&j.url) signInfo=j; }catch(e){ signChecked=Date.now()-29*60000; }   // try again in a minute\n"
-"  signKey=\"\"; renderSigns(); }\n"
+  "try{ const c=new AbortController(), t=setTimeout(()=>c.abort(),8000); const r=await fetch(SIGN_URL+\"?t=\"+Date.now(),{cache:\"no-store\",signal:c.signal}); clearTimeout(t);\n"
+    "const j=await r.json(); if(j.version&&j.url) signInfo=j; }catch(e){ signChecked=Date.now()-29*60000; }   // try again in a minute\n"
+  "signKey=\"\"; renderSigns(); }\n"
 "function renderSigns(){ if(!st||!Array.isArray(st.signs)) return; if(st.signs.length&&!signInfo) checkSign(false);\n"
-"  const key=JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
-"  const box=$(\"signList\"); box.innerHTML=\"\";\n"
-"  if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=\"No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.\"; box.appendChild(p); return; }\n"
-"  st.signs.forEach(g=>{ const row=document.createElement(\"div\"); row.className=\"row\";\n"
-"    const l=document.createElement(\"label\"); l.textContent=g.sn+(g.ago>20?\" (not seen for \"+Math.round(g.ago/60)+\" min)\":\"\");\n"
-"    const o=document.createElement(\"output\"); o.textContent=\"v\"+g.v; row.append(l,o); box.appendChild(row);\n"
-"    const newer=signInfo && verCmp(signInfo.version,g.v)>0;\n"
-"    if(newer && g.ago<=20){ const b=document.createElement(\"button\"); b.className=\"btn wide primary\"; b.type=\"button\";\n"
-"      b.textContent=signBusy===g.sn?\"Updating…\":\"Update \"+g.sn+\" to v\"+signInfo.version; b.disabled=!!signBusy; b.onclick=()=>updateSign(g); box.appendChild(b); }\n"
-"  }); }\n"
+  "const key=JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
+  "const box=$(\"signList\"); box.innerHTML=\"\";\n"
+  "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=\"No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.\"; box.appendChild(p); return; }\n"
+  "st.signs.forEach(g=>{ const row=document.createElement(\"div\"); row.className=\"row\";\n"
+    "const l=document.createElement(\"label\"); l.textContent=g.sn+(g.ago>20?\" (not seen for \"+Math.round(g.ago/60)+\" min)\":\"\");\n"
+    "const o=document.createElement(\"output\"); o.textContent=\"v\"+g.v; row.append(l,o); box.appendChild(row);\n"
+    "const newer=signInfo && verCmp(signInfo.version,g.v)>0;\n"
+    "if(newer && g.ago<=20){ const b=document.createElement(\"button\"); b.className=\"btn wide primary\"; b.type=\"button\";\n"
+      "b.textContent=signBusy===g.sn?\"Updating…\":\"Update \"+g.sn+\" to v\"+signInfo.version; b.disabled=!!signBusy; b.onclick=()=>updateSign(g); box.appendChild(b); }\n"
+  "}); }\n"
 "function signMsg(t,bad){ const m=$(\"signMsg\"); m.hidden=!t; m.textContent=t||\"\"; m.style.color=bad?\"var(--red,#e33)\":\"\"; }\n"
 "async function updateSign(g){ if(signBusy||!signInfo) return; signBusy=g.sn; signKey=\"\"; renderSigns();\n"
-"  try{ signMsg(\"Downloading the sign update…\");\n"
-"    let blob; try{ blob=await fetchFirmware(Object.assign({},signInfo,{url:new URL(signInfo.url,SIGN_URL).href}),null); }\n"
-"    catch(e){ throw new Error(\"Couldn't download it: the phone needs internet (mobile data, or a WiFi with internet).\"); }\n"
-"    let kr={}; try{ kr=await (await fetch(\"/api/signkey?sn=\"+encodeURIComponent(g.sn)+pinQ(),{cache:\"no-store\"})).json(); }catch(e){}\n"
-"    if(kr.denied) throw new Error(\"Settings are locked. Unlock them in Settings first.\");\n"
-"    if(!kr.k && verCmp(g.v,\"1.0.4\")>=0) throw new Error(\"The sign hasn't checked in yet. Wait a few seconds and try again.\");\n"
-"    signMsg(\"Sending to \"+g.sn+\"… 0%\");\n"
-"    const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size+(kr.k?\"&k=\"+kr.k:\"\"));\n"
-"      x.upload.onprogress=e=>{ if(e.lengthComputable) signMsg(\"Sending to \"+g.sn+\"… \"+Math.round(e.loaded/e.total*100)+\"%\"); };\n"
-"      x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The sign gave an odd answer.\"}); } };\n"
-"      x.onerror=()=>res({ok:false,err:\"Couldn't reach the sign. Check the phone is on the same WiFi as the sign.\"});\n"
-"      x.timeout=180000; x.ontimeout=x.onerror; const fd=new FormData(); fd.append(\"firmware\",blob,\"PocketSPL-Sign.bin\"); x.send(fd); });\n"
-"    if(!r.ok) throw new Error(r.err||\"Not updated.\");\n"
-"    signMsg(g.sn+\" updated to v\"+signInfo.version+\". It's restarting and will be back in about 20 seconds.\");\n"
-"  }catch(e){ signMsg(e.message||\"Not updated.\",true); }\n"
-"  signBusy=\"\"; signKey=\"\"; renderSigns(); }\n"
+  "try{ signMsg(\"Downloading the sign update…\");\n"
+    "let blob; try{ blob=await fetchFirmware(Object.assign({},signInfo,{url:new URL(signInfo.url,SIGN_URL).href}),null); }\n"
+    "catch(e){ throw new Error(\"Couldn't download it: the phone needs internet (mobile data, or a WiFi with internet).\"); }\n"
+    "let kr={}; try{ kr=await (await fetch(\"/api/signkey?sn=\"+encodeURIComponent(g.sn)+pinQ(),{cache:\"no-store\"})).json(); }catch(e){}\n"
+    "if(kr.denied) throw new Error(\"Settings are locked. Unlock them in Settings first.\");\n"
+    "if(!kr.k && verCmp(g.v,\"1.0.4\")>=0) throw new Error(\"The sign hasn't checked in yet. Wait a few seconds and try again.\");\n"
+    "signMsg(\"Sending to \"+g.sn+\"… 0%\");\n"
+    "const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size+(kr.k?\"&k=\"+kr.k:\"\"));\n"
+      "x.upload.onprogress=e=>{ if(e.lengthComputable) signMsg(\"Sending to \"+g.sn+\"… \"+Math.round(e.loaded/e.total*100)+\"%\"); };\n"
+      "x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The sign gave an odd answer.\"}); } };\n"
+      "x.onerror=()=>res({ok:false,err:\"Couldn't reach the sign. Check the phone is on the same WiFi as the sign.\"});\n"
+      "x.timeout=180000; x.ontimeout=x.onerror; const fd=new FormData(); fd.append(\"firmware\",blob,\"PocketSPL-Sign.bin\"); x.send(fd); });\n"
+    "if(!r.ok) throw new Error(r.err||\"Not updated.\");\n"
+    "signMsg(g.sn+\" updated to v\"+signInfo.version+\". It's restarting and will be back in about 20 seconds.\");\n"
+  "}catch(e){ signMsg(e.message||\"Not updated.\",true); }\n"
+  "signBusy=\"\"; signKey=\"\"; renderSigns(); }\n"
 "\n"
 "/* ---- software updates ---- */\n"
 "const UPDATE_URL=\"https://overdrive-studios.github.io/pocketspl/latest.json\";   // where new versions are published\n"
 "let upd={state:\"idle\", info:null, checkedAt:0, busy:false, note:\"\", cached:null, fetching:false};\n"
 "/* the downloaded update is kept on the phone, so Install works later without internet */\n"
 "const fwCache={ mem:{},\n"
-"  db(){ return new Promise((res,rej)=>{ try{ const r=indexedDB.open(\"pocketspl\",1); r.onupgradeneeded=()=>r.result.createObjectStore(\"fw\"); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(); }catch(e){ rej(); } }); },\n"
-"  async get(v){ try{ const d=await this.db(); const b=await new Promise(res=>{ const q=d.transaction(\"fw\").objectStore(\"fw\").get(v); q.onsuccess=()=>res(q.result||null); q.onerror=()=>res(null); }); if(this.mem[v]) return this.mem[v]; if(b instanceof ArrayBuffer) return new Blob([b]); return null; }catch(e){ return this.mem[v]||null; } },   // stored as bytes: iPhone can't read a saved Blob back\n"
-"  async put(v,b){ this.mem={[v]:b}; try{ const buf=await b.arrayBuffer(); const d=await this.db(); const tx=d.transaction(\"fw\",\"readwrite\"); const s=tx.objectStore(\"fw\"); s.clear(); s.put(buf,v); }catch(e){} },\n"
-"  async clear(){ this.mem={}; try{ const d=await this.db(); d.transaction(\"fw\",\"readwrite\").objectStore(\"fw\").clear(); }catch(e){} } };\n"
+  "db(){ return new Promise((res,rej)=>{ try{ const r=indexedDB.open(\"pocketspl\",1); r.onupgradeneeded=()=>r.result.createObjectStore(\"fw\"); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(); }catch(e){ rej(); } }); },\n"
+  "async get(v){ try{ const d=await this.db(); const b=await new Promise(res=>{ const q=d.transaction(\"fw\").objectStore(\"fw\").get(v); q.onsuccess=()=>res(q.result||null); q.onerror=()=>res(null); }); if(this.mem[v]) return this.mem[v]; if(b instanceof ArrayBuffer) return new Blob([b]); return null; }catch(e){ return this.mem[v]||null; } },   // stored as bytes: iPhone can't read a saved Blob back\n"
+  "async put(v,b){ this.mem={[v]:b}; try{ const buf=await b.arrayBuffer(); const d=await this.db(); const tx=d.transaction(\"fw\",\"readwrite\"); const s=tx.objectStore(\"fw\"); s.clear(); s.put(buf,v); }catch(e){} },\n"
+  "async clear(){ this.mem={}; try{ const d=await this.db(); d.transaction(\"fw\",\"readwrite\").objectStore(\"fw\").clear(); }catch(e){} } };\n"
 "function verCmp(a,b){ const pa=String(a).split(\".\").map(Number), pb=String(b).split(\".\").map(Number); for(let i=0;i<3;i++){ const d=(pa[i]||0)-(pb[i]||0); if(d) return d; } return 0; }\n"
 "function newestKnown(){   // the newest version we know of: from the internet check, or remembered by the meter\n"
-"  if(!st||!st.fw) return null;\n"
-"  let v=null; if(upd.info && verCmp(upd.info.version, st.fw)>0) v=upd.info.version;\n"
-"  if(st.latest && verCmp(st.latest, st.fw)>0 && (!v || verCmp(st.latest, v)>0)) v=st.latest;\n"
-"  return v;\n"
+  "if(!st||!st.fw) return null;\n"
+  "let v=null; if(upd.info && verCmp(upd.info.version, st.fw)>0) v=upd.info.version;\n"
+  "if(st.latest && verCmp(st.latest, st.fw)>0 && (!v || verCmp(st.latest, v)>0)) v=st.latest;\n"
+  "return v;\n"
 "}\n"
 "function renderUpd(){\n"
-"  if(!st) return;\n"
-"  $(\"fwVer\").textContent = st.fw ? \"v\"+st.fw : \"--\";\n"
-"  $(\"updNoOta\").hidden = st.ota!==false;\n"
-"  const v=newestKnown(), ready = !!v && upd.cached===v, online = !!(v && upd.info && upd.info.version===v);\n"
-"  $(\"updAvail\").hidden = !v || upd.busy;\n"
-"  $(\"updInstall\").hidden = !v || upd.busy || st.ota===false || !(ready || online);\n"
-"  $(\"updInstall\").textContent = ready ? \"Install update\" : \"Download and install\";\n"
-"  if(v){ $(\"updVer\").textContent=\"Version \"+v+\" is available\";\n"
-"    $(\"updNotes\").textContent = (online && upd.info.notes ? upd.info.notes+\"\\n\" : \"\") +\n"
-"      (ready ? \"Downloaded to this phone and ready. No internet needed to install.\"\n"
-"       : upd.fetching ? \"Downloading to this phone…\"\n"
-"       : online ? \"\" : \"Your phone needs internet once to download it: mobile data, or join the meter to a WiFi with internet (Settings → WiFi). After that you can install it any time.\"); }\n"
-"  $(\"updCheck\").hidden = upd.busy; $(\"updFileBtn\").hidden = upd.busy;\n"
-"  if(!upd.busy){\n"
-"    $(\"updMsg\").textContent = upd.state===\"checking\" ? \"Checking for updates…\" : upd.note ? upd.note :\n"
-"      upd.state===\"offline\" && !v ? \"Couldn't check online: the phone needs internet. Try with mobile data on, or join the meter to a WiFi with internet (Settings → WiFi).\" :\n"
-"      v ? \"\" : upd.state===\"ok\" ? \"Up to date.\" : \"\";\n"
-"    $(\"updMsg\").hidden = !!v && !upd.note;\n"
-"  }\n"
-"  document.querySelectorAll('#tabs button[data-t=\"settings\"] .badge').forEach(b=>b.remove());\n"
-"  if(v && !upd.busy){ const b=document.createElement(\"i\"); b.className=\"badge\"; document.querySelector('#tabs button[data-t=\"settings\"]').appendChild(b); }\n"
-"  $(\"subSoftware\").classList.toggle(\"hasupd\", !!v && !upd.busy);\n"
+  "if(!st) return;\n"
+  "$(\"fwVer\").textContent = st.fw ? \"v\"+st.fw : \"--\";\n"
+  "$(\"updNoOta\").hidden = st.ota!==false;\n"
+  "const v=newestKnown(), ready = !!v && upd.cached===v, online = !!(v && upd.info && upd.info.version===v);\n"
+  "$(\"updAvail\").hidden = !v || upd.busy;\n"
+  "$(\"updInstall\").hidden = !v || upd.busy || st.ota===false || !(ready || online);\n"
+  "$(\"updInstall\").textContent = ready ? \"Install update\" : \"Download and install\";\n"
+  "if(v){ $(\"updVer\").textContent=\"Version \"+v+\" is available\";\n"
+    "$(\"updNotes\").textContent = (online && upd.info.notes ? upd.info.notes+\"\\n\" : \"\") +\n"
+      "(ready ? \"Downloaded to this phone and ready. No internet needed to install.\"\n"
+       ": upd.fetching ? \"Downloading to this phone…\"\n"
+       ": online ? \"\" : \"Your phone needs internet once to download it: mobile data, or join the meter to a WiFi with internet (Settings → WiFi). After that you can install it any time.\"); }\n"
+  "$(\"updCheck\").hidden = upd.busy; $(\"updFileBtn\").hidden = upd.busy;\n"
+  "if(!upd.busy){\n"
+    "$(\"updMsg\").textContent = upd.state===\"checking\" ? \"Checking for updates…\" : upd.note ? upd.note :\n"
+      "upd.state===\"offline\" && !v ? \"Couldn't check online: the phone needs internet. Try with mobile data on, or join the meter to a WiFi with internet (Settings → WiFi).\" :\n"
+      "v ? \"\" : upd.state===\"ok\" ? \"Up to date.\" : \"\";\n"
+    "$(\"updMsg\").hidden = !!v && !upd.note;\n"
+  "}\n"
+  "document.querySelectorAll('#tabs button[data-t=\"settings\"] .badge').forEach(b=>b.remove());\n"
+  "if(v && !upd.busy){ const b=document.createElement(\"i\"); b.className=\"badge\"; document.querySelector('#tabs button[data-t=\"settings\"]').appendChild(b); }\n"
+  "$(\"subSoftware\").classList.toggle(\"hasupd\", !!v && !upd.busy);\n"
 "}\n"
 "const ck=v=>v+(st&&st.board==='4MB'?'-4mb':'');   // the phone keeps each board size's file separately\n"
 "async function refreshCached(){ const v=newestKnown(); upd.cached = v && await fwCache.get(ck(v)) ? v : null; renderUpd(); }\n"
 "async function fetchFirmware(i, onProg){   // download from the update site, checking the size\n"
-"  const url=new URL(i.url, UPDATE_URL).href;\n"
-"  const r=await fetch(url,{cache:\"no-store\"}); if(!r.ok) throw 0;\n"
-"  const total=+r.headers.get(\"content-length\")||i.size||0;\n"
-"  let blob;\n"
-"  if(r.body && total && onProg){ const rd=r.body.getReader(), parts=[]; let got=0;\n"
-"    for(;;){ const {done,value}=await rd.read(); if(done) break; parts.push(value); got+=value.length; onProg(got/total); }\n"
-"    blob=new Blob(parts); }\n"
-"  else blob=await r.blob();\n"
-"  if(i.size && blob.size!==i.size) throw 0;\n"
-"  return blob;\n"
+  "const url=new URL(i.url, UPDATE_URL).href;\n"
+  "const r=await fetch(url,{cache:\"no-store\"}); if(!r.ok) throw 0;\n"
+  "const total=+r.headers.get(\"content-length\")||i.size||0;\n"
+  "let blob;\n"
+  "if(r.body && total && onProg){ const rd=r.body.getReader(), parts=[]; let got=0;\n"
+    "for(;;){ const {done,value}=await rd.read(); if(done) break; parts.push(value); got+=value.length; onProg(got/total); }\n"
+    "blob=new Blob(parts); }\n"
+  "else blob=await r.blob();\n"
+  "if(i.size && blob.size!==i.size) throw 0;\n"
+  "return blob;\n"
 "}\n"
 "async function prefetch(){   // get the new version onto the phone in the background, while there's internet\n"
-"  const i=upd.info; if(!i || !st || verCmp(i.version, st.fw)<=0 || upd.fetching || upd.cached===i.version) return;\n"
-"  if(await fwCache.get(ck(i.version))){ upd.cached=i.version; renderUpd(); return; }\n"
-"  upd.fetching=true; renderUpd();\n"
-"  try{ const b=await fetchFirmware(i,null); await fwCache.put(ck(i.version),b); upd.cached=i.version; }catch(e){}\n"
-"  upd.fetching=false; renderUpd();\n"
+  "const i=upd.info; if(!i || !st || verCmp(i.version, st.fw)<=0 || upd.fetching || upd.cached===i.version) return;\n"
+  "if(await fwCache.get(ck(i.version))){ upd.cached=i.version; renderUpd(); return; }\n"
+  "upd.fetching=true; renderUpd();\n"
+  "try{ const b=await fetchFirmware(i,null); await fwCache.put(ck(i.version),b); upd.cached=i.version; }catch(e){}\n"
+  "upd.fetching=false; renderUpd();\n"
 "}\n"
 "async function checkUpdate(force){\n"
-"  if(upd.busy || !st || !st.fw) return;\n"
-"  if(!force && Date.now()-upd.checkedAt<30*60000){ refreshCached(); return; }\n"
-"  upd.checkedAt=Date.now(); upd.state=\"checking\"; upd.note=\"\"; renderUpd();\n"
-"  try{\n"
-"    const ctl=new AbortController(), tm=setTimeout(()=>ctl.abort(),8000);\n"
-"    const r=await fetch(UPDATE_URL+\"?t=\"+Date.now(),{cache:\"no-store\",signal:ctl.signal}); clearTimeout(tm);\n"
-"    if(!r.ok) throw 0;\n"
-"    let j=await r.json(); if(!j.version||!j.url) throw 0;\n"
-"    if(st.board===\"4MB\"){ if(!j.url_4mb){ upd.info=null; upd.state=\"ok\"; await refreshCached(); return; }   // no file for this board size yet\n"
-"      j=Object.assign({},j,{url:j.url_4mb, size:j.size_4mb||0}); }\n"
-"    upd.info=j; upd.state=\"ok\";\n"
-"    if(j.version!==st.latest) fetch(\"/api/set?latest=\"+encodeURIComponent(j.version),{cache:\"no-store\"}).catch(()=>{});   // the meter remembers it and shows it on its screen\n"
-"  }catch(e){ upd.state=\"offline\"; }\n"
-"  await refreshCached(); prefetch(); checkSign(force);\n"
+  "if(upd.busy || !st || !st.fw) return;\n"
+  "if(!force && Date.now()-upd.checkedAt<30*60000){ refreshCached(); return; }\n"
+  "upd.checkedAt=Date.now(); upd.state=\"checking\"; upd.note=\"\"; renderUpd();\n"
+  "try{\n"
+    "const ctl=new AbortController(), tm=setTimeout(()=>ctl.abort(),8000);\n"
+    "const r=await fetch(UPDATE_URL+\"?t=\"+Date.now(),{cache:\"no-store\",signal:ctl.signal}); clearTimeout(tm);\n"
+    "if(!r.ok) throw 0;\n"
+    "let j=await r.json(); if(!j.version||!j.url) throw 0;\n"
+    "if(st.board===\"4MB\"){ if(!j.url_4mb){ upd.info=null; upd.state=\"ok\"; await refreshCached(); return; }   // no file for this board size yet\n"
+      "j=Object.assign({},j,{url:j.url_4mb, size:j.size_4mb||0}); }\n"
+    "upd.info=j; upd.state=\"ok\";\n"
+    "if(j.version!==st.latest) fetch(\"/api/set?latest=\"+encodeURIComponent(j.version),{cache:\"no-store\"}).catch(()=>{});   // the meter remembers it and shows it on its screen\n"
+  "}catch(e){ upd.state=\"offline\"; }\n"
+  "await refreshCached(); prefetch(); checkSign(force);\n"
 "}\n"
 "function updStep(text,pct){ const w=Math.max(0,Math.min(100,pct))+\"%\";\n"
-"  $(\"updProg\").hidden=false; $(\"updStep\").textContent=text; $(\"updBar\").style.width=w; $(\"updMsg\").hidden=false; $(\"updMsg\").textContent=\"\";\n"
-"  const b=$(\"updBanner\"); b.hidden=$(\"updBox\").offsetParent!==null; b.className=\"updbanner\"; clearTimeout(b._t);   // shows on the other pages while updating (the Software page has its own)\n"
-"  $(\"updBanText\").textContent=\"Software update: \"+text; $(\"updBanProg\").hidden=false; $(\"updBanBar\").style.width=w; }\n"
+  "$(\"updProg\").hidden=false; $(\"updStep\").textContent=text; $(\"updBar\").style.width=w; $(\"updMsg\").hidden=false; $(\"updMsg\").textContent=\"\";\n"
+  "const b=$(\"updBanner\"); b.hidden=$(\"updBox\").offsetParent!==null; b.className=\"updbanner\"; clearTimeout(b._t);   // shows on the other pages while updating (the Software page has its own)\n"
+  "$(\"updBanText\").textContent=\"Software update: \"+text; $(\"updBanProg\").hidden=false; $(\"updBanBar\").style.width=w; }\n"
 "function sendFirmware(blob, onProg){\n"
-"  if(window.__simUpload) return window.__simUpload(blob,onProg);\n"
-"  return new Promise((res)=>{\n"
-"    const x=new XMLHttpRequest(); x.open(\"POST\",\"/api/update?size=\"+blob.size+(upd.toVer?\"&ver=\"+encodeURIComponent(upd.toVer):\"\")+pinQ()); x.setRequestHeader(\"X-PSPL\",\"1\");\n"
-"    x.upload.onprogress=e=>{ if(e.lengthComputable) onProg(e.loaded/e.total); };\n"
-"    x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The meter gave an odd answer.\"}); } };\n"
-"    x.onerror=()=>res({ok:false,err:\"Lost the connection to the meter. Nothing was changed unless the meter shows UPDATED.\"});\n"
-"    x.timeout=180000; x.ontimeout=x.onerror;\n"
-"    const fd=new FormData(); fd.append(\"firmware\",blob,\"PocketSPL.bin\"); x.send(fd);\n"
-"  });\n"
+  "if(window.__simUpload) return window.__simUpload(blob,onProg);\n"
+  "return new Promise((res)=>{\n"
+    "const x=new XMLHttpRequest(); x.open(\"POST\",\"/api/update?size=\"+blob.size+(upd.toVer?\"&ver=\"+encodeURIComponent(upd.toVer):\"\")+pinQ()); x.setRequestHeader(\"X-PSPL\",\"1\");\n"
+    "x.upload.onprogress=e=>{ if(e.lengthComputable) onProg(e.loaded/e.total); };\n"
+    "x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The meter gave an odd answer.\"}); } };\n"
+    "x.onerror=()=>res({ok:false,err:\"Lost the connection to the meter. Nothing was changed unless the meter shows UPDATED.\"});\n"
+    "x.timeout=180000; x.ontimeout=x.onerror;\n"
+    "const fd=new FormData(); fd.append(\"firmware\",blob,\"PocketSPL.bin\"); x.send(fd);\n"
+  "});\n"
 "}\n"
 "async function installBlob(blob, label){\n"
-"  upd.toVer = /^[0-9.]+$/.test(label||\"\") ? label : \"\";\n"
-"  if(blob.size<100000 || blob.size>1966080){ updDone(false,\"That doesn't look like PocketSPL software (wrong size).\"); return; }\n"
-"  const head=new Uint8Array(await blob.slice(0,1).arrayBuffer());\n"
-"  if(head[0]!==0xE9){ updDone(false,\"That doesn't look like PocketSPL software.\"); return; }\n"
-"  updStep(\"Sending to the meter… keep this page open\",0);\n"
-"  upd.sending=true;\n"
-"  const r=await sendFirmware(blob,f=>updStep(\"Sending to the meter… \"+Math.round(f*100)+\"%\",f*100));\n"
-"  upd.sending=false;\n"
-"  if(!r.ok){ updDone(false,r.err||\"Not updated.\"); return; }\n"
-"  updStep(\"Installed. The meter is restarting… (about 15 seconds)\",100);\n"
-"  const was=st.fw, t0=Date.now();\n"
-"  let wentAway=false;\n"
-"  const wait=async()=>{\n"
-"    await new Promise(z=>setTimeout(z,2000));\n"
-"    const up=await call(\"/api/state\");\n"
-"    if(!up) wentAway=true;\n"
-"    else if(st.fw && st.fw!==was){ fwCache.clear(); upd.cached=null; updDone(true,\"Updated to version \"+st.fw+\".\"); return; }\n"
-"    else if(wentAway){ updDone(true,\"The meter restarted. It's on version \"+st.fw+\".\"); return; }\n"
-"    if(Date.now()-t0>90000){ updDone(true,\"Installed. If this page doesn't come back, rejoin the meter's WiFi and reload.\"); return; }\n"
-"    wait();\n"
-"  };\n"
-"  wait();\n"
+  "upd.toVer = /^[0-9.]+$/.test(label||\"\") ? label : \"\";\n"
+  "if(blob.size<100000 || blob.size>3342336){ updDone(false,\"That doesn't look like PocketSPL software (wrong size).\"); return; }\n"
+  "const head=new Uint8Array(await blob.slice(0,1).arrayBuffer());\n"
+  "if(head[0]!==0xE9){ updDone(false,\"That doesn't look like PocketSPL software.\"); return; }\n"
+  "updStep(\"Sending to the meter… keep this page open\",0);\n"
+  "upd.sending=true;\n"
+  "const r=await sendFirmware(blob,f=>updStep(\"Sending to the meter… \"+Math.round(f*100)+\"%\",f*100));\n"
+  "upd.sending=false;\n"
+  "if(!r.ok){ updDone(false,r.err||\"Not updated.\"); return; }\n"
+  "updStep(\"Installed. The meter is restarting… (about 15 seconds)\",100);\n"
+  "const was=st.fw, t0=Date.now();\n"
+  "let wentAway=false;\n"
+  "const wait=async()=>{\n"
+    "await new Promise(z=>setTimeout(z,2000));\n"
+    "const up=await call(\"/api/state\");\n"
+    "if(!up) wentAway=true;\n"
+    "else if(st.fw && st.fw!==was){ fwCache.clear(); upd.cached=null; updDone(true,\"Updated to version \"+st.fw+\".\"); return; }\n"
+    "else if(wentAway){ updDone(true,\"The meter restarted. It's on version \"+st.fw+\".\"); return; }\n"
+    "if(Date.now()-t0>90000){ updDone(true,\"Installed. If this page doesn't come back, rejoin the meter's WiFi and reload.\"); return; }\n"
+    "wait();\n"
+  "};\n"
+  "wait();\n"
 "}\n"
 "function updDone(good,msg){\n"
-"  upd.busy=false; upd.note=msg; $(\"updProg\").hidden=true;\n"
-"  const b=$(\"updBanner\"); b.hidden=$(\"updBox\").offsetParent!==null; b.className=\"updbanner \"+(good?\"good\":\"bad\"); $(\"updBanText\").textContent=msg; $(\"updBanProg\").hidden=true;\n"
-"  clearTimeout(b._t); b._t=setTimeout(()=>{ b.hidden=true; },good?8000:15000);\n"
-"  toast(good?\"Updated\":\"Not updated\"); renderUpd();\n"
+  "upd.busy=false; upd.note=msg; $(\"updProg\").hidden=true;\n"
+  "const b=$(\"updBanner\"); b.hidden=$(\"updBox\").offsetParent!==null; b.className=\"updbanner \"+(good?\"good\":\"bad\"); $(\"updBanText\").textContent=msg; $(\"updBanProg\").hidden=true;\n"
+  "clearTimeout(b._t); b._t=setTimeout(()=>{ b.hidden=true; },good?8000:15000);\n"
+  "toast(good?\"Updated\":\"Not updated\"); renderUpd();\n"
 "}\n"
 "$(\"updCheck\").onclick=()=>checkUpdate(true);\n"
 "$(\"updInstall\").onclick=async()=>{\n"
-"  const v=newestKnown(); if(!v) return;\n"
-"  if(!confirm(\"Install version \"+v+\"? The meter restarts (about 30 seconds).\")) return;\n"
-"  upd.busy=true; renderUpd();\n"
-"  try{\n"
-"  let blob=await fwCache.get(ck(v));\n"
-"  if(blob){ try{ await Promise.race([blob.slice(0,1).arrayBuffer(), new Promise((_,r)=>setTimeout(r,3000))]); }catch(e){ blob=null; await fwCache.clear(); upd.cached=null; } }   // saved copy unreadable: get it again\n"
-"  if(!blob){\n"
-"    if(!upd.info || upd.info.version!==v){ updDone(false,\"Your phone needs internet to download it first.\"); return; }\n"
-"    updStep(\"Downloading version \"+v+\"…\",0);\n"
-"    try{ blob=await fetchFirmware(upd.info,f=>updStep(\"Downloading… \"+Math.round(f*100)+\"%\",f*100)); await fwCache.put(ck(v),blob); upd.cached=v; }\n"
-"    catch(e){ updDone(false,\"Couldn't download the update. Check the phone has internet and try again.\"); return; }\n"
-"  }\n"
-"  await installBlob(blob,v);\n"
-"  }catch(e){ upd.sending=false; updDone(false,\"Something went wrong. Check again, or use Install from a file.\"); }\n"
+  "const v=newestKnown(); if(!v) return;\n"
+  "if(!confirm(\"Install version \"+v+\"? The meter restarts (about 30 seconds).\")) return;\n"
+  "upd.busy=true; renderUpd();\n"
+  "try{\n"
+  "let blob=await fwCache.get(ck(v));\n"
+  "if(blob){ try{ await Promise.race([blob.slice(0,1).arrayBuffer(), new Promise((_,r)=>setTimeout(r,3000))]); }catch(e){ blob=null; await fwCache.clear(); upd.cached=null; } }   // saved copy unreadable: get it again\n"
+  "if(!blob){\n"
+    "if(!upd.info || upd.info.version!==v){ updDone(false,\"Your phone needs internet to download it first.\"); return; }\n"
+    "updStep(\"Downloading version \"+v+\"…\",0);\n"
+    "try{ blob=await fetchFirmware(upd.info,f=>updStep(\"Downloading… \"+Math.round(f*100)+\"%\",f*100)); await fwCache.put(ck(v),blob); upd.cached=v; }\n"
+    "catch(e){ updDone(false,\"Couldn't download the update. Check the phone has internet and try again.\"); return; }\n"
+  "}\n"
+  "await installBlob(blob,v);\n"
+  "}catch(e){ upd.sending=false; updDone(false,\"Something went wrong. Check again, or use Install from a file.\"); }\n"
 "};\n"
 "$(\"updFile\").onchange=async e=>{\n"
-"  const f=e.target.files[0]; e.target.value=\"\"; if(!f) return;\n"
-"  if(!confirm(\"Install \"+f.name+\"? The meter restarts (about 30 seconds). The gig log is cleared, so download it first if you need it.\")) return;\n"
-"  upd.busy=true; renderUpd(); await installBlob(f,f.name);\n"
+  "const f=e.target.files[0]; e.target.value=\"\"; if(!f) return;\n"
+  "if(!confirm(\"Install \"+f.name+\"? The meter restarts (about 30 seconds). The gig log is cleared, so download it first if you need it.\")) return;\n"
+  "upd.busy=true; renderUpd(); await installBlob(f,f.name);\n"
 "};\n"
 "/* ---- lock, about, factory calibration, saved gigs ---- */\n"
 "let pinVerified=false;\n"
 "// ---- alerts ----\n"
 "let alDirty=false;\n"
 "function renderAlerts(){\n"
-"  $(\"alOn\").checked=!!st.alon; $(\"alBack\").checked=!!st.alback;\n"
-"  $(\"autoUpd\").checked=!!st.autoupd; $(\"autoLast\").textContent=st.autolast?(\"Last: \"+st.autolast+\".\"):\"\";\n"
-"  document.querySelectorAll(\"#segAlHold button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===st.alhold));\n"
-"  document.querySelectorAll(\"#segAlRep button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===st.alrep));\n"
-"  if(!alDirty && document.activeElement!==$(\"alTopic\")){ $(\"alTopic\").value=st.altopic||\"\"; }\n"
-"  let t = !st.alon ? \"Off.\" : !st.online ? \"On, but the meter isn't on a WiFi network with internet, so alerts can't go out.\" : \"On. Alerts go out when it's over \"+(st.lim?st.lim.db:\"--\")+\" dB\"+(st.alhold?\" for \"+st.alhold+\" min\":\"\")+\".\";\n"
-"  if(st.allast) t += \" Last: \"+st.allast+\".\";\n"
-"  $(\"alState\").textContent=t;\n"
+  "$(\"alOn\").checked=!!st.alon; $(\"alBack\").checked=!!st.alback;\n"
+  "$(\"autoUpd\").checked=!!st.autoupd; $(\"autoLast\").textContent=st.autolast?(\"Last: \"+st.autolast+\".\"):\"\";\n"
+  "document.querySelectorAll(\"#segAlHold button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===st.alhold));\n"
+  "document.querySelectorAll(\"#segAlRep button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===st.alrep));\n"
+  "if(!alDirty && document.activeElement!==$(\"alTopic\")){ $(\"alTopic\").value=st.altopic||\"\"; }\n"
+  "let t = !st.alon ? \"Off.\" : !st.online ? \"On, but the meter isn't on a WiFi network with internet, so alerts can't go out.\" : \"On. Alerts go out when it's over \"+(st.lim?st.lim.db:\"--\")+\" dB\"+(st.alhold?\" for \"+st.alhold+\" min\":\"\")+\".\";\n"
+  "if(st.allast) t += \" Last: \"+st.allast+\".\";\n"
+  "$(\"alState\").textContent=t;\n"
 "}\n"
 "$(\"alTopic\").addEventListener(\"input\",()=>alDirty=true);\n"
 "$(\"alOn\").onchange=()=>set(\"alon=\"+($(\"alOn\").checked?1:0), $(\"alOn\").checked?\"Alerts on\":\"Alerts off\");\n"
@@ -5499,9 +5518,9 @@ const char PAGE[] PROGMEM =
 "document.querySelectorAll(\"#segAlHold button\").forEach(b=>b.onclick=()=>set(\"alhold=\"+b.dataset.v));\n"
 "document.querySelectorAll(\"#segAlRep button\").forEach(b=>b.onclick=()=>set(\"alrep=\"+b.dataset.v));\n"
 "$(\"alSave\").onclick=async()=>{\n"
-"  const t=$(\"alTopic\").value.trim();\n"
-"  if(!/^[A-Za-z0-9_-]{1,64}$/.test(t)){ toast(\"Topic: letters, numbers, - and _ only\"); return; }\n"
-"  alDirty=false; await set(\"altopic=\"+encodeURIComponent(t), \"Topic saved\");\n"
+  "const t=$(\"alTopic\").value.trim();\n"
+  "if(!/^[A-Za-z0-9_-]{1,64}$/.test(t)){ toast(\"Topic: letters, numbers, - and _ only\"); return; }\n"
+  "alDirty=false; await set(\"altopic=\"+encodeURIComponent(t), \"Topic saved\");\n"
 "};\n"
 "$(\"alTest\").onclick=()=>set(\"altest=1\", \"Sending a test\");\n"
 "$(\"alNew\").onclick=()=>{ alDirty=false; set(\"alnew=1\", \"New topic: add it in the ntfy app\"); };\n"
@@ -5520,170 +5539,170 @@ const char PAGE[] PROGMEM =
 "const phoneToday=()=>Math.floor((Date.now()-new Date().getTimezoneOffset()*60000)/86400000);\n"
 "const cleanName=t=>(t||\"\").replace(/[;,\"\\\\\\u0000-\\u001f]/g,\"\").slice(0,20);\n"
 "function schParse(str){ return (str||\"\").split(\";\").filter(Boolean).map(x=>{ const v=x.split(\",\"), d=+v[0];\n"
-"  return {d:d>6?-1:d, date:d>6?d:0, on:+v[1], off:+v[2], lim:v.length>3?+v[3]:255, name:v.slice(4).join(\",\")}; }); }\n"
+  "return {d:d>6?-1:d, date:d>6?d:0, on:+v[1], off:+v[2], lim:v.length>3?+v[3]:255, name:v.slice(4).join(\",\")}; }); }\n"
 "function limOpts(sel,cur){ const L=[[255,\"Normal limit\"],[0,\"No limit alarm\"]]; for(let v=75;v<=110;v++) L.push([v,\"Limit \"+v+\" dB\"]);\n"
-"  if(cur>=60&&cur<=125&&(cur<75||cur>110)) L.push([cur,\"Limit \"+cur+\" dB\"]);\n"
-"  L.forEach(([v,t])=>{ const o=document.createElement(\"option\"); o.value=v; o.textContent=t; if(v===cur) o.selected=true; sel.appendChild(o); }); }\n"
+  "if(cur>=60&&cur<=125&&(cur<75||cur>110)) L.push([cur,\"Limit \"+cur+\" dB\"]);\n"
+  "L.forEach(([v,t])=>{ const o=document.createElement(\"option\"); o.value=v; o.textContent=t; if(v===cur) o.selected=true; sel.appendChild(o); }); }\n"
 "function schDraw(){\n"
-"  const box=$(\"schList\"); box.innerHTML=\"\";\n"
-"  schRows.forEach((r,i)=>{\n"
-"    const row=document.createElement(\"div\"); row.className=\"schrow\";\n"
-"    const sel=document.createElement(\"select\"); sel.className=\"sd\"; sel.setAttribute(\"aria-label\",\"When\");\n"
-"    SORDER.forEach(d=>{ const o=document.createElement(\"option\"); o.value=d; o.textContent=\"Every \"+SDAYS[d]; if(!r.date&&d===r.d) o.selected=true; sel.appendChild(o); });\n"
-"    const od=document.createElement(\"option\"); od.value=\"date\"; od.textContent=\"On a date\"; if(r.date) od.selected=true; sel.appendChild(od);\n"
-"    const x=document.createElement(\"button\"); x.type=\"button\"; x.className=\"btn x\"; x.textContent=\"×\"; x.setAttribute(\"aria-label\",\"Remove\");\n"
-"    const dt=document.createElement(\"input\"); dt.type=\"date\"; dt.className=\"dt\"; dt.hidden=!r.date; if(r.date) dt.value=ymdIso(r.date); dt.setAttribute(\"aria-label\",\"Date\");\n"
-"    const on=document.createElement(\"input\"); on.type=\"time\"; on.value=m2t(r.on); on.setAttribute(\"aria-label\",\"On at\");\n"
-"    const onL=document.createElement(\"span\"); onL.textContent=\"On\";\n"
-"    const to=document.createElement(\"span\"); to.textContent=\"Off\";\n"
-"    const off=document.createElement(\"input\"); off.type=\"time\"; off.value=m2t(r.off); off.setAttribute(\"aria-label\",\"Off at\");\n"
-"    const nm=document.createElement(\"input\"); nm.className=\"wide\"; nm.maxLength=20; nm.value=r.name||\"\"; nm.placeholder=\"Name, e.g. Friday band (goes in the log)\"; nm.setAttribute(\"aria-label\",\"Event name\");\n"
-"    const lim=document.createElement(\"select\"); lim.className=\"wide\"; lim.setAttribute(\"aria-label\",\"Limit for this event\"); limOpts(lim,r.lim);\n"
-"    const ch=()=>{ schDirty=true; calDraw(); };\n"
-"    sel.onchange=()=>{ if(sel.value===\"date\"){ dt.hidden=false; if(!r.date){ r.date=dayYmd(phoneToday()); dt.value=ymdIso(r.date); } } else { r.date=0; r.d=+sel.value; dt.hidden=true; } ch(); };\n"
-"    dt.onchange=()=>{ const p=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(dt.value); r.date=p?+(p[1]+p[2]+p[3]):-1; ch(); };\n"
-"    on.onchange=()=>{ r.on=t2m(on.value); ch(); };\n"
-"    off.onchange=()=>{ r.off=t2m(off.value); ch(); };\n"
-"    nm.oninput=()=>{ const c=cleanName(nm.value); if(c!==nm.value) nm.value=c; r.name=c; ch(); };\n"
-"    lim.onchange=()=>{ r.lim=+lim.value; ch(); };\n"
-"    x.onclick=()=>{ schRows.splice(i,1); schDirty=true; schDraw(); };\n"
-"    row.append(sel,x,dt,onL,on,to,off,nm,lim); box.appendChild(row);\n"
-"  });\n"
-"  $(\"schAdd\").disabled = schRows.length>=24;\n"
-"  calDraw();\n"
+  "const box=$(\"schList\"); box.innerHTML=\"\";\n"
+  "schRows.forEach((r,i)=>{\n"
+    "const row=document.createElement(\"div\"); row.className=\"schrow\";\n"
+    "const sel=document.createElement(\"select\"); sel.className=\"sd\"; sel.setAttribute(\"aria-label\",\"When\");\n"
+    "SORDER.forEach(d=>{ const o=document.createElement(\"option\"); o.value=d; o.textContent=\"Every \"+SDAYS[d]; if(!r.date&&d===r.d) o.selected=true; sel.appendChild(o); });\n"
+    "const od=document.createElement(\"option\"); od.value=\"date\"; od.textContent=\"On a date\"; if(r.date) od.selected=true; sel.appendChild(od);\n"
+    "const x=document.createElement(\"button\"); x.type=\"button\"; x.className=\"btn x\"; x.textContent=\"×\"; x.setAttribute(\"aria-label\",\"Remove\");\n"
+    "const dt=document.createElement(\"input\"); dt.type=\"date\"; dt.className=\"dt\"; dt.hidden=!r.date; if(r.date) dt.value=ymdIso(r.date); dt.setAttribute(\"aria-label\",\"Date\");\n"
+    "const on=document.createElement(\"input\"); on.type=\"time\"; on.value=m2t(r.on); on.setAttribute(\"aria-label\",\"On at\");\n"
+    "const onL=document.createElement(\"span\"); onL.textContent=\"On\";\n"
+    "const to=document.createElement(\"span\"); to.textContent=\"Off\";\n"
+    "const off=document.createElement(\"input\"); off.type=\"time\"; off.value=m2t(r.off); off.setAttribute(\"aria-label\",\"Off at\");\n"
+    "const nm=document.createElement(\"input\"); nm.className=\"wide\"; nm.maxLength=20; nm.value=r.name||\"\"; nm.placeholder=\"Name, e.g. Friday band (goes in the log)\"; nm.setAttribute(\"aria-label\",\"Event name\");\n"
+    "const lim=document.createElement(\"select\"); lim.className=\"wide\"; lim.setAttribute(\"aria-label\",\"Limit for this event\"); limOpts(lim,r.lim);\n"
+    "const ch=()=>{ schDirty=true; calDraw(); };\n"
+    "sel.onchange=()=>{ if(sel.value===\"date\"){ dt.hidden=false; if(!r.date){ r.date=dayYmd(phoneToday()); dt.value=ymdIso(r.date); } } else { r.date=0; r.d=+sel.value; dt.hidden=true; } ch(); };\n"
+    "dt.onchange=()=>{ const p=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(dt.value); r.date=p?+(p[1]+p[2]+p[3]):-1; ch(); };\n"
+    "on.onchange=()=>{ r.on=t2m(on.value); ch(); };\n"
+    "off.onchange=()=>{ r.off=t2m(off.value); ch(); };\n"
+    "nm.oninput=()=>{ const c=cleanName(nm.value); if(c!==nm.value) nm.value=c; r.name=c; ch(); };\n"
+    "lim.onchange=()=>{ r.lim=+lim.value; ch(); };\n"
+    "x.onclick=()=>{ schRows.splice(i,1); schDirty=true; schDraw(); };\n"
+    "row.append(sel,x,dt,onL,on,to,off,nm,lim); box.appendChild(row);\n"
+  "});\n"
+  "$(\"schAdd\").disabled = schRows.length>=24;\n"
+  "calDraw();\n"
 "}\n"
 "function evOnDay(r,dn){ return r.date ? r.date>0 && ymdDay(r.date)===dn : ((dn+4)%7)===r.d; }\n"
 "function calDraw(){\n"
-"  const box=$(\"schCal\"); if(!box||!schRows) return; box.innerHTML=\"\"; const t0=phoneToday();\n"
-"  for(let k=0;k<14;k++){ const dn=t0+k, d=new Date(dn*86400000);\n"
-"    const ev=schRows.filter(r=>r.on>=0&&r.off>=0&&evOnDay(r,dn)).sort((a,b)=>(b.date?1:0)-(a.date?1:0)||a.on-b.on);\n"
-"    const row=document.createElement(\"div\"); const a=document.createElement(\"b\");\n"
-"    a.textContent=(k===0?\"Today\":k===1?\"Tomorrow\":SDAYS[(dn+4)%7]+\" \"+d.getUTCDate()+\" \"+MONS[d.getUTCMonth()]);\n"
-"    const b=document.createElement(\"span\");\n"
-"    if(!ev.length){ b.className=\"off\"; b.textContent=\"Standby\"; }\n"
-"    else b.textContent=ev.map(r=>t12(r.on)+\" – \"+t12(r.off)+(r.name?\"  \"+r.name:\"\")+(r.lim===0?\" · no limit\":r.lim!==255?\" · \"+r.lim+\" dB\":\"\")).join(\"\\n\");\n"
-"    b.style.whiteSpace=\"pre-line\"; row.append(a,b); box.appendChild(row); }\n"
+  "const box=$(\"schCal\"); if(!box||!schRows) return; box.innerHTML=\"\"; const t0=phoneToday();\n"
+  "for(let k=0;k<14;k++){ const dn=t0+k, d=new Date(dn*86400000);\n"
+    "const ev=schRows.filter(r=>r.on>=0&&r.off>=0&&evOnDay(r,dn)).sort((a,b)=>(b.date?1:0)-(a.date?1:0)||a.on-b.on);\n"
+    "const row=document.createElement(\"div\"); const a=document.createElement(\"b\");\n"
+    "a.textContent=(k===0?\"Today\":k===1?\"Tomorrow\":SDAYS[(dn+4)%7]+\" \"+d.getUTCDate()+\" \"+MONS[d.getUTCMonth()]);\n"
+    "const b=document.createElement(\"span\");\n"
+    "if(!ev.length){ b.className=\"off\"; b.textContent=\"Standby\"; }\n"
+    "else b.textContent=ev.map(r=>t12(r.on)+\" – \"+t12(r.off)+(r.name?\"  \"+r.name:\"\")+(r.lim===0?\" · no limit\":r.lim!==255?\" · \"+r.lim+\" dB\":\"\")).join(\"\\n\");\n"
+    "b.style.whiteSpace=\"pre-line\"; row.append(a,b); box.appendChild(row); }\n"
 "}\n"
 "let schShown=null;\n"
 "function renderSchedule(){\n"
-"  document.body.classList.toggle(\"wired\",!!st.wired); $(\"logSaveNote\").textContent = st.wired ? \"Saved in the meter every 5 minutes (up to 24 hours), so a power cut loses at most 5 minutes.\" : \"Saved in the meter every minute (up to 24 hours), so switching off doesn't lose it.\";\n"
-"  if(!st.wired) return;\n"
-"  const unlocked=!!(st.plg&&st.plg.sched); $(\"schLocked\").hidden=unlocked; $(\"schBody\").hidden=!unlocked;\n"
-"  const ss=$(\"sum_sched\"); if(ss) ss.textContent=!unlocked?\"Locked\":st.schon&&st.sch?(st.standby?\"Standby\":\"On\"):\"Off\";\n"
-"  if(!unlocked) return;\n"
-"  if(!schDirty && st.sch!==schShown && !$(\"schList\").contains(document.activeElement)){ schShown=st.sch; schRows=schParse(st.sch); schDraw(); }\n"
-"  $(\"schOn\").checked=!!st.schon;\n"
-"  let t=\"\";\n"
-"  if(st.schon && st.sch){ t = !st.clk ? \"Waiting for the time: it stays on until it knows it.\" : st.standby ? \"Standby now. Comes on \"+(st.next||\"--\")+\".\" : \"On now\"+(st.ev?\": \"+st.ev:\"\")+(st.evlim&&st.lim?(st.lim.on?\" (limit \"+st.lim.db+\" dB)\":\" (no limit alarm)\"):\"\")+(st.next?\". Goes to standby \"+st.next+\".\":\".\"); }\n"
-"  else t = \"Off: the meter runs all the time.\";\n"
-"  if(st.wokeforever) t=\"Woken from the phone: stays on (and logging) until you press Back to the schedule.\";\n"
-"  else if(st.wokeuntil) t=\"Woken from the phone: on until \"+st.wokeuntil+\", then back to the schedule.\";\n"
-"  $(\"schState\").textContent=t;\n"
-"  const woke=st.wokeuntil||st.wokeforever; $(\"wakeBtns\").hidden=!(st.schon&&st.sch&&(st.standby||woke)); $(\"wakeEnd\").hidden=!woke;\n"
-"  document.querySelectorAll(\"[data-wake]\").forEach(b=>{ if(b.dataset.wake!==\"0\") b.hidden=!st.clk&&b.dataset.wake!==\"-1\"; });\n"
-"  $(\"schClock\").textContent = st.clk ? \"Meter clock: \"+st.clock+\". Set from the internet on the venue's WiFi, and by this phone.\" : \"The meter doesn't know the time yet. It gets it from the internet on the venue's WiFi, or from this phone.\";\n"
+  "document.body.classList.toggle(\"wired\",!!st.wired); $(\"logSaveNote\").textContent = st.wired ? \"Saved in the meter every 5 minutes (up to 24 hours), so a power cut loses at most 5 minutes.\" : \"Saved in the meter every minute (up to 24 hours), so switching off doesn't lose it.\";\n"
+  "if(!st.wired) return;\n"
+  "const unlocked=!!(st.plg&&st.plg.sched); $(\"schLocked\").hidden=unlocked; $(\"schBody\").hidden=!unlocked;\n"
+  "const ss=$(\"sum_sched\"); if(ss) ss.textContent=!unlocked?\"Locked\":st.schon&&st.sch?(st.standby?\"Standby\":\"On\"):\"Off\";\n"
+  "if(!unlocked) return;\n"
+  "if(!schDirty && st.sch!==schShown && !$(\"schList\").contains(document.activeElement)){ schShown=st.sch; schRows=schParse(st.sch); schDraw(); }\n"
+  "$(\"schOn\").checked=!!st.schon;\n"
+  "let t=\"\";\n"
+  "if(st.schon && st.sch){ t = !st.clk ? \"Waiting for the time: it stays on until it knows it.\" : st.standby ? \"Standby now. Comes on \"+(st.next||\"--\")+\".\" : \"On now\"+(st.ev?\": \"+st.ev:\"\")+(st.evlim&&st.lim?(st.lim.on?\" (limit \"+st.lim.db+\" dB)\":\" (no limit alarm)\"):\"\")+(st.next?\". Goes to standby \"+st.next+\".\":\".\"); }\n"
+  "else t = \"Off: the meter runs all the time.\";\n"
+  "if(st.wokeforever) t=\"Woken from the phone: stays on (and logging) until you press Back to the schedule.\";\n"
+  "else if(st.wokeuntil) t=\"Woken from the phone: on until \"+st.wokeuntil+\", then back to the schedule.\";\n"
+  "$(\"schState\").textContent=t;\n"
+  "const woke=st.wokeuntil||st.wokeforever; $(\"wakeBtns\").hidden=!(st.schon&&st.sch&&(st.standby||woke)); $(\"wakeEnd\").hidden=!woke;\n"
+  "document.querySelectorAll(\"[data-wake]\").forEach(b=>{ if(b.dataset.wake!==\"0\") b.hidden=!st.clk&&b.dataset.wake!==\"-1\"; });\n"
+  "$(\"schClock\").textContent = st.clk ? \"Meter clock: \"+st.clock+\". Set from the internet on the venue's WiFi, and by this phone.\" : \"The meter doesn't know the time yet. It gets it from the internet on the venue's WiFi, or from this phone.\";\n"
 "}\n"
 "$(\"schAdd\").onclick=()=>{ if(!schRows) schRows=[]; const last=schRows[schRows.length-1]; schRows.push(last&&!last.date?{d:(last.d+1)%7,date:0,on:last.on,off:last.off,lim:last.lim,name:\"\"}:{d:5,date:0,on:1110,off:120,lim:255,name:\"\"}); schDirty=true; schDraw(); };\n"
 "$(\"schSave\").onclick=async()=>{\n"
-"  for(const r of schRows){ if(r.on<0||r.off<0){ toast(\"Fill in every time\"); return; } if(r.on===r.off){ toast(\"On and off can't be the same time\"); return; } if(r.date<0){ toast(\"Pick a date for every dated event\"); return; } }\n"
-"  const today=phoneToday(); schRows=schRows.filter(r=>!r.date||ymdDay(r.date)>=today-1);\n"
-"  const q=schRows.map(r=>(r.date||r.d)+\",\"+r.on+\",\"+r.off+\",\"+r.lim+\",\"+cleanName(r.name)).join(\";\");\n"
-"  schDirty=false;\n"
-"  await set(\"sch=\"+encodeURIComponent(q)+\"&schon=\"+($(\"schOn\").checked?1:0), \"Schedule saved\"); schShown=null;\n"
+  "for(const r of schRows){ if(r.on<0||r.off<0){ toast(\"Fill in every time\"); return; } if(r.on===r.off){ toast(\"On and off can't be the same time\"); return; } if(r.date<0){ toast(\"Pick a date for every dated event\"); return; } }\n"
+  "const today=phoneToday(); schRows=schRows.filter(r=>!r.date||ymdDay(r.date)>=today-1);\n"
+  "const q=schRows.map(r=>(r.date||r.d)+\",\"+r.on+\",\"+r.off+\",\"+r.lim+\",\"+cleanName(r.name)).join(\";\");\n"
+  "schDirty=false;\n"
+  "await set(\"sch=\"+encodeURIComponent(q)+\"&schon=\"+($(\"schOn\").checked?1:0), \"Schedule saved\"); schShown=null;\n"
 "};\n"
 "$(\"schOn\").onchange=()=>set(\"schon=\"+($(\"schOn\").checked?1:0), $(\"schOn\").checked?\"Schedule on\":\"Schedule off\");\n"
 "function renderLock(){\n"
-"  if(!st) return;\n"
-"  const locked=!!st.lock, open=!locked||pinVerified;\n"
-"  document.body.classList.toggle(\"locked\", !open);\n"
-"  $(\"lockBar\").hidden=open;\n"
-"  $(\"lockOff\").hidden=locked; $(\"lockOn\").hidden=!locked;\n"
-"  $(\"unlockRow\").hidden=open; $(\"unlockedActs\").hidden=!(locked&&pinVerified);\n"
-"  $(\"lockState\").textContent = pinVerified ? \"Locked, but unlocked on this phone until you close the page.\" : \"Locked. Enter the PIN to change settings.\";\n"
-"  $(\"snVal\").textContent=st.sn||\"--\"; $(\"modelVal\").textContent=st.model?\"PocketSPL \"+st.model+(st.board?\" · \"+st.board+\" board\":\"\"):\"--\"; $(\"fwVer2\").textContent=st.fw?\"v\"+st.fw:\"--\";\n"
-"  $(\"chipT\").textContent=st.chipc?st.chipc+\" °C\":\"--\";\n"
-"  const fc=st.fcal; $(\"fcalBox\").hidden = fc===null||fc===undefined;\n"
-"  if(fc!==null&&fc!==undefined){ $(\"fcalVal\").textContent=(fc>=0?\"+\":\"\")+fc.toFixed(1)+\" dB\"; $(\"fcalBack\").disabled=Math.abs(fc-st.cal)<0.005; }\n"
+  "if(!st) return;\n"
+  "const locked=!!st.lock, open=!locked||pinVerified;\n"
+  "document.body.classList.toggle(\"locked\", !open);\n"
+  "$(\"lockBar\").hidden=open;\n"
+  "$(\"lockOff\").hidden=locked; $(\"lockOn\").hidden=!locked;\n"
+  "$(\"unlockRow\").hidden=open; $(\"unlockedActs\").hidden=!(locked&&pinVerified);\n"
+  "$(\"lockState\").textContent = pinVerified ? \"Locked, but unlocked on this phone until you close the page.\" : \"Locked. Enter the PIN to change settings.\";\n"
+  "$(\"snVal\").textContent=st.sn||\"--\"; $(\"modelVal\").textContent=st.model?\"PocketSPL \"+st.model+(st.board?\" · \"+st.board+\" board\":\"\"):\"--\"; $(\"fwVer2\").textContent=st.fw?\"v\"+st.fw:\"--\";\n"
+  "$(\"chipT\").textContent=st.chipc?st.chipc+\" °C\":\"--\";\n"
+  "const fc=st.fcal; $(\"fcalBox\").hidden = fc===null||fc===undefined;\n"
+  "if(fc!==null&&fc!==undefined){ $(\"fcalVal\").textContent=(fc>=0?\"+\":\"\")+fc.toFixed(1)+\" dB\"; $(\"fcalBack\").disabled=Math.abs(fc-st.cal)<0.005; }\n"
 "}\n"
 "$(\"lockBtn\").onclick=async()=>{ const v=$(\"pinNew\").value.trim();\n"
-"  if(!/^[0-9]{4,8}$/.test(v)){ toast(\"PIN: 4 to 8 numbers\"); return; }\n"
-"  if(!confirm(\"Lock settings with PIN \"+v+\"? Write it down.\")) return;\n"
-"  if(await set(\"lockset=\"+v,\"Settings locked\")){ savePin(v); pinVerified=true; $(\"pinNew\").value=\"\"; } renderLock(); };\n"
+  "if(!/^[0-9]{4,8}$/.test(v)){ toast(\"PIN: 4 to 8 numbers\"); return; }\n"
+  "if(!confirm(\"Lock settings with PIN \"+v+\"? Write it down.\")) return;\n"
+  "if(await set(\"lockset=\"+v,\"Settings locked\")){ savePin(v); pinVerified=true; $(\"pinNew\").value=\"\"; } renderLock(); };\n"
 "$(\"unlockBtn\").onclick=async()=>{ const v=$(\"pinIn\").value.trim(); if(!v) return;\n"
-"  const good=await call(\"/api/set?pincheck=1&pin=\"+encodeURIComponent(v));\n"
-"  if(good && st.pinok){ savePin(v); pinVerified=true; $(\"pinIn\").value=\"\"; toast(\"Unlocked on this phone\"); } else toast(st&&st.pinwait?\"Too many wrong PINs: wait \"+st.pinwait+\" s, then try again\":\"Wrong PIN\");\n"
-"  renderLock(); };\n"
+  "const good=await call(\"/api/set?pincheck=1&pin=\"+encodeURIComponent(v));\n"
+  "if(good && st.pinok){ savePin(v); pinVerified=true; $(\"pinIn\").value=\"\"; toast(\"Unlocked on this phone\"); } else toast(st&&st.pinwait?\"Too many wrong PINs: wait \"+st.pinwait+\" s, then try again\":\"Wrong PIN\");\n"
+  "renderLock(); };\n"
 "$(\"relockBtn\").onclick=()=>{ savePin(\"\"); pinVerified=false; renderLock(); toast(\"Locked again\"); };\n"
 "$(\"lockRemove\").onclick=async()=>{ if(!confirm(\"Remove the lock? Anyone on the meter's WiFi can then change the settings.\")) return;\n"
-"  if(await set(\"lockoff=1\",\"Lock removed\")){ savePin(\"\"); pinVerified=false; } renderLock(); };\n"
+  "if(await set(\"lockoff=1\",\"Lock removed\")){ savePin(\"\"); pinVerified=false; } renderLock(); };\n"
 "$(\"fcalBack\").onclick=()=>set(\"fcalback=1\",\"Back to factory calibration\");\n"
 "$(\"restartBtn\").onclick=async()=>{ if(!confirm(\"Restart the meter? It's back in about 10 seconds.\")) return;\n"
-"  await set(\"restart=1\",\"Restarting. Back in about 10 seconds\"); };\n"
+  "await set(\"restart=1\",\"Restarting. Back in about 10 seconds\"); };\n"
 "$(\"factoryBtn\").onclick=()=>{ $(\"factoryConfirm\").hidden=false; $(\"factoryBtn\").hidden=true; };\n"
 "$(\"factoryNo\").onclick=()=>{ $(\"factoryConfirm\").hidden=true; $(\"factoryBtn\").hidden=false; };\n"
 "$(\"factoryYes\").onclick=async()=>{ $(\"factoryConfirm\").hidden=true; $(\"factoryBtn\").hidden=false;\n"
-"  if(await set(\"factory=1\",\"Factory reset. The meter is restarting\")){ savePin(\"\"); pinVerified=false; } };\n"
+  "if(await set(\"factory=1\",\"Factory reset. The meter is restarting\")){ savePin(\"\"); pinVerified=false; } };\n"
 "// a PIN remembered from earlier in this session still works after a reload\n"
 "if(getPin()) pinVerified=true;\n"
 "\n"
 "let logsKey=\"\";\n"
 "/* save a gig as a spreadsheet: fetch it first, so iPhone saves a real file with a proper name */\n"
 "function csvName(t0,id,nm){ const d=t0?new Date(t0):new Date(); const p=n=>String(n).padStart(2,\"0\");\n"
-"  const clean=(nm||\"\").replace(/[\\/:*?<>|\"]/g,\"\").trim();\n"
-"  return \"PocketSPL \"+(clean?clean+\" \":\"gig \")+d.getFullYear()+\"-\"+p(d.getMonth()+1)+\"-\"+p(d.getDate())+\" \"+p(d.getHours())+\"\"+p(d.getMinutes())+(id?\" (\"+id+\")\":\"\")+\".csv\"; }\n"
+  "const clean=(nm||\"\").replace(/[\\/:*?<>|\"]/g,\"\").trim();\n"
+  "return \"PocketSPL \"+(clean?clean+\" \":\"gig \")+d.getFullYear()+\"-\"+p(d.getMonth()+1)+\"-\"+p(d.getDate())+\" \"+p(d.getHours())+\"\"+p(d.getMinutes())+(id?\" (\"+id+\")\":\"\")+\".csv\"; }\n"
 "async function saveCsv(url,name,btn){\n"
-"  if(btn.dataset.busy) return; const old=btn.textContent; btn.dataset.busy=1; btn.textContent=\"Preparing…\";\n"
-"  try{ const r=await fetch(url,{cache:\"no-store\"}); if(!r.ok) throw new Error(await r.text());\n"
-"    const blob=new Blob([await r.arrayBuffer()],{type:\"text/csv\"});\n"
-"    const u=URL.createObjectURL(blob), a=document.createElement(\"a\"); a.href=u; a.download=name; a.style.display=\"none\";\n"
-"    document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),60000);\n"
-"    toast(\"Downloaded. Open it in Numbers, Excel or Google Sheets\");\n"
-"  }catch(e){ toast(\"Couldn't download it. Check the phone is still connected to the meter\"); }\n"
-"  btn.textContent=old; delete btn.dataset.busy;\n"
+  "if(btn.dataset.busy) return; const old=btn.textContent; btn.dataset.busy=1; btn.textContent=\"Preparing…\";\n"
+  "try{ const r=await fetch(url,{cache:\"no-store\"}); if(!r.ok) throw new Error(await r.text());\n"
+    "const blob=new Blob([await r.arrayBuffer()],{type:\"text/csv\"});\n"
+    "const u=URL.createObjectURL(blob), a=document.createElement(\"a\"); a.href=u; a.download=name; a.style.display=\"none\";\n"
+    "document.body.append(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),60000);\n"
+    "toast(\"Downloaded. Open it in Numbers, Excel or Google Sheets\");\n"
+  "}catch(e){ toast(\"Couldn't download it. Check the phone is still connected to the meter\"); }\n"
+  "btn.textContent=old; delete btn.dataset.busy;\n"
 "}\n"
 "/* gig names */\n"
 "async function nameGig(id,nm){\n"
-"  if(window.parent!==window && window.parent.PocketSim){ toast(\"Simulator: names save on the real meter\"); return false; }\n"
-"  try{ const r=await fetch(\"/api/logname?id=\"+id+\"&name=\"+encodeURIComponent(nm)+pinQ(),{cache:\"no-store\"}); const k=await r.json();\n"
-"    if(k.denied){ toast(\"Locked: enter the PIN in Settings → General → Lock\"); return false; }\n"
-"    if(!k.ok){ toast(\"Couldn't save the name\"); return false; }\n"
-"  }catch(e){ toast(\"Couldn't save the name. Check the phone is still connected\"); return false; }\n"
-"  toast(nm?\"Named \"+nm:\"Name cleared\"); logsKey=\"\"; loadSavedLogs(); return true;\n"
+  "if(window.parent!==window && window.parent.PocketSim){ toast(\"Simulator: names save on the real meter\"); return false; }\n"
+  "try{ const r=await fetch(\"/api/logname?id=\"+id+\"&name=\"+encodeURIComponent(nm)+pinQ(),{cache:\"no-store\"}); const k=await r.json();\n"
+    "if(k.denied){ toast(\"Locked: enter the PIN in Settings → General → Lock\"); return false; }\n"
+    "if(!k.ok){ toast(\"Couldn't save the name\"); return false; }\n"
+  "}catch(e){ toast(\"Couldn't save the name. Check the phone is still connected\"); return false; }\n"
+  "toast(nm?\"Named \"+nm:\"Name cleared\"); logsKey=\"\"; loadSavedLogs(); return true;\n"
 "}\n"
 "$(\"gigName\").onkeydown=e=>{ if(e.key===\"Enter\") $(\"gigName\").blur(); };\n"
 "$(\"gigName\").onchange=()=>nameGig(0,$(\"gigName\").value.trim());\n"
 "async function loadSavedLogs(){\n"
 
-"  let j=null;\n"
-"  if(window.parent!==window && window.parent.PocketSim) j=window.parent.PocketSim.logs();\n"
-"  else { try{ const r=await fetch(\"/api/logs\",{cache:\"no-store\"}); j=await r.json(); }catch(e){ return; } }\n"
-"  if(j && document.activeElement!==$(\"gigName\")) $(\"gigName\").value=j.cur||\"\";\n"
-"  const key=JSON.stringify(j); if(key===logsKey) return; logsKey=key;\n"
-"  const L=$(\"savedLogs\"); L.innerHTML=\"\";\n"
-"  if(!j.fs){ L.innerHTML='<p class=\"note\">The software on this meter was loaded without room for saved gigs. Reload it by USB from the help page to fix it.</p>'; return; }\n"
-"  if(!j.logs.length){ L.innerHTML='<p class=\"note\">None yet. A gig is saved here when you reset it or switch the meter off.</p>'; return; }\n"
-"  j.logs.forEach(g=>{\n"
-"    const row=document.createElement(\"div\"); row.className=\"logrow\";\n"
-"    const meta=document.createElement(\"div\"); const b=document.createElement(\"span\");\n"
-"    const when = g.t0 ? new Date(g.t0).toLocaleString([], {weekday:\"short\", day:\"numeric\", month:\"short\", hour:\"numeric\", minute:\"2-digit\"}) : \"Gig \"+g.id;\n"
-"    b.textContent = g.name || when;\n"
-"    const sm=document.createElement(\"small\"); const h=Math.floor(g.mins/60), m=g.mins%60;\n"
-"    sm.textContent=(g.name?when+\" · \":\"\")+(h?h+\" h \":\"\")+m+\" min\"+(g.marks?\", \"+g.marks+\" marker\"+(g.marks>1?\"s\":\"\"):\"\");\n"
-"    meta.append(b,sm);\n"
-"    const acts=document.createElement(\"div\"); acts.className=\"acts\";\n"
-"    const dl=document.createElement(\"a\"); dl.className=\"btn small\"; dl.textContent=\"View\"; dl.href=\"/api/oldlog.csv?id=\"+g.id; dl.download=\"PocketSPL-log-\"+g.id+\".csv\";\n"
-"    dl.onclick=e=>{ e.preventDefault(); const P=window.parent!==window&&window.parent.PocketSim; if(P){ toast(\"Simulator: downloads on the real meter\"); return; } gigView(dl.href, csvName(g.t0,g.id,g.name), b.textContent, dl, {id:g.id, when, name:g.name||\"\"}); };\n"
-"    const del=document.createElement(\"button\"); del.className=\"btn small\"; del.textContent=\"Delete\"; del.setAttribute(\"data-lock\",\"\");\n"
-"    del.onclick=async()=>{ if(!confirm(\"Delete this saved gig?\")) return;\n"
-"      if(window.parent!==window && window.parent.PocketSim){ window.parent.PocketSim.delLog(g.id); }\n"
-"      else { try{ const r=await fetch(\"/api/logs?del=\"+g.id+pinQ(),{cache:\"no-store\"}); const k=await r.json(); if(k.denied){ toast(\"Locked: enter the PIN in Settings → General → Lock\"); return; } }catch(e){ toast(\"Not connected: nothing deleted\"); return; } }\n"
-"      logsKey=\"\"; loadSavedLogs(); toast(\"Deleted\"); };\n"
-"    acts.append(dl,del); row.append(meta,acts); L.append(row);\n"
-"  });\n"
+  "let j=null;\n"
+  "if(window.parent!==window && window.parent.PocketSim) j=window.parent.PocketSim.logs();\n"
+  "else { try{ const r=await fetch(\"/api/logs\",{cache:\"no-store\"}); j=await r.json(); }catch(e){ return; } }\n"
+  "if(j && document.activeElement!==$(\"gigName\")) $(\"gigName\").value=j.cur||\"\";\n"
+  "const key=JSON.stringify(j); if(key===logsKey) return; logsKey=key;\n"
+  "const L=$(\"savedLogs\"); L.innerHTML=\"\";\n"
+  "if(!j.fs){ L.innerHTML='<p class=\"note\">The software on this meter was loaded without room for saved gigs. Reload it by USB from the help page to fix it.</p>'; return; }\n"
+  "if(!j.logs.length){ L.innerHTML='<p class=\"note\">None yet. A gig is saved here when you reset it or switch the meter off.</p>'; return; }\n"
+  "j.logs.forEach(g=>{\n"
+    "const row=document.createElement(\"div\"); row.className=\"logrow\";\n"
+    "const meta=document.createElement(\"div\"); const b=document.createElement(\"span\");\n"
+    "const when = g.t0 ? new Date(g.t0).toLocaleString([], {weekday:\"short\", day:\"numeric\", month:\"short\", hour:\"numeric\", minute:\"2-digit\"}) : \"Gig \"+g.id;\n"
+    "b.textContent = g.name || when;\n"
+    "const sm=document.createElement(\"small\"); const h=Math.floor(g.mins/60), m=g.mins%60;\n"
+    "sm.textContent=(g.name?when+\" · \":\"\")+(h?h+\" h \":\"\")+m+\" min\"+(g.marks?\", \"+g.marks+\" marker\"+(g.marks>1?\"s\":\"\"):\"\");\n"
+    "meta.append(b,sm);\n"
+    "const acts=document.createElement(\"div\"); acts.className=\"acts\";\n"
+    "const dl=document.createElement(\"a\"); dl.className=\"btn small\"; dl.textContent=\"View\"; dl.href=\"/api/oldlog.csv?id=\"+g.id; dl.download=\"PocketSPL-log-\"+g.id+\".csv\";\n"
+    "dl.onclick=e=>{ e.preventDefault(); const P=window.parent!==window&&window.parent.PocketSim; if(P){ toast(\"Simulator: downloads on the real meter\"); return; } gigView(dl.href, csvName(g.t0,g.id,g.name), b.textContent, dl, {id:g.id, when, name:g.name||\"\"}); };\n"
+    "const del=document.createElement(\"button\"); del.className=\"btn small\"; del.textContent=\"Delete\"; del.setAttribute(\"data-lock\",\"\");\n"
+    "del.onclick=async()=>{ if(!confirm(\"Delete this saved gig?\")) return;\n"
+      "if(window.parent!==window && window.parent.PocketSim){ window.parent.PocketSim.delLog(g.id); }\n"
+      "else { try{ const r=await fetch(\"/api/logs?del=\"+g.id+pinQ(),{cache:\"no-store\"}); if(!r.ok){ toast(\"Could not delete this log\"); return; } const k=await r.json(); if(k.denied){ toast(\"Locked: enter the PIN in Settings → General → Lock\"); return; } }catch(e){ toast(\"Not connected: nothing deleted\"); return; } }\n"
+      "logsKey=\"\"; loadSavedLogs(); toast(\"Deleted\"); };\n"
+    "acts.append(dl,del); row.append(meta,acts); L.append(row);\n"
+  "});\n"
 "}\n"
 "/* ---- gig report: opens inside the page, so there's always a way back ---- */\n"
 "(function(){\n"
-"  const css=`\n"
+  "const css=`\n"
 ".gv{position:fixed;inset:0;z-index:60;background:var(--body);overflow-y:auto;-webkit-overflow-scrolling:touch;\n"
 "  padding:max(14px,env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom))}\n"
 ".gv .in{max-width:460px;margin:0 auto}\n"
@@ -5706,61 +5725,61 @@ const char PAGE[] PROGMEM =
 ".gv .save p{margin:8px 0 0;color:var(--mute);font-size:14px;line-height:1.45}\n"
 ".gv .wide{width:100%;text-align:center}\n"
 "`;\n"
-"  const st0=document.createElement(\"style\"); st0.textContent=css; document.head.append(st0);\n"
+  "const st0=document.createElement(\"style\"); st0.textContent=css; document.head.append(st0);\n"
 "\n"
-"  function parseCsv(t){\n"
-"    t=t.replace(/^﻿/,\"\"); const rows=[]; let row=[],f=\"\",q=false;\n"
-"    for(let i=0;i<t.length;i++){ const c=t[i];\n"
-"      if(q){ if(c==='\"'){ if(t[i+1]==='\"'){ f+='\"'; i++; } else q=false; } else f+=c; }\n"
-"      else if(c==='\"') q=true; else if(c===','){ row.push(f); f=\"\"; }\n"
-"      else if(c==='\\n'){ row.push(f.replace(/\\r$/,\"\")); rows.push(row); row=[]; f=\"\"; }\n"
-"      else f+=c; }\n"
-"    if(f.length||row.length){ row.push(f); rows.push(row); }\n"
-"    return rows;\n"
-"  }\n"
-"  const num=s=>{ const v=parseFloat(s); return isFinite(v)?v:null; };\n"
-"  const fmt=v=>v==null?\"--\":v.toFixed(1);\n"
-"  const hm=s=>s?s.slice(11,16):\"\";\n"
-"  const isiOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform===\"MacIntel\"&&navigator.maxTouchPoints>1);\n"
-"  const homeApp=window.navigator.standalone===true;\n"
+  "function parseCsv(t){\n"
+    "t=t.replace(/^﻿/,\"\"); const rows=[]; let row=[],f=\"\",q=false;\n"
+    "for(let i=0;i<t.length;i++){ const c=t[i];\n"
+      "if(q){ if(c==='\"'){ if(t[i+1]==='\"'){ f+='\"'; i++; } else q=false; } else f+=c; }\n"
+      "else if(c==='\"') q=true; else if(c===','){ row.push(f); f=\"\"; }\n"
+      "else if(c==='\\n'){ row.push(f.replace(/\\r$/,\"\")); rows.push(row); row=[]; f=\"\"; }\n"
+      "else f+=c; }\n"
+    "if(f.length||row.length){ row.push(f); rows.push(row); }\n"
+    "return rows;\n"
+  "}\n"
+  "const num=s=>{ const v=parseFloat(s); return isFinite(v)?v:null; };\n"
+  "const fmt=v=>v==null?\"--\":v.toFixed(1);\n"
+  "const hm=s=>s?s.slice(11,16):\"\";\n"
+  "const isiOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform===\"MacIntel\"&&navigator.maxTouchPoints>1);\n"
+  "const homeApp=window.navigator.standalone===true;\n"
 "\n"
-"  function chart(cv,mins,amb,red){\n"
-"    const dpr=window.devicePixelRatio||1, W=cv.clientWidth, H=cv.clientHeight;\n"
-"    cv.width=W*dpr; cv.height=H*dpr; const g=cv.getContext(\"2d\"); g.scale(dpr,dpr);\n"
-"    const cs=getComputedStyle(document.documentElement), col=n=>cs.getPropertyValue(n).trim();\n"
-"    const v=mins.map(m=>m.la).filter(x=>x!=null); if(!v.length) return;\n"
-"    let lo=Math.floor((Math.min(...v)-5)/10)*10, hi=Math.ceil((Math.max(...v,red)+3)/10)*10;\n"
-"    const pl=34,pr=8,pt=10,pb=18, y=d=>pt+(hi-d)/(hi-lo)*(H-pt-pb);\n"
-"    g.font=\"11px -apple-system,sans-serif\"; g.fillStyle=col(\"--faint\"); g.strokeStyle=col(\"--rule\"); g.lineWidth=1;\n"
-"    for(let d=lo; d<=hi; d+=10){ g.beginPath(); g.moveTo(pl,y(d)); g.lineTo(W-pr,y(d)); g.stroke(); g.fillText(d,4,y(d)+4); }\n"
-"    const n=mins.length, bw=Math.max(1,(W-pl-pr)/n);\n"
-"    mins.forEach((m,i)=>{ if(m.la==null) return;\n"
-"      g.fillStyle=m.la>=red?col(\"--red\"):m.la>=amb?col(\"--amber\"):col(\"--green\");\n"
-"      const x=pl+i*bw; g.fillRect(x,y(m.la),Math.max(1,bw-(bw>3?1:0)),H-pb-y(m.la)); });\n"
-"    g.fillStyle=col(\"--faint\");\n"
-"    if(n){ g.fillText(hm(mins[0].t)||\"0 min\",pl,H-4); const e=hm(mins[n-1].t)||(n+\" min\"); g.fillText(e,W-pr-g.measureText(e).width,H-4); }\n"
-"  }\n"
+  "function chart(cv,mins,amb,red){\n"
+    "const dpr=window.devicePixelRatio||1, W=cv.clientWidth, H=cv.clientHeight;\n"
+    "cv.width=W*dpr; cv.height=H*dpr; const g=cv.getContext(\"2d\"); g.scale(dpr,dpr);\n"
+    "const cs=getComputedStyle(document.documentElement), col=n=>cs.getPropertyValue(n).trim();\n"
+    "const v=mins.map(m=>m.la).filter(x=>x!=null); if(!v.length) return;\n"
+    "let lo=Math.floor((Math.min(...v)-5)/10)*10, hi=Math.ceil((Math.max(...v,red)+3)/10)*10;\n"
+    "const pl=34,pr=8,pt=10,pb=18, y=d=>pt+(hi-d)/(hi-lo)*(H-pt-pb);\n"
+    "g.font=\"11px -apple-system,sans-serif\"; g.fillStyle=col(\"--faint\"); g.strokeStyle=col(\"--rule\"); g.lineWidth=1;\n"
+    "for(let d=lo; d<=hi; d+=10){ g.beginPath(); g.moveTo(pl,y(d)); g.lineTo(W-pr,y(d)); g.stroke(); g.fillText(d,4,y(d)+4); }\n"
+    "const n=mins.length, bw=Math.max(1,(W-pl-pr)/n);\n"
+    "mins.forEach((m,i)=>{ if(m.la==null) return;\n"
+      "g.fillStyle=m.la>=red?col(\"--red\"):m.la>=amb?col(\"--amber\"):col(\"--green\");\n"
+      "const x=pl+i*bw; g.fillRect(x,y(m.la),Math.max(1,bw-(bw>3?1:0)),H-pb-y(m.la)); });\n"
+    "g.fillStyle=col(\"--faint\");\n"
+    "if(n){ g.fillText(hm(mins[0].t)||\"0 min\",pl,H-4); const e=hm(mins[n-1].t)||(n+\" min\"); g.fillText(e,W-pr-g.measureText(e).width,H-4); }\n"
+  "}\n"
 "\n"
-"  window.gigView=async function(url,name,title,btn,opts){\n"
-"    let txt;\n"
-"    const old=btn&&btn.textContent; if(btn){ btn.textContent=\"Opening…\"; }\n"
-"    try{ const r=await fetch(url,{cache:\"no-store\"}); if(!r.ok) throw 0; txt=await r.text(); }\n"
-"    catch(e){ if(btn) btn.textContent=old; toast(\"Couldn't load it. Check the phone is still connected to the meter\"); return; }\n"
-"    if(btn) btn.textContent=old;\n"
-"    const rows=parseCsv(txt).slice(1).filter(r=>r.length>1);\n"
-"    const mins=[], marks=[];\n"
-"    rows.forEach(r=>{ const m={t:r[0],e:+r[1],la:num(r[2]),lc:num(r[3]),mx:num(r[4]),pk:num(r[5])};\n"
-"      if(m.la!=null) mins.push(m); if(r[6]) marks.push({t:r[0],e:+r[1],x:r[6]}); });\n"
-"    const la=mins.map(m=>m.la);\n"
-"    const leq=la.length?10*Math.log10(la.reduce((s,x)=>s+Math.pow(10,x/10),0)/la.length):null;\n"
-"    let loud=null; mins.forEach(m=>{ if(loud==null||m.la>loud.la) loud=m; });\n"
-"    const mx=mins.reduce((a,m)=>m.mx!=null&&(a==null||m.mx>a)?m.mx:a,null);\n"
-"    const pk=mins.reduce((a,m)=>m.pk!=null&&(a==null||m.pk>a)?m.pk:a,null);\n"
-"    const S=(typeof st!==\"undefined\"&&st)||{}; const amb=S.amber||85, red=S.red||95;\n"
-"    const h=Math.floor(mins.length/60), mm=mins.length%60;\n"
+  "window.gigView=async function(url,name,title,btn,opts){\n"
+    "let txt;\n"
+    "const old=btn&&btn.textContent; if(btn){ btn.textContent=\"Opening…\"; }\n"
+    "try{ const r=await fetch(url,{cache:\"no-store\"}); if(!r.ok) throw 0; txt=await r.text(); }\n"
+    "catch(e){ if(btn) btn.textContent=old; toast(\"Couldn't load it. Check the phone is still connected to the meter\"); return; }\n"
+    "if(btn) btn.textContent=old;\n"
+    "const rows=parseCsv(txt).slice(1).filter(r=>r.length>1);\n"
+    "const mins=[], marks=[];\n"
+    "rows.forEach(r=>{ const m={t:r[0],e:+r[1],la:num(r[2]),lc:num(r[3]),mx:num(r[4]),pk:num(r[5])};\n"
+      "if(m.la!=null) mins.push(m); if(r[6]) marks.push({t:r[0],e:+r[1],x:r[6]}); });\n"
+    "const la=mins.map(m=>m.la);\n"
+    "const leq=la.length?10*Math.log10(la.reduce((s,x)=>s+Math.pow(10,x/10),0)/la.length):null;\n"
+    "let loud=null; mins.forEach(m=>{ if(loud==null||m.la>loud.la) loud=m; });\n"
+    "const mx=mins.reduce((a,m)=>m.mx!=null&&(a==null||m.mx>a)?m.mx:a,null);\n"
+    "const pk=mins.reduce((a,m)=>m.pk!=null&&(a==null||m.pk>a)?m.pk:a,null);\n"
+    "const S=(typeof st!==\"undefined\"&&st)||{}; const amb=S.amber||85, red=S.red||95;\n"
+    "const h=Math.floor(mins.length/60), mm=mins.length%60;\n"
 "\n"
-"    const v=document.createElement(\"div\"); v.className=\"gv\"; v.setAttribute(\"role\",\"dialog\");\n"
-"    v.innerHTML=`<div class=\"in\">\n"
+    "const v=document.createElement(\"div\"); v.className=\"gv\"; v.setAttribute(\"role\",\"dialog\");\n"
+    "v.innerHTML=`<div class=\"in\">\n"
 "      <div class=\"top\"><h2></h2><button class=\"btn small\" type=\"button\" data-x>Done</button></div>\n"
 "      <p class=\"sub\"></p>\n"
 "      <div class=\"stats\">\n"
@@ -5779,91 +5798,91 @@ const char PAGE[] PROGMEM =
 "      </div>\n"
 "      <button class=\"btn wide\" type=\"button\" data-x style=\"margin-top:12px\">Done</button>\n"
 "    </div>`;\n"
-"    v.querySelector(\"h2\").textContent=title;\n"
-"    if(opts){                                  // tap the title to name the gig\n"
-"      const inp=document.createElement(\"input\"); inp.className=\"gname\"; inp.maxLength=40; inp.placeholder=opts.when; inp.value=opts.name; inp.setAttribute(\"enterkeyhint\",\"done\");\n"
-"      inp.onkeydown=e=>{ if(e.key===\"Enter\") inp.blur(); };\n"
-"      inp.onchange=async()=>{ if(await nameGig(opts.id, inp.value.trim())) name=csvName(0,opts.id,inp.value.trim()); };\n"
-"      v.querySelector(\"h2\").replaceWith(inp);\n"
-"    }\n"
+    "v.querySelector(\"h2\").textContent=title;\n"
+    "if(opts){                                  // tap the title to name the gig\n"
+      "const inp=document.createElement(\"input\"); inp.className=\"gname\"; inp.maxLength=40; inp.placeholder=opts.when; inp.value=opts.name; inp.setAttribute(\"enterkeyhint\",\"done\");\n"
+      "inp.onkeydown=e=>{ if(e.key===\"Enter\") inp.blur(); };\n"
+      "inp.onchange=async()=>{ if(await nameGig(opts.id, inp.value.trim())) name=csvName(0,opts.id,inp.value.trim()); };\n"
+      "v.querySelector(\"h2\").replaceWith(inp);\n"
+    "}\n"
 
-"    v.querySelector(\".sub\").textContent=(opts&&opts.name?opts.when+\" · \":\"\")+(mins.length?(h?h+\" h \":\"\")+mm+\" min logged\"+(marks.length?\", \"+marks.length+\" marker\"+(marks.length>1?\"s\":\"\"):\"\"):\"No full minutes logged yet\");\n"
-"    if(marks.length){ const M=v.querySelector(\"[data-marks]\"); M.className=\"marks\"; M.innerHTML=\"<h3>Markers</h3>\";\n"
-"      marks.forEach(k=>{ const d=document.createElement(\"div\"); const s=document.createElement(\"span\"); s.textContent=hm(k.t)||(k.e+\" min\"); const x=document.createElement(\"b\"); x.textContent=k.x; d.append(s,x); M.append(d); }); }\n"
-"    const tb=v.querySelector(\"tbody\");\n"
-"    mins.forEach(m=>{ const tr=document.createElement(\"tr\");\n"
-"      [hm(m.t)||String(m.e),fmt(m.la),fmt(m.lc),fmt(m.mx)].forEach(c=>{ const td=document.createElement(\"td\"); td.textContent=c; tr.append(td); }); tb.append(tr); });\n"
-"    v.querySelector(\"[data-how]\").textContent = isiOS\n"
-"      ? (homeApp\n"
-"          ? \"Opens Safari to save the file. Tap Download, then open it from the Files app in Numbers or Excel. Swipe back to PocketSPL when you're done.\"\n"
-"          : \"Saves to the Files app → Downloads. Tap the file, then the Share button → Numbers or Excel.\")\n"
-"      : \"Opens in Excel, Numbers or Google Sheets (File → Import).\";\n"
-"    v.querySelector(\"[data-s]\").onclick=e=>{\n"
-"      if(homeApp){ window.open(url,\"_blank\"); return; }       // the home-screen app can't save files itself\n"
-"      saveCsv(url,name,e.currentTarget); };\n"
-"    const sheet=(a,b,done)=>{ if(!v.animate||(window.matchMedia&&matchMedia(\"(prefers-reduced-motion: reduce)\").matches)){ if(done) done(); return; } const an=v.animate([{transform:a},{transform:b}],{duration:420,easing:\"cubic-bezier(.32,.72,0,1)\"}); if(done) an.onfinish=done; };\n"
-"    const close=()=>sheet(\"none\",\"translateY(100%)\",()=>{ v.remove(); document.body.style.overflow=\"\"; });\n"
-"    v.querySelectorAll(\"[data-x]\").forEach(b=>b.onclick=close);\n"
-"    document.body.append(v); document.body.style.overflow=\"hidden\"; sheet(\"translateY(100%)\",\"none\");\n"
-"    requestAnimationFrame(()=>chart(v.querySelector(\"canvas\"),mins,amb,red));\n"
-"  };\n"
+    "v.querySelector(\".sub\").textContent=(opts&&opts.name?opts.when+\" · \":\"\")+(mins.length?(h?h+\" h \":\"\")+mm+\" min logged\"+(marks.length?\", \"+marks.length+\" marker\"+(marks.length>1?\"s\":\"\"):\"\"):\"No full minutes logged yet\");\n"
+    "if(marks.length){ const M=v.querySelector(\"[data-marks]\"); M.className=\"marks\"; M.innerHTML=\"<h3>Markers</h3>\";\n"
+      "marks.forEach(k=>{ const d=document.createElement(\"div\"); const s=document.createElement(\"span\"); s.textContent=hm(k.t)||(k.e+\" min\"); const x=document.createElement(\"b\"); x.textContent=k.x; d.append(s,x); M.append(d); }); }\n"
+    "const tb=v.querySelector(\"tbody\");\n"
+    "mins.forEach(m=>{ const tr=document.createElement(\"tr\");\n"
+      "[hm(m.t)||String(m.e),fmt(m.la),fmt(m.lc),fmt(m.mx)].forEach(c=>{ const td=document.createElement(\"td\"); td.textContent=c; tr.append(td); }); tb.append(tr); });\n"
+    "v.querySelector(\"[data-how]\").textContent = isiOS\n"
+      "? (homeApp\n"
+          "? \"Opens Safari to save the file. Tap Download, then open it from the Files app in Numbers or Excel. Swipe back to PocketSPL when you're done.\"\n"
+          ": \"Saves to the Files app → Downloads. Tap the file, then the Share button → Numbers or Excel.\")\n"
+      ": \"Opens in Excel, Numbers or Google Sheets (File → Import).\";\n"
+    "v.querySelector(\"[data-s]\").onclick=e=>{\n"
+      "if(homeApp){ window.open(url,\"_blank\"); return; }       // the home-screen app can't save files itself\n"
+      "saveCsv(url,name,e.currentTarget); };\n"
+    "const sheet=(a,b,done)=>{ if(!v.animate||(window.matchMedia&&matchMedia(\"(prefers-reduced-motion: reduce)\").matches)){ if(done) done(); return; } const an=v.animate([{transform:a},{transform:b}],{duration:420,easing:\"cubic-bezier(.32,.72,0,1)\"}); if(done) an.onfinish=done; };\n"
+    "const close=()=>sheet(\"none\",\"translateY(100%)\",()=>{ v.remove(); document.body.style.overflow=\"\"; });\n"
+    "v.querySelectorAll(\"[data-x]\").forEach(b=>b.onclick=close);\n"
+    "document.body.append(v); document.body.style.overflow=\"hidden\"; sheet(\"translateY(100%)\",\"none\");\n"
+    "requestAnimationFrame(()=>chart(v.querySelector(\"canvas\"),mins,amb,red));\n"
+  "};\n"
 "})();\n"
 "/* ---- start-up logo ---- */\n"
 "var logoSeen=null;\n"
 "async function loadLogoPrev(){\n"
-"  const has=!!(st&&st.logo), c=$(\"logoPrev\"), g=c.getContext(\"2d\"); c.classList.toggle(\"empty\",!has);\n"
-"  if(has){ g.fillStyle=\"#000\"; g.fillRect(0,0,128,128); } else g.clearRect(0,0,128,128);\n"
-"  { $(\"logoDel\").hidden=!has; $(\"logoShow\").hidden=!has;\n"
-"  $(\"logoNote\").textContent = has ? \"Shows on the meter after PocketSPL each time it starts.\" : \"No logo yet. One you add shows on the meter after PocketSPL each time it starts.\";\n"
-"  if(!has) return;\n"
-"  try{ const r=await fetch(\"/api/logo.bin\",{cache:\"no-store\"}); if(!r.ok) return; const b=new DataView(await r.arrayBuffer());\n"
-"    const w=b.getUint16(4,true), h=b.getUint16(6,true), im=g.createImageData(w,h);\n"
-"    for(let i=0;i<w*h;i++){ const v=b.getUint16(8+i*2,true); im.data[i*4]=((v>>11)&31)*255/31; im.data[i*4+1]=((v>>5)&63)*255/63; im.data[i*4+2]=(v&31)*255/31; im.data[i*4+3]=255; }\n"
-"    g.putImageData(im,(128-w)>>1,(128-h)>>1); }catch(e){}\n"
-"  }\n"
+  "const has=!!(st&&st.logo), c=$(\"logoPrev\"), g=c.getContext(\"2d\"); c.classList.toggle(\"empty\",!has);\n"
+  "if(has){ g.fillStyle=\"#000\"; g.fillRect(0,0,128,128); } else g.clearRect(0,0,128,128);\n"
+  "{ $(\"logoDel\").hidden=!has; $(\"logoShow\").hidden=!has;\n"
+  "$(\"logoNote\").textContent = has ? \"Shows on the meter after PocketSPL each time it starts.\" : \"No logo yet. One you add shows on the meter after PocketSPL each time it starts.\";\n"
+  "if(!has) return;\n"
+  "try{ const r=await fetch(\"/api/logo.bin\",{cache:\"no-store\"}); if(!r.ok) return; const b=new DataView(await r.arrayBuffer());\n"
+    "const w=b.getUint16(4,true), h=b.getUint16(6,true), im=g.createImageData(w,h);\n"
+    "for(let i=0;i<w*h;i++){ const v=b.getUint16(8+i*2,true); im.data[i*4]=((v>>11)&31)*255/31; im.data[i*4+1]=((v>>5)&63)*255/63; im.data[i*4+2]=(v&31)*255/31; im.data[i*4+3]=255; }\n"
+    "g.putImageData(im,(128-w)>>1,(128-h)>>1); }catch(e){}\n"
+  "}\n"
 "}\n"
 "$(\"logoFile\").onchange=async e=>{\n"
-"  const f=e.target.files[0]; e.target.value=\"\"; if(!f) return;\n"
-"  const img=new Image(), u=URL.createObjectURL(f);\n"
-"  try{ await new Promise((ok,bad)=>{ img.onload=ok; img.onerror=bad; img.src=u; }); }catch(_){ toast(\"Couldn't read that image\"); return; }\n"
-"  // fill the whole screen: the logo's own background colour (from its corners) goes edge to edge\n"
-"  const t=document.createElement(\"canvas\"); t.width=img.naturalWidth; t.height=img.naturalHeight; const tg=t.getContext(\"2d\"); tg.drawImage(img,0,0);\n"
-"  let bg=[0,0,0], n=0, sum=[0,0,0];\n"
-"  for(const [x,y] of [[0,0],[t.width-1,0],[0,t.height-1],[t.width-1,t.height-1]]){ const q=tg.getImageData(x,y,1,1).data; if(q[3]>=128){ sum[0]+=q[0]; sum[1]+=q[1]; sum[2]+=q[2]; n++; } }\n"
-"  const solid=n>=3; if(solid) bg=sum.map(x=>Math.round(x/n));   // see-through corners: stays black\n"
-"  // trim the empty margin around the logo so it's as big as possible on the screen\n"
-"  const all=tg.getImageData(0,0,t.width,t.height).data; let x0=t.width, y0=t.height, x1=-1, y1=-1;\n"
-"  for(let y=0;y<t.height;y++) for(let x=0;x<t.width;x++){ const i=(y*t.width+x)*4;\n"
-"    const ink = solid ? (Math.abs(all[i]-bg[0])+Math.abs(all[i+1]-bg[1])+Math.abs(all[i+2]-bg[2])>48 && all[i+3]>=128) : all[i+3]>=40;\n"
-"    if(ink){ if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; } }\n"
-"  if(x1<0){ x0=0; y0=0; x1=t.width-1; y1=t.height-1; }\n"
-"  const cw=x1-x0+1, ch=y1-y0+1;\n"
-"  const w=128, h=128, s=Math.max(128/cw, 128/ch), dw=cw*s, dh=ch*s;   // zoom to fill the whole screen (the ends of a long logo get trimmed)\n"
-"  const c=document.createElement(\"canvas\"); c.width=w; c.height=h; const g=c.getContext(\"2d\");\n"
-"  g.fillStyle=\"rgb(\"+bg.join(\",\")+\")\"; g.fillRect(0,0,w,h); g.imageSmoothingQuality=\"high\"; g.drawImage(img,x0,y0,cw,ch,(w-dw)/2,(h-dh)/2,dw,dh); URL.revokeObjectURL(u);\n"
-"  const d=g.getImageData(0,0,w,h).data, buf=new ArrayBuffer(8+w*h*2), v=new DataView(buf);\n"
-"  [80,76,71,49].forEach((x,i)=>v.setUint8(i,x)); v.setUint16(4,w,true); v.setUint16(6,h,true);\n"
-"  for(let i=0;i<w*h;i++) v.setUint16(8+i*2,((d[i*4]>>3)<<11)|((d[i*4+1]>>2)<<5)|(d[i*4+2]>>3),true);\n"
-"  const fd=new FormData(); fd.append(\"logo\",new Blob([buf]),\"logo.bin\");\n"
-"  toast(\"Sending the logo…\");\n"
-"  try{ const r=await fetch(\"/api/logo?x=1\"+pinQ(),{method:\"POST\",body:fd,headers:{\"X-PSPL\":\"1\"}}); const j=await r.json();\n"
-"    if(!j.ok){ toast(j.msg||\"Couldn't save the logo\"); return; }\n"
-"    toast(\"Logo saved. Showing it on the meter now\"); logoSeen=null; await call(\"/api/state\"); render();\n"
-"  }catch(_){ toast(\"Not connected\"); }\n"
+  "const f=e.target.files[0]; e.target.value=\"\"; if(!f) return;\n"
+  "const img=new Image(), u=URL.createObjectURL(f);\n"
+  "try{ await new Promise((ok,bad)=>{ img.onload=ok; img.onerror=bad; img.src=u; }); }catch(_){ toast(\"Couldn't read that image\"); return; }\n"
+  "// fill the whole screen: the logo's own background colour (from its corners) goes edge to edge\n"
+  "const t=document.createElement(\"canvas\"); t.width=img.naturalWidth; t.height=img.naturalHeight; const tg=t.getContext(\"2d\"); tg.drawImage(img,0,0);\n"
+  "let bg=[0,0,0], n=0, sum=[0,0,0];\n"
+  "for(const [x,y] of [[0,0],[t.width-1,0],[0,t.height-1],[t.width-1,t.height-1]]){ const q=tg.getImageData(x,y,1,1).data; if(q[3]>=128){ sum[0]+=q[0]; sum[1]+=q[1]; sum[2]+=q[2]; n++; } }\n"
+  "const solid=n>=3; if(solid) bg=sum.map(x=>Math.round(x/n));   // see-through corners: stays black\n"
+  "// trim the empty margin around the logo so it's as big as possible on the screen\n"
+  "const all=tg.getImageData(0,0,t.width,t.height).data; let x0=t.width, y0=t.height, x1=-1, y1=-1;\n"
+  "for(let y=0;y<t.height;y++) for(let x=0;x<t.width;x++){ const i=(y*t.width+x)*4;\n"
+    "const ink = solid ? (Math.abs(all[i]-bg[0])+Math.abs(all[i+1]-bg[1])+Math.abs(all[i+2]-bg[2])>48 && all[i+3]>=128) : all[i+3]>=40;\n"
+    "if(ink){ if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; } }\n"
+  "if(x1<0){ x0=0; y0=0; x1=t.width-1; y1=t.height-1; }\n"
+  "const cw=x1-x0+1, ch=y1-y0+1;\n"
+  "const w=128, h=128, s=Math.max(128/cw, 128/ch), dw=cw*s, dh=ch*s;   // zoom to fill the whole screen (the ends of a long logo get trimmed)\n"
+  "const c=document.createElement(\"canvas\"); c.width=w; c.height=h; const g=c.getContext(\"2d\");\n"
+  "g.fillStyle=\"rgb(\"+bg.join(\",\")+\")\"; g.fillRect(0,0,w,h); g.imageSmoothingQuality=\"high\"; g.drawImage(img,x0,y0,cw,ch,(w-dw)/2,(h-dh)/2,dw,dh); URL.revokeObjectURL(u);\n"
+  "const d=g.getImageData(0,0,w,h).data, buf=new ArrayBuffer(8+w*h*2), v=new DataView(buf);\n"
+  "[80,76,71,49].forEach((x,i)=>v.setUint8(i,x)); v.setUint16(4,w,true); v.setUint16(6,h,true);\n"
+  "for(let i=0;i<w*h;i++) v.setUint16(8+i*2,((d[i*4]>>3)<<11)|((d[i*4+1]>>2)<<5)|(d[i*4+2]>>3),true);\n"
+  "const fd=new FormData(); fd.append(\"logo\",new Blob([buf]),\"logo.bin\");\n"
+  "toast(\"Sending the logo…\");\n"
+  "try{ const r=await fetch(\"/api/logo?x=1\"+pinQ(),{method:\"POST\",body:fd,headers:{\"X-PSPL\":\"1\"}}); const j=await r.json();\n"
+    "if(!j.ok){ toast(j.msg||\"Couldn't save the logo\"); return; }\n"
+    "toast(\"Logo saved. Showing it on the meter now\"); logoSeen=null; await call(\"/api/state\"); render();\n"
+  "}catch(_){ toast(\"Not connected\"); }\n"
 "};\n"
 "$(\"logoDel\").onclick=async()=>{ if(!confirm(\"Remove the start-up logo?\")) return;\n"
-"  try{ const r=await fetch(\"/api/logodel?x=1\"+pinQ(),{cache:\"no-store\"}); const j=await r.json();\n"
-"    if(j.denied){ toast(\"Locked: enter the PIN in Settings → General → Lock\"); return; }\n"
-"    toast(\"Logo removed\"); logoSeen=null; await call(\"/api/state\"); render(); }catch(_){ toast(\"Not connected\"); } };\n"
+  "try{ const r=await fetch(\"/api/logodel?x=1\"+pinQ(),{cache:\"no-store\"}); const j=await r.json();\n"
+    "if(j.denied){ toast(\"Locked: enter the PIN in Settings → General → Lock\"); return; }\n"
+    "toast(\"Logo removed\"); logoSeen=null; await call(\"/api/state\"); render(); }catch(_){ toast(\"Not connected\"); } };\n"
 "$(\"logoShow\").onclick=async()=>{ try{ await fetch(\"/api/logoshow\",{cache:\"no-store\"}); toast(\"Showing the logo on the meter\"); }catch(_){ toast(\"Not connected\"); } };\n"
 "/* ---- pages ---- */\n"
 "const TABS=[\"meter\",\"gig\",\"settings\"], SUBS=[\"general\",\"wifi\",\"software\"];\n"
 "let sub=\"general\"; try{ sub=localStorage.getItem(\"pocketspl-sub\")||\"general\"; }catch(e){} if(!SUBS.includes(sub)) sub=\"general\";\n"
 "function showSub(s){\n"
-"  sub=SUBS.includes(s)?s:\"general\"; gpage=\"\";\n"
-"  try{ localStorage.setItem(\"pocketspl-sub\",sub); }catch(e){}\n"
-"  document.querySelectorAll(\"#segSub button\").forEach(b=>b.classList.toggle(\"on\",b.dataset.s===sub));\n"
-"  showTab(\"settings\");\n"
+  "sub=SUBS.includes(s)?s:\"general\"; gpage=\"\";\n"
+  "try{ localStorage.setItem(\"pocketspl-sub\",sub); }catch(e){}\n"
+  "document.querySelectorAll(\"#segSub button\").forEach(b=>b.classList.toggle(\"on\",b.dataset.s===sub));\n"
+  "showTab(\"settings\");\n"
 "}\n"
 "document.querySelectorAll(\"#segSub button\").forEach(b=>b.onclick=()=>{ navDir=\"tab\"; showSub(b.dataset.s); });\n"
 "/* General: a list that opens one page at a time */\n"
@@ -5871,63 +5890,63 @@ const char PAGE[] PROGMEM =
 "let gpage=\"\", navDir=\"\";\n"
 "const noMotion=()=>{ try{ return matchMedia(\"(prefers-reduced-motion: reduce)\").matches; }catch(e){ return false; } };\n"
 "function animateIn(dir){        // cards slide in like an iPhone: from the right going in, from the left coming back\n"
-"  if(!dir || noMotion() || !document.body.animate) return;\n"
-"  const from = dir===\"fwd\" ? \"translateX(56px)\" : dir===\"back\" ? \"translateX(-56px)\" : \"translateY(12px)\";\n"
-"  const dur = dir===\"tab\" ? 300 : 460; let i=0;\n"
-"  document.querySelectorAll(\".card[data-tab]:not([hidden])\").forEach(c=>{\n"
-"    if(i>7) return;\n"
-"    c.animate([{transform:from,opacity:0},{transform:\"none\",opacity:1}],{duration:dur,delay:i*28,easing:\"cubic-bezier(.32,.72,0,1)\",fill:\"backwards\"}); i++; });\n"
+  "if(!dir || noMotion() || !document.body.animate) return;\n"
+  "const from = dir===\"fwd\" ? \"translateX(56px)\" : dir===\"back\" ? \"translateX(-56px)\" : \"translateY(12px)\";\n"
+  "const dur = dir===\"tab\" ? 300 : 460; let i=0;\n"
+  "document.querySelectorAll(\".card[data-tab]:not([hidden])\").forEach(c=>{\n"
+    "if(i>7) return;\n"
+    "c.animate([{transform:from,opacity:0},{transform:\"none\",opacity:1}],{duration:dur,delay:i*28,easing:\"cubic-bezier(.32,.72,0,1)\",fill:\"backwards\"}); i++; });\n"
 "}\n"
 
 "function openPage(g, fromHist){\n"
-"  if(!GPAGES[g]) return;\n"
-"  gpage=g; navDir=\"fwd\"; $(\"pgTitle\").textContent=GPAGES[g]; $(\"pgBack\").textContent=sub===\"wifi\"?\"WiFi\":\"General\";\n"
-"  if(!fromHist){ try{ history.pushState({gp:g},\"\"); }catch(e){} }\n"
-"  showTab(\"settings\");\n"
+  "if(!GPAGES[g]) return;\n"
+  "gpage=g; navDir=\"fwd\"; $(\"pgTitle\").textContent=GPAGES[g]; $(\"pgBack\").textContent=sub===\"wifi\"?\"WiFi\":\"General\";\n"
+  "if(!fromHist){ try{ history.pushState({gp:g},\"\"); }catch(e){} }\n"
+  "showTab(\"settings\");\n"
 "}\n"
 "function closePage(fromHist){\n"
-"  if(!gpage) return;\n"
-"  gpage=\"\"; navDir=\"back\";\n"
-"  if(!fromHist){ try{ if(history.state&&history.state.gp) history.back(); }catch(e){} }\n"
-"  showTab(\"settings\");\n"
+  "if(!gpage) return;\n"
+  "gpage=\"\"; navDir=\"back\";\n"
+  "if(!fromHist){ try{ if(history.state&&history.state.gp) history.back(); }catch(e){} }\n"
+  "showTab(\"settings\");\n"
 "}\n"
 "window.addEventListener(\"popstate\",e=>{ const g=e.state&&e.state.gp; if(g) openPage(g,true); else closePage(true); });\n"
 "document.querySelectorAll(\".card[data-page] > h2\").forEach(h=>{ if(h.textContent===GPAGES[h.parentElement.dataset.page]) h.hidden=true; });   // the page title already says it\n"
 "document.querySelectorAll(\"[data-go]\").forEach(b=>b.onclick=()=>openPage(b.dataset.go));\n"
 "$(\"pgBack\").onclick=()=>closePage();\n"
 "function renderMenu(){\n"
-"  if(!st) return;\n"
-"  const W=[\"1 min\",\"5 min\",\"15 min\"], S=v=>v<60?v+\" s\":(v/60)+\" min\";\n"
-"  const sum={\n"
-"    display:([\"Clean\",\"Studio\"][st.theme]||\"\")+(st.ss?(st.ss.on?\" · saver \"+S(st.ss.secs):\" · always on\"):\"\"),\n"
-"    alarm:st.lim&&st.lim.on?st.lim.db+\" dB · \"+W[st.lim.win]:\"Off\",\n"
-"    alerts:st.alon?\"On\":\"Off\",\n"
-"    cal:typeof st.cal===\"number\"?(st.cal>=0?\"+\":\"\")+st.cal.toFixed(1)+\" dB\":\"\",\n"
-"    logo:st.logo?\"On\":\"None\",\n"
-"    sched:st.schon?\"On\":\"Off\",\n"
-"    lock:st.lock?\"On\":\"Off\",\n"
-"    about:st.fw?\"v\"+st.fw:\"\",\n"
-"    saved:st.net&&st.net.saved?(st.net.saved.length?st.net.saved.length+\"\":\"None\"):\"\",\n"
-"    add:\"\",\n"
-"    ap:st.net&&st.net.apname?st.net.apname:\"\"\n"
-"  };\n"
-"  for(const k in sum){ const e=$(\"sum_\"+k); if(e&&e.textContent!==sum[k]) e.textContent=sum[k]; }\n"
+  "if(!st) return;\n"
+  "const W=[\"1 min\",\"5 min\",\"15 min\"], S=v=>v<60?v+\" s\":(v/60)+\" min\";\n"
+  "const sum={\n"
+    "display:([\"Clean\",\"Studio\"][st.theme]||\"\")+(st.ss?(st.ss.on?\" · saver \"+S(st.ss.secs):\" · always on\"):\"\"),\n"
+    "alarm:st.lim&&st.lim.on?st.lim.db+\" dB · \"+W[st.lim.win]:\"Off\",\n"
+    "alerts:st.alon?\"On\":\"Off\",\n"
+    "cal:typeof st.cal===\"number\"?(st.cal>=0?\"+\":\"\")+st.cal.toFixed(1)+\" dB\":\"\",\n"
+    "logo:st.logo?\"On\":\"None\",\n"
+    "sched:st.schon?\"On\":\"Off\",\n"
+    "lock:st.lock?\"On\":\"Off\",\n"
+    "about:st.fw?\"v\"+st.fw:\"\",\n"
+    "saved:st.net&&st.net.saved?(st.net.saved.length?st.net.saved.length+\"\":\"None\"):\"\",\n"
+    "add:\"\",\n"
+    "ap:st.net&&st.net.apname?st.net.apname:\"\"\n"
+  "};\n"
+  "for(const k in sum){ const e=$(\"sum_\"+k); if(e&&e.textContent!==sum[k]) e.textContent=sum[k]; }\n"
 "}\n"
 "function showTab(t){\n"
 
-"  if(!TABS.includes(t)) t=\"meter\";\n"
-"  if(t!==\"settings\") gpage=\"\";\n"
-"  document.querySelectorAll(\".card[data-tab]\").forEach(c=>c.hidden = c.dataset.tab!==t || (c.dataset.sub && c.dataset.sub!==sub)\n"
-"    || (c.dataset.page!==undefined && c.dataset.page!==gpage) || (c.dataset.menu!==undefined && !!gpage) || (c.dataset.head!==undefined && !gpage));\n"
-"  document.body.classList.toggle(\"inpage\",!!gpage);\n"
-"  animateIn(navDir); navDir=\"\";\n"
+  "if(!TABS.includes(t)) t=\"meter\";\n"
+  "if(t!==\"settings\") gpage=\"\";\n"
+  "document.querySelectorAll(\".card[data-tab]\").forEach(c=>c.hidden = c.dataset.tab!==t || (c.dataset.sub && c.dataset.sub!==sub)\n"
+    "|| (c.dataset.page!==undefined && c.dataset.page!==gpage) || (c.dataset.menu!==undefined && !!gpage) || (c.dataset.head!==undefined && !gpage));\n"
+  "document.body.classList.toggle(\"inpage\",!!gpage);\n"
+  "animateIn(navDir); navDir=\"\";\n"
 
-"  document.querySelectorAll(\"#tabs button\").forEach(b=>{ b.classList.toggle(\"on\",b.dataset.t===t); b.setAttribute(\"aria-current\",b.dataset.t===t?\"page\":\"false\"); });\n"
-"  try{ localStorage.setItem(\"pocketspl-tab\",t); }catch(e){}\n"
-"  window.scrollTo(0,0);\n"
-"  if(t===\"gig\"){ loadLog(); loadSavedLogs(); }\n"
-"  if(t===\"settings\"){ checkUpdate(false); document.querySelectorAll(\"#segSub button\").forEach(b=>b.classList.toggle(\"on\",b.dataset.s===sub)); }\n"
-"  render();\n"
+  "document.querySelectorAll(\"#tabs button\").forEach(b=>{ b.classList.toggle(\"on\",b.dataset.t===t); b.setAttribute(\"aria-current\",b.dataset.t===t?\"page\":\"false\"); });\n"
+  "try{ localStorage.setItem(\"pocketspl-tab\",t); }catch(e){}\n"
+  "window.scrollTo(0,0);\n"
+  "if(t===\"gig\"){ loadLog(); loadSavedLogs(); }\n"
+  "if(t===\"settings\"){ checkUpdate(false); document.querySelectorAll(\"#segSub button\").forEach(b=>b.classList.toggle(\"on\",b.dataset.s===sub)); }\n"
+  "render();\n"
 "}\n"
 "document.querySelectorAll(\"#tabs button\").forEach(b=>b.onclick=()=>{ navDir=\"tab\"; showTab(b.dataset.t); });\n"
 "let startTab=\"meter\"; try{ startTab=localStorage.getItem(\"pocketspl-tab\")||\"meter\"; }catch(e){}\n"
@@ -6046,7 +6065,9 @@ void apEvents() {                                   // every join / leave on the
   WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t i) {
     Serial.printf("Own WiFi: gave out address %s\n", IPAddress(i.wifi_ap_staipassigned.ip.addr).toString().c_str()); }, ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED);
 }
+uint32_t lastApAttempt = 0;
 void startAP(bool keepSta) {
+  lastApAttempt = millis();
   apEvents();
   wifiMode(keepSta ? WIFI_AP_STA : WIFI_AP);
   apOn = WiFi.softAP(apName.c_str(), apPass.c_str(), 6, 0, 2);
@@ -6277,6 +6298,7 @@ void sendState() {
   s += "\"alhold\":"; s += String(alHold); s += ",\"alrep\":"; s += String(alRep); s += ",";
   s += "\"altopic\":\""; s += jsonEsc(alTopic); s += "\",";
   s += "\"allast\":\""; s += jsonEsc(alLast); s += "\",\"online\":"; s += netOnline() ? "true," : "false,";
+  if (logSaveFailed) { s += "\"logError\":true,"; logSaveFailed = false; }
   if (lastDenied) s += "\"denied\":true,";
   if (lastPinOk) s += "\"pinok\":true,";
   { uint32_t w = pinWaitMs(); if (w) { s += "\"pinwait\":"; s += String((w + 999) / 1000); s += ","; } }
@@ -6374,16 +6396,36 @@ bool validPin(const String& p) {
   return true;
 }
 
+bool rejectCrossSite() {
+  if (server.header("Sec-Fetch-Site") != "cross-site") return false;
+  server.send(403, "application/json", "{\"err\":\"Cross-site request denied\"}");
+  return true;
+}
+
 void handleSet() {
+  if (rejectCrossSite()) return;
+  bool pinGood = pinOk();                  // checked once per request (a wrong PIN counts once)
+  if (server.hasArg("pincheck")) lastPinOk = lockPin.length() && pinGood;
+  wake(millis());
+
+  bool wantsProtected = false;
+  for (const char* k : PROTECTED_ARGS) if (server.hasArg(k)) wantsProtected = true;
+  if (wantsProtected && !pinGood) { lastDenied = true; toast("Locked", "Unlock on the phone", 1500); sendState(); return; }   // before anything is changed
+  if (server.hasArg("newlog")) {
+    if (!finishSession()) { logSaveFailed = true; sendState(); return; }
+    toast("New log", "Log + dose restarted", 1500);
+  }
   if (server.hasArg("w")) { setWeighting(server.arg("w").toInt()); toast(W_NAME[wMode], "from phone", 900); }
   if (server.hasArg("r")) { setResponse(server.arg("r").toInt()); toast(R_NAME[rMode], rMode == R_LEQ ? "Leq and Max reset" : "from phone", 900); }
   if (server.hasArg("reset")) { resetRequested = true; toast("Reset", "Max and Leq", 900); }
   if (server.hasArg("mark")) {
     String t = server.arg("mark"); t.trim(); bool markOk = false;
+    const char* src = t.length() ? t.c_str() : "Marker";
+    int cut = t.length() ? min((size_t)24, t.length()) : 6;
+    while (cut > 0 && ((uint8_t)src[cut] & 0xC0) == 0x80) cut--;
     portENTER_CRITICAL(&audioLock);
     if (markCount < MARK_MAX) {
       marks[markCount].sec = logSecs;
-      const char* src = t.length() ? t.c_str() : "Marker"; int cut = strlen(src); if (cut > 24) { cut = 24; while (cut > 0 && ((uint8_t)src[cut] & 0xC0) == 0x80) cut--; }
       memcpy(marks[markCount].text, src, cut); marks[markCount].text[cut] = 0;
       markCount++; markOk = true;
     }
@@ -6400,13 +6442,6 @@ void handleSet() {
     }
   }
   if (server.hasArg("theme")) { theme = constrain(server.arg("theme").toInt(), 0, NUM_THEMES - 1); applyTheme(); savePrefs(); }   // no pop-up on the meter: the new look speaks for itself
-  bool pinGood = pinOk();                  // checked once per request (a wrong PIN counts once)
-  if (server.hasArg("pincheck")) lastPinOk = lockPin.length() && pinGood;
-  wake(millis());
-
-  bool wantsProtected = false;
-  for (const char* k : PROTECTED_ARGS) if (server.hasArg(k)) wantsProtected = true;
-  if (wantsProtected && !pinGood) { lastDenied = true; toast("Locked", "Unlock on the phone", 1500); sendState(); return; }   // before anything is changed
   if (server.hasArg("lic") && server.hasArg("plg")) {   // licence code for a plugin
     int i = pluginIndex(server.arg("plg")); String code = server.arg("lic"); code.trim();
     if (i < 0 || !licenceValid(server.arg("plg").c_str(), code)) { server.send(400, "text/plain", "That code isn't valid for this meter"); return; }
@@ -6473,7 +6508,7 @@ void handleSet() {
     else if (mins == -1 || (mins > 0 && mins <= 12 * 60 && clockSet)) {   // -1 = stays on until "Back to the schedule"
       wakeForever = mins == -1; wakeUntilU = wakeForever ? -1 : (long)(clockNowMs() / 60000) + mins;
       prefs.putBool("wakeFv", wakeForever);  // kept through a power cut
-      if (!was && standby) { strlcpy(pendingMark, "Woken from the phone", sizeof(pendingMark)); pendingMarkSet = true; }
+      if (!was && standby) { queueMarker("Woken from the phone"); }
       toast("Awake", "from phone", 1500);
     } else if (mins == 0) { wakeUntilU = -1; wakeForever = false; prefs.putBool("wakeFv", false); toast("Schedule", "back on", 1500); }
   }
@@ -6537,10 +6572,6 @@ void handleSet() {
       toast("WiFi name", apName.substring(0, 21).c_str(), 3000);
     }
   }
-  if (server.hasArg("newlog")) {                                 // keep the old log in storage, then start again
-    saveCurrentLog(true); archiveCurrentLog();
-    newLogRequested = true; toast("New log", "Log + dose restarted", 1500);
-  }
   if (server.hasArg("lockset")) {
     String p = server.arg("lockset");
     if (validPin(p)) { lockPin = p; prefs.putString("pin", lockPin); toast("Locked", "Settings locked", 1500); }
@@ -6557,6 +6588,7 @@ void handleSet() {
 }
 
 void handleScan() {                        // list nearby networks for the phone, without freezing the meter
+  if (rejectCrossSite()) return;
   if (!(WiFi.getMode() & WIFI_STA)) wifiMode(apOn ? WIFI_AP_STA : WIFI_STA);
   server.sendHeader("Cache-Control", "no-store");
   int n = WiFi.scanComplete();
@@ -6574,7 +6606,7 @@ void handleScan() {                        // list nearby networks for the phone
     }
     if (bi < 0) break;
     for (int k = 0; k < n && k < 64; k++) if (WiFi.SSID(k) == WiFi.SSID(bi)) used[k] = true;
-    char t[24];
+    char t[40];
     o += shown ? ",{\"s\":\"" : "{\"s\":\""; o += jsonEsc(WiFi.SSID(bi));
     snprintf(t, sizeof(t), "\",\"r\":%d,\"l\":%s}", (int)WiFi.RSSI(bi), WiFi.encryptionType(bi) == WIFI_AUTH_OPEN ? "false" : "true");
     o += t; shown++;
@@ -6590,12 +6622,13 @@ void phoneJoin(const String& ss, const String& pw, const String& ip, const Strin
   tryJoin(ss, pw, ip, mask, gw);
 }
 
-void handleJoin() {                        // phone asked the meter to join a network
+void handleJoin() {
+  if (rejectCrossSite()) return;                        // phone asked the meter to join a network
   if (!pinOk()) { lastDenied = true; sendState(); return; }
   String ss = server.arg("ssid"), pw = server.arg("pass");
   String ip = server.arg("ip"), mask = server.arg("mask"), gw = server.arg("gw");
   ip.trim(); mask.trim(); gw.trim();
-  if (!ss.length()) { sendState(); return; }
+  if (!ss.length() || ss.length() > 32 || pw.length() > 64) { netMsg = "Invalid network name or password length"; sendState(); return; }
   String bad = checkAddress(ip, mask, gw);
   if (bad.length()) { netMsg = bad; sendState(); return; }
   phoneJoin(ss, pw, ip, mask, gw);
@@ -6604,7 +6637,8 @@ void handleJoin() {                        // phone asked the meter to join a ne
   sendState();
 }
 
-void handleNet() {                         // forget a network, start-up preference, finish
+void handleNet() {
+  if (rejectCrossSite()) return;                         // forget a network, start-up preference, finish
   if (!pinOk()) { lastDenied = true; sendState(); return; }
   if (server.hasArg("forget")) forgetNet(server.arg("forget").toInt());
   if (server.hasArg("join")) { joinSaved = server.arg("join").toInt() != 0; saveNets(); }
@@ -6722,7 +6756,7 @@ String mtxWhat() { return String(mtxTarget ? "Output " : "Zone ") + mtxIdx; }
 String mtxReadLine(NetworkClient& c, uint32_t ms) {          // one line from the MTX (LF-terminated), "" on timeout
   String l; uint32_t t0 = millis();
   while (millis() - t0 < ms) {
-    while (c.available()) { char ch = c.read(); if (ch == '\n') return l; if (ch != '\r' && l.length() < 300) l += ch; }
+    while (c.available() && millis() - t0 < ms) { char ch = c.read(); if (ch == '\n') return l; if (ch != '\r' && l.length() < 300) l += ch; }
     if (!c.connected()) break; delay(5);
   }
   return "";
@@ -6744,7 +6778,10 @@ int mtxParseLevel(const String& l) {        // "... 0 0 -1000 ..." : the number 
   String rest = l.substring(p + a.length()); rest.trim();     // "0 0 -1000 \"-10.00\""
   int s1 = rest.indexOf(' '); int s2 = rest.indexOf(' ', s1 + 1); if (s1 < 0 || s2 < 0) return -32768;
   String v = rest.substring(s2 + 1); int s3 = v.indexOf(' '); if (s3 > 0) v = v.substring(0, s3);
-  return v.toInt();
+  char* end;
+  long value = strtol(v.c_str(), &end, 10);
+  if (end == v.c_str() || *end || value < -32767 || value > 32767) return -32768;
+  return (int)value;
 }
 void mtxNotify(const String& l) {           // someone moved our level on the MTX: that's the new starting point
   if (l.indexOf(mtxAddr()) < 0) return;
@@ -6795,7 +6832,7 @@ void mtxTask(void*) {
       if (keepCut && mtxSameZone(keepCfg, mtxCfgNow()) && v != -32768 && abs(v - (keepBase - keepCut)) <= 50) { mtxBase = keepBase; mtxCut = keepCut; }   // still where we left it
       keepCut = 0;
     }
-    while (c.available()) { String l = mtxReadLine(c, 50); if (l.startsWith("NOTIFY")) mtxNotify(l); }
+    for (int lines = 0; lines < 8 && c.available(); ++lines) { String l = mtxReadLine(c, 50); if (l.startsWith("NOTIFY")) mtxNotify(l); }
     uint32_t now = millis();
     if (now - lastBeat > 2000) { c.print("\n"); lastBeat = now; }                 // heartbeat
     if (mtxTestReq) { mtxTestReq = false; String r; if (mtxCmd(c, "get " + mtxAddr() + " 0 0", r, "get")) { int v = mtxParseLevel(r); if (v != -32768 && mtxCut == 0) { mtxBase = v; mtxLast = v; } } }
@@ -6890,7 +6927,12 @@ void dlParam(uint8_t& midiOff, uint8_t& ch) { midiOff = 4; ch = mixTgt == 1 ? 0x
 
 // ---- OSC (X32 / X-Air, UDP) ----
 int oscPad(uint8_t* b, int n) { while (n % 4) b[n++] = 0; return n; }
-int oscMsg(uint8_t* b, const String& addr, bool withFloat, float v) {
+int oscMsg(uint8_t* b, size_t capacity, const String& addr, bool withFloat, float v) {
+  // Persisted addresses may predate the web form's limits. Never truncate
+  // an address, since that could select a different control.
+  if (!addr.length() || addr[0] != '/' || addr.length() > 48) return 0;
+  size_t padded = (addr.length() + 4) & ~(size_t)3;
+  if (padded + (withFloat ? 8 : 0) > capacity) return 0;
   int n = 0; memcpy(b, addr.c_str(), addr.length()); n = addr.length(); b[n++] = 0; n = oscPad(b, n);
   if (withFloat) { b[n++] = ','; b[n++] = 'f'; b[n++] = 0; b[n++] = 0; uint32_t u; memcpy(&u, &v, 4);
     b[n++] = u >> 24; b[n++] = u >> 16; b[n++] = u >> 8; b[n++] = u; }
@@ -6898,17 +6940,20 @@ int oscMsg(uint8_t* b, const String& addr, bool withFloat, float v) {
 }
 bool oscParseFloat(const uint8_t* b, int len, String& addr, float& v) {
   int i = 0; while (i < len && b[i]) i++; if (i >= len) return false; addr = String((const char*)b);
-  i = (i + 4) & ~3; if (i + 4 > len || b[i] != ',' || b[i + 1] != 'f') return false; i += 4; if (i + 4 > len) return false;
-  uint32_t u = ((uint32_t)b[i] << 24) | ((uint32_t)b[i + 1] << 16) | ((uint32_t)b[i + 2] << 8) | b[i + 3]; memcpy(&v, &u, 4); return true;
+  i = (i + 4) & ~3; if (i + 4 > len || b[i] != ',' || b[i + 1] != 'f' || b[i + 2] || b[i + 3]) return false; i += 4; if (i + 4 > len) return false;
+  uint32_t u = ((uint32_t)b[i] << 24) | ((uint32_t)b[i + 1] << 16) | ((uint32_t)b[i + 2] << 8) | b[i + 3]; memcpy(&v, &u, 4); return isfinite(v) && v >= 0 && v <= 1;
 }
 // ---- MIDI over TCP (A&H): small parser that understands running status ----
 struct MidiIn {
   uint8_t st = 0, d[2]; int n = 0; uint8_t nrpnM = 0, nrpnL = 0, vc = 0; bool inSx = false;
   // calls back with (channel, nrpnMsb, nrpnLsb, valueCoarse, valueFine or 0xFF) when a value arrives
-  template <typename F> void feed(uint8_t c, F cb) {
-    if (c == 0xF0) { inSx = true; return; } if (inSx) { if (c == 0xF7) inSx = false; return; }
+  template <typename F> void feed(uint8_t c, uint8_t channel, F cb) {
+    if (c >= 0xF8) return;  // Real-time bytes do not interrupt running status.
+    if (c == 0xF0) { st = 0; n = 0; inSx = true; return; }
+    if (inSx && !(c & 0x80)) return;
+    inSx = false;
     if (c & 0x80) { st = c; n = 0; return; }
-    if ((st & 0xF0) != 0xB0) return;
+    if (st != (0xB0 | channel)) return;
     d[n++] = c; if (n < 2) return; n = 0;
     uint8_t cc = d[0], v = d[1], ch = st & 0x0F;
     if (cc == 0x63) nrpnM = v; else if (cc == 0x62) nrpnL = v;
@@ -6946,8 +6991,8 @@ void mixTask(void*) {
   auto fromDesk = [&]() { return udp.remoteIP() == deskIp && udp.remotePort() == deskPort; };
   auto drop = [&]() { int hc = (mixKind <= MX_XAIR && heardLv != MIX_NOLEVEL) ? max(0, mixBase - heardLv) : (int)mixCut;   // X32: the cut the desk last confirmed
     if (linked && (mixCut > 0 || hc > 50)) { keepBase = mixBase; keepCut = max((int)mixCut, hc); keepLo = min((int)mixCut, hc); keepCfg = mixCfgNow(); }   // commanded and confirmed can differ by the last step
-    if (c.connected()) { uint32_t t0 = millis(); while (millis() - t0 < 300 && c.connected()) { while (c.available()) c.read(); delay(10); } c.stop(); }
-    if (udpUp) while (udp.parsePacket() > 0) udp.flush();
+    if (c.connected()) { uint32_t t0 = millis(); while (millis() - t0 < 300 && c.connected()) { while (c.available() && millis() - t0 < 300) c.read(); delay(10); } c.stop(); }
+    if (udpUp) for (int i = 0; i < 32 && udp.parsePacket() > 0; ++i) udp.flush();
     linked = false; mixBase = MIX_NOLEVEL; mixCut = 0; };
   auto quWrite = [&](uint8_t st, uint8_t a, uint8_t b) { uint8_t m[3] = {st, a, b}; c.write(m, 3); };
   // read the desk's level (dB x100), MIX_NOLEVEL if it didn't answer; SQ has no absolute read here: 0 = "relative only"
@@ -6955,16 +7000,36 @@ void mixTask(void*) {
     uint8_t buf[256];
     switch (mixKind) {
       case MX_X32: case MX_XAIR: {
-        int n = oscMsg(buf, x32Addr(), false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(buf, n); udp.endPacket();
+        int n = oscMsg(buf, sizeof(buf), x32Addr(), false, 0); if (!n) return MIX_NOLEVEL; udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(buf, n); udp.endPacket();
         uint32_t t0 = millis();
         while (millis() - t0 < 600) { int len = udp.parsePacket(); if (len > 0) { bool ours = fromDesk(); len = udp.read(buf, sizeof(buf)); String a; float v;
             if (ours && oscParseFloat(buf, len, a, v) && a == x32Addr()) return (int)roundf(x32ToDb(v) * 100); } delay(10); }
         return MIX_NOLEVEL; }
       case MX_QSYS: {
         c.print("cg " + mixName + "\n"); uint32_t t0 = millis(); String l;
-        while (millis() - t0 < 1500) { while (c.available()) { char ch = c.read(); if (ch == '\n') { l.trim();
-              if (l.startsWith("cv")) { int q = l.lastIndexOf('"'); String r = l.substring(q + 1); r.trim(); int sp = r.indexOf(' '); return (int)roundf(r.substring(0, sp).toFloat() * 100); }
-              if (l.startsWith("bad_id")) return MIX_NOLEVEL; l = ""; } else if (ch != '\r') l += ch; } delay(10); }
+        while (millis() - t0 < 1500) {
+          while (c.available() && millis() - t0 < 1500) {
+            char ch = c.read();
+            if (ch == '\n') {
+              l.trim();
+              if (l.startsWith("cv ")) {
+                int q = l.lastIndexOf('"');
+                if (q < 3) return MIX_NOLEVEL;
+                String r = l.substring(q + 1); r.trim();
+                char* end;
+                float db = strtof(r.c_str(), &end);
+                if (end == r.c_str() || (*end && *end != ' ') || !isfinite(db) ||
+                    db < -300 || db > 300) return MIX_NOLEVEL;
+                return (int)roundf(db * 100);
+              }
+              if (l.startsWith("bad_id")) return MIX_NOLEVEL;
+              l = "";
+            } else if (ch != '\r') {
+              if (l.length() >= 512 || !l.concat(ch)) return MIX_NOLEVEL;
+            }
+          }
+          delay(10);
+        }
         return MIX_NOLEVEL; }
       case MX_QU: case MX_DLIVE: {
         uint8_t want = 0, off = 0; int got = -1;
@@ -6973,7 +7038,7 @@ void mixTask(void*) {
         else { dlParam(off, want); uint8_t chn = (mixMidiCh - 1 + off) & 0x0F;
           uint8_t sx[] = {0xF0, 0, 0, 0x1A, 0x50, 0x10, 0x01, 0x00, chn, 0x05, 0x0B, 0x17, want, 0xF7}; c.write(sx, sizeof(sx)); }
         uint32_t t0 = millis(); MidiIn m;
-        while (millis() - t0 < 3000 && got < 0) { while (c.available() && got < 0) m.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
+        while (millis() - t0 < 3000 && got < 0) { while (c.available() && got < 0 && millis() - t0 < 3000) m.feed(c.read(), (mixMidiCh - 1 + off) & 0x0F, [&](uint8_t, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
               if (vf == 0xFF && M == want && L == 0x17) got = vc; }); delay(5); }
         if (got < 0) return MIX_NOLEVEL;
         return (int)roundf((mixKind == MX_QU ? quToDb(got) : dlToDb(got)) * 100); }
@@ -6983,7 +7048,7 @@ void mixTask(void*) {
   auto setLevel = [&](int db100) -> bool {     // absolute desks
     uint8_t buf[64]; float d = db100 / 100.0f;
     switch (mixKind) {
-      case MX_X32: case MX_XAIR: { int n = oscMsg(buf, x32Addr(), true, x32FromDb(d)); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(buf, n); return udp.endPacket(); }
+      case MX_X32: case MX_XAIR: { int n = oscMsg(buf, sizeof(buf), x32Addr(), true, x32FromDb(d)); if (!n) return false; udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(buf, n); return udp.endPacket(); }
       case MX_QSYS: c.print("csv " + mixName + " " + String(d, 2) + "\n"); return true;
       case MX_QU: { uint8_t ch; quParam(ch); uint8_t st = 0xB0 | ((mixMidiCh - 1) & 0x0F);
         quWrite(st, 0x63, ch); quWrite(st, 0x62, 0x17); quWrite(st, 0x06, quFromDb(d)); quWrite(st, 0x26, 0x07); return true; }
@@ -7018,14 +7083,15 @@ void mixTask(void*) {
       continue; }
     uint32_t now = millis();
     if (!linked) {
+      mi = MidiIn{};  // Discard running status from the previous connection.
       mixConn = 1; mixSetMsg(String("Connecting to the ") + MIX_NAME[mixKind] + " at " + mixIp + "…");
       bool ok = true; String why;
       if (mixKind == MX_X32 || mixKind == MX_XAIR) { if (!udpUp) udpUp = udp.begin(10050);
-        deskIp.fromString(mixIp); deskPort = mixKind == MX_XAIR ? 10024 : 10023; while (udp.parsePacket() > 0) udp.flush(); }
+        deskIp.fromString(mixIp); deskPort = mixKind == MX_XAIR ? 10024 : 10023; for (int i = 0; i < 32 && udp.parsePacket() > 0; ++i) udp.flush(); }
       else {
         uint16_t port = mixKind == MX_QSYS ? 1702 : 51325;
         ok = c.connect(mixIp.c_str(), port, 2000); if (!ok) why = "Can't reach it";
-        if (ok && mixKind == MX_QSYS && mixUser.length()) { c.print("login " + mixUser + " " + mixPin + "\n"); delay(400); String l; while (c.available()) l += (char)c.read(); if (l.indexOf("login_failed") >= 0) { ok = false; why = "Q-SYS login failed"; } }
+        if (ok && mixKind == MX_QSYS && mixUser.length()) { c.print("login " + mixUser + " " + mixPin + "\n"); delay(400); String l; while (c.available() && l.length() < 512) l += (char)c.read(); if (l.indexOf("login_failed") >= 0) { ok = false; why = "Q-SYS login failed"; } }
       }
       int lv = ok ? readLevel() : MIX_NOLEVEL;
       if (ok && mixKind != MX_SQ && lv == MIX_NOLEVEL) { ok = false; why = String("No answer for ") + mixWhat() + (mixKind == MX_QSYS ? " (check the named control)" : ""); }
@@ -7043,10 +7109,10 @@ void mixTask(void*) {
     if (mixKind != MX_X32 && mixKind != MX_XAIR && !c.connected()) { drop(); continue; }
     // keepalive + spotting the engineer moving the fader
     if (mixKind == MX_X32 || mixKind == MX_XAIR) {
-      if (now - lastBeat > 8000) { uint8_t b[16]; int n = oscMsg(b, "/xremote", false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(b, n); udp.endPacket();
-        uint8_t g[64]; n = oscMsg(g, x32Addr(), false, 0); udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(g, n); udp.endPacket(); lastBeat = now; }   // also ask for the level: the answer shows the desk is there
+      if (now - lastBeat > 8000) { uint8_t b[16]; int n = oscMsg(b, sizeof(b), "/xremote", false, 0); if (!n) { drop(); continue; } udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(b, n); udp.endPacket();
+        uint8_t g[64]; n = oscMsg(g, sizeof(g), x32Addr(), false, 0); if (!n) { drop(); continue; } udp.beginPacket(mixIp.c_str(), mixKind == MX_XAIR ? 10024 : 10023); udp.write(g, n); udp.endPacket(); lastBeat = now; }   // also ask for the level: the answer shows the desk is there
       int len; uint8_t buf[256];
-      while ((len = udp.parsePacket()) > 0) { bool ours = fromDesk(); len = udp.read(buf, sizeof(buf)); String a; float v;
+      for (int i = 0; i < 32 && (len = udp.parsePacket()) > 0; ++i) { bool ours = fromDesk(); len = udp.read(buf, sizeof(buf)); String a; float v;
         if (!ours) continue;                                    // another device on the network
         lastHeard = now;
         if (oscParseFloat(buf, len, a, v) && a == x32Addr()) { int lv = (int)roundf(x32ToDb(v) * 100); heardLv = lv;
@@ -7056,7 +7122,7 @@ void mixTask(void*) {
       if (now - lastPoll > 3000) { lastPoll = now; int lv = readLevel(); if (lv != MIX_NOLEVEL && abs(lv - lastSet) > 30) { mixBase = lv; lastSet = lv; mixCut = 0; } }
     } else {
       uint8_t pm = 0, pl = 0, qch = 0, off = 0; if (mixKind == MX_SQ) sqParam(pm, pl); else if (mixKind == MX_QU) quParam(qch); else dlParam(off, qch);
-      while (c.available()) mi.feed(c.read(), [&](uint8_t ch, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
+      for (int bytes = 0; bytes < 1024 && c.available(); ++bytes) mi.feed(c.read(), (mixMidiCh - 1 + off) & 0x0F, [&](uint8_t, uint8_t M, uint8_t L, uint8_t vc, uint8_t vf) {
         if (mixKind == MX_SQ && now - lastSent < 1500) return;   // SQ can't be compared by value: short echo window (Qu/dLive: the value check below)
         if (mixKind == MX_SQ && M == pm && L == pl && vf == 0xFF) { mixCut = 0; sqOwed = 0; }
         if (mixKind != MX_SQ && M == qch && L == 0x17 && vf == 0xFF) { int lv = (int)roundf((mixKind == MX_QU ? quToDb(vc) : dlToDb(vc)) * 100); if (abs(lv - lastSet) > 60) { mixBase = lv; lastSet = lv; mixCut = 0; } }
@@ -7191,7 +7257,8 @@ bool sendAlert(const char* title, const char* body, const char* prio) {
   if (alBusy) { alLast = "Not sent: still sending the last one"; return false; }
   alBusy = true; alResult = 0;
 #ifdef ARDUINO_ARCH_ESP32
-  AlertMsg* m = new AlertMsg();
+  AlertMsg* m = new (std::nothrow) AlertMsg();
+  if (!m) { alBusy = false; alLast = "Not sent: out of memory"; return false; }
   strncpy(m->topic, alTopic.c_str(), sizeof(m->topic) - 1);
   strncpy(m->title, title, sizeof(m->title) - 1); strncpy(m->body, body, sizeof(m->body) - 1); strncpy(m->prio, prio, sizeof(m->prio) - 1);
   if (xTaskCreate(alertTask, "alert", 12288, m, 1, NULL) != pdPASS) { delete m; alBusy = false; alLast = "Not sent: out of memory"; return false; }
@@ -7445,12 +7512,21 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
     bool edited = curEvent == -2;
     if (!(edited && ev >= 0 && ev == editEv && schLim[ev] == editLim)) { applyEventLimit(-1); applyEventLimit(ev); }   // same event, same limit: leave it
     curEvent = ev;
-    if (!edited && ev >= 0 && schName[ev][0]) { strlcpy(pendingMark, schName[ev], sizeof(pendingMark)); pendingMarkSet = true; }
+    if (!edited && ev >= 0 && schName[ev][0]) { queueMarker(schName[ev]); }
   }
+  static uint32_t failedAt = 0;
+  if (!want) failedAt = 0;
   if (want && !standby) {
+    // Avoid forcing a filesystem rewrite every second during persistent failures.
+    if (failedAt && now - failedAt < 30000UL) return;
+    if (!finishSession()) {
+      failedAt = now ? now : 1;
+      Serial.println("Schedule: save failed, staying awake");
+      return;
+    }
+    failedAt = 0;
     Serial.println("Schedule: standby (session saved)");
-    saveCurrentLog(true); archiveCurrentLog();
-    newLogRequested = true; standby = true; limState = 0;
+    standby = true; limState = 0;
   } else if (!want && standby) {
     Serial.println("Schedule: on");
     standby = false; newLogRequested = true;
@@ -7458,7 +7534,8 @@ void scheduleTick(uint32_t now) {           // once a second: go to standby / co
   }
 }
 
-void handleTime() {                        // the phone tells the meter the time (it has no clock of its own)
+void handleTime() {
+  if (rejectCrossSite()) return;                        // the phone tells the meter the time (it has no clock of its own)
   int64_t t = atoll(server.arg("t").c_str());
   if (t <= 1600000000000LL || t >= 4102444800000LL) t = 0;   // only 2020-2099
   bool tzOk = pinOk();                     // locked meter: a phone can set the time zone (and correct a set clock) only with the PIN
@@ -7594,25 +7671,58 @@ void makeRoom(size_t need);
 uint32_t savedTotal = 0xFFFFFFFF; int savedMarks = -1; int64_t savedT0 = -1;
 uint32_t lastLogSave = 0;
 
-void saveCurrentLog(bool force) {
-  if (!fsOk) return;
+// File.close() has no error result. Check the closed snapshot before replacing
+// the last known good file, without allocating a second snapshot.
+bool logBytesMatch(File& f, const void* src, size_t length) {
+  const uint8_t* expected = static_cast<const uint8_t*>(src);
+  uint8_t buf[256];
+  while (length) {
+    size_t count = min(length, sizeof(buf));
+    if (f.read(buf, count) != count || memcmp(buf, expected, count)) return false;
+    expected += count;
+    length -= count;
+  }
+  return true;
+}
+
+bool saveCurrentLog(bool force) {
+  if (newLogRequested || !fsOk) return false;
+  if (archivePending) { archiveCurrentLog(); if (archivePending) return false; }
   portENTER_CRITICAL(&audioLock); uint32_t tot = logTotal; int nm = markCount; portEXIT_CRITICAL(&audioLock);
-  if (!force && tot == savedTotal && nm == savedMarks && logStartEpochMs == savedT0) return;
-  if (tot == 0 && nm == 0) return;
+  if (!force && tot == savedTotal && nm == savedMarks && logStartEpochMs == savedT0) return true;
+  if (tot == 0 && nm == 0) return true;
   uint32_t first; int nmk;
   int kept = copyLog(logCopy, first, markCopy, nmk);
   LogFileHdr h = {LOG_MAGIC, first, (uint32_t)kept, (uint32_t)logSecs, logStartEpochMs, (uint16_t)nmk, 0};
   size_t bytes = sizeof(h) + sizeof(LogRec) * kept + sizeof(Marker) * nmk;
   makeRoom(2 * bytes + 12288);              // room for this file twice over (old + new copy) plus spare
   File fl = LittleFS.open("/cur.tmp", FILE_WRITE);
-  if (!fl) return;
+  if (!fl) return false;
   bool good = fl.write((const uint8_t*)&h, sizeof(h)) == sizeof(h)
            && fl.write((const uint8_t*)logCopy, sizeof(LogRec) * kept) == sizeof(LogRec) * kept
            && fl.write((const uint8_t*)markCopy, sizeof(Marker) * nmk) == sizeof(Marker) * nmk;
   fl.close();
-  if (!good) { LittleFS.remove("/cur.tmp"); return; }
-  if (!LittleFS.rename("/cur.tmp", "/cur.bin")) { Serial.println("Log save: rename failed"); return; }
-  savedTotal = tot; savedMarks = nm; savedT0 = logStartEpochMs;
+  if (good) {
+    File check = LittleFS.open("/cur.tmp", FILE_READ);
+    good = check && check.size() == bytes && logBytesMatch(check, &h, sizeof(h))
+        && logBytesMatch(check, logCopy, sizeof(LogRec) * kept)
+        && logBytesMatch(check, markCopy, sizeof(Marker) * nmk);
+    if (check) check.close();
+  }
+  if (!good) { LittleFS.remove("/cur.tmp"); return false; }
+  if (!LittleFS.rename("/cur.tmp", "/cur.bin")) { Serial.println("Log save: rename failed"); return false; }
+  savedTotal = tot; savedMarks = nm; savedT0 = h.t0;
+  return true;
+}
+
+bool finishSession() {
+  if (!saveCurrentLog(true)) return false;
+  archiveCurrentLog();
+  // A failed live rename leaves cur.bin in the same session. Continue saving
+  // that session. Only boot archives must be retried before any overwrite.
+  if (archivePending) { archivePending = false; return false; }
+  newLogRequested = true;
+  return true;
 }
 
 // Gig names: a small file next to each log ("/log12.nm"), and "/cur.nm" for the gig running now
@@ -7625,38 +7735,66 @@ String readLogName(uint32_t id) {
   if (!fsOk) return "";
   File f = LittleFS.open(logNamePath(id), FILE_READ);
   if (!f) return "";
+  if (f.size() > 60) { f.close(); return ""; }
   String s = f.readString(); f.close(); s.trim();
   return s;
 }
-void removeLog(uint32_t id) {
+bool removeLog(uint32_t id) {
   char p[24]; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)id);
-  LittleFS.remove(p); LittleFS.remove(logNamePath(id));
+  if (!id || !LittleFS.remove(p)) return false;
+  LittleFS.remove(logNamePath(id));
+  return true;
 }
 void jstr(String& s, const String& v) {     // add a JSON string (names are cleaned when saved, so no escaping needed)
-  s += '"'; s += v; s += '"';
+  s += '"'; s += jsonEsc(v); s += '"';
 }
-void handleLogName() {                      // name a gig: ?id=N&name=... (id 0 = the gig running now; empty name clears it)
+bool parseLogId(const String& s, uint32_t& id) {
+  if (!s.length() || s.length() > 10 || (s[0] == '0' && s.length() > 1)) return false;
+  uint32_t value = 0;
+  for (size_t i = 0; i < s.length(); ++i) {
+    unsigned digit = s[i] - '0';
+    if (digit > 9 || value > (UINT32_MAX - digit) / 10) return false;
+    value = 10 * value + digit;
+  }
+  id = value;
+  return true;
+}
+void handleLogName() {
+  if (rejectCrossSite()) return;                      // name a gig: ?id=N&name=... (id 0 = the gig running now; empty name clears it)
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
   if (!fsOk) { server.send(200, "application/json", "{\"ok\":false}"); return; }
-  uint32_t id = server.arg("id").toInt();
+  uint32_t id;
+  if (!parseLogId(server.arg("id"), id)) { server.send(400, "text/plain", "Invalid log ID"); return; }
   String in = server.arg("name"), c;
   for (size_t i = 0; i < in.length() && c.length() < 60; i++) {
     char ch = in[i];
     if ((uint8_t)ch < 32 || ch == '"' || ch == '\\') continue;
     c += ch;
   }
-  if (c.length() >= 60) {                   // cut short: don't leave half a character
-    while (c.length() && ((uint8_t)c[c.length() - 1] & 0xC0) == 0x80) c.remove(c.length() - 1);
-    if (c.length() && ((uint8_t)c[c.length() - 1] & 0xC0) == 0xC0) c.remove(c.length() - 1);
+  if (c.length() == 60) {
+    size_t start = 59;
+    while (start && ((uint8_t)c[start] & 0xC0) == 0x80) --start;
+    uint8_t lead = c[start];
+    size_t width = lead >= 240 ? 4 : lead >= 224 ? 3 : lead >= 192 ? 2 : 1;
+    if (start + width > 60) c.remove(start);
   }
   c.trim();
   if (id) {
     char p[24]; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)id);
     if (!LittleFS.exists(p)) { server.send(200, "application/json", "{\"ok\":false}"); return; }
   }
-  if (!c.length()) LittleFS.remove(logNamePath(id));
-  else { File f = LittleFS.open(logNamePath(id), FILE_WRITE); if (f) { f.print(c); f.close(); } }
-  server.send(200, "application/json", "{\"ok\":true}");
+  String path = logNamePath(id);
+  bool ok;
+  if (!c.length()) ok = !LittleFS.exists(path) || LittleFS.remove(path);
+  else {
+    String tmp = path + ".tmp";
+    File f = LittleFS.open(tmp, FILE_WRITE);
+    ok = f && f.print(c) == c.length();
+    if (f) f.close();
+    if (ok) ok = LittleFS.rename(tmp, path);
+    if (!ok) LittleFS.remove(tmp);
+  }
+  server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
 int listLogs(uint32_t* ids, int maxN) {     // saved log numbers, newest first
@@ -7666,17 +7804,21 @@ int listLogs(uint32_t* ids, int maxN) {     // saved log numbers, newest first
   for (File e = dir.openNextFile(); e; e = dir.openNextFile()) {
     String nm = e.name();
     if (nm.startsWith("/")) nm = nm.substring(1);
-    unsigned long id;
-    if (sscanf(nm.c_str(), "log%lu.bin", &id) == 1 && n < maxN) ids[n++] = id;
+    uint32_t id;
+    if (n < maxN && nm.startsWith("log") && nm.endsWith(".bin") &&
+        parseLogId(nm.substring(3, nm.length() - 4), id) && id) ids[n++] = id;
   }
   for (int i = 1; i < n; i++) for (int j = i; j > 0 && ids[j] > ids[j - 1]; j--) { uint32_t x = ids[j]; ids[j] = ids[j - 1]; ids[j - 1] = x; }
   return n;
 }
 
 void makeRoom(size_t need) {                // delete the oldest saved gigs until there's enough free space
-  uint32_t ids[40]; int n = listLogs(ids, 40);
-  while (n > 0 && LittleFS.totalBytes() - LittleFS.usedBytes() < need) {
-    removeLog(ids[--n]);
+  uint32_t ids[40]; int n = -1;
+  for (;;) {
+    const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+    if (!total || used > total || need > total || total - used >= need) return;
+    if (n < 0) n = listLogs(ids, 40);
+    if (!n || !removeLog(ids[--n])) return;
   }
 }
 
@@ -7696,15 +7838,19 @@ void checkNightOver() {
   for (int i = 0; i < kept - NIGHT_QUIET_MIN; i++) if (logCopy[i].laeq >= NIGHT_LOUD_DB10) loud++;
   if (loud < NIGHT_LOUD_MIN) return;                                                                    // no show in this log
   Serial.println("Night over: saving it and starting a new log");
-  saveCurrentLog(true); archiveCurrentLog();
-  newLogRequested = true;
+  // Keep nightCheckedAt on failure. Re-evaluate when the next minute arrives.
+  if (!finishSession()) Serial.println("Night archive failed, keeping session");
 }
 
 void archiveCurrentLog() {                 // the running log becomes a saved log
-  if (!fsOk || !LittleFS.exists("/cur.bin")) return;
-  uint32_t seq = prefs.getUInt("lseq", 0) + 1; prefs.putUInt("lseq", seq);
-  char p[24]; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)seq);
+  if (!fsOk || !LittleFS.exists("/cur.bin")) { archivePending = false; return; }
+  archivePending = true;
+  uint32_t seq = prefs.getUInt("lseq", 0);
+  char p[24];
+  do { if (++seq == 0) seq = 1; snprintf(p, sizeof(p), "/log%lu.bin", (unsigned long)seq); } while (LittleFS.exists(p));
+  prefs.putUInt("lseq", seq);
   if (!LittleFS.rename("/cur.bin", p)) { Serial.println("Log archive: rename failed"); return; }
+  archivePending = false;
   LittleFS.remove(logNamePath(seq));        // an old name left from before a factory reset
   if (LittleFS.exists("/cur.nm")) LittleFS.rename("/cur.nm", logNamePath(seq));   // the gig keeps its name
   uint32_t ids[40]; int n = listLogs(ids, 40);
@@ -7717,9 +7863,11 @@ bool readLogHdr(uint32_t id, LogFileHdr& h, bool loadData) {
   File fl = LittleFS.open(p, FILE_READ);
   if (!fl) return false;
   bool good = fl.read((uint8_t*)&h, sizeof(h)) == sizeof(h) && h.magic == LOG_MAGIC && h.kept <= (uint32_t)LOG_MAX && h.nmk <= MARK_MAX;
+  if (good) good = h.first <= UINT32_MAX - h.kept && fl.size() == sizeof(h) + sizeof(LogRec) * h.kept + sizeof(Marker) * h.nmk;
   if (good && loadData)
     good = fl.read((uint8_t*)logCopy, sizeof(LogRec) * h.kept) == sizeof(LogRec) * h.kept
         && fl.read((uint8_t*)markCopy, sizeof(Marker) * h.nmk) == sizeof(Marker) * h.nmk;
+  if (good && loadData) for (int i = 0; i < h.nmk; ++i) markCopy[i].text[sizeof(markCopy[i].text) - 1] = 0;
   fl.close();
   return good;
 }
@@ -7764,8 +7912,11 @@ void handleHist10() {                      // the 10-hour graph: same layout as 
 
 void handleLogs() {                        // list saved logs, or delete one (?del=N)
   if (server.hasArg("del")) {
+    if (rejectCrossSite()) return;
     if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
-    if (fsOk) removeLog(server.arg("del").toInt());
+    uint32_t id;
+    if (!parseLogId(server.arg("del"), id) || !id) { server.send(400, "text/plain", "Invalid log ID"); return; }
+    if (!fsOk || !removeLog(id)) { server.send(500, "text/plain", "Delete failed"); return; }
   }
   String s = "{\"fs\":"; s += fsOk ? "true" : "false";
   s += ",\"cur\":"; jstr(s, readLogName(0));
@@ -7787,8 +7938,9 @@ void handleLogs() {                        // list saved logs, or delete one (?d
 
 void handleOldLogCsv() {                   // a saved log as a spreadsheet
   LogFileHdr h;
-  uint32_t id = server.arg("id").toInt();
-  if (!fsOk || !readLogHdr(id, h, true)) { server.send(404, "text/plain", "That log isn't there any more."); return; }
+  uint32_t id;
+  if (!parseLogId(server.arg("id"), id)) { server.send(400, "text/plain", "Invalid log ID"); return; }
+  if (!id || !fsOk || !readLogHdr(id, h, true)) { server.send(404, "text/plain", "That log isn't there any more."); return; }
   char fn[48]; snprintf(fn, sizeof(fn), "PocketSPL-%s-log-%lu.csv", serialNo.c_str(), (unsigned long)id);
   sendLogCsv(fn, h.t0, h.first, (int)h.kept, h.nmk, true);
 }
@@ -7798,7 +7950,7 @@ void handleOldLogCsv() {                   // a saved log as a spreadsheet
 // PocketSPL start-up screen. A factory reset keeps it (it's the supplier's branding, like calibration).
 const char* LOGO_PATH = "/logo.bin";
 const char* LOGO_TMP  = "/logo.tmp";
-File logoUp; String logoErr; bool logoShowReq = false;
+File logoUp; String logoErr = "No file arrived."; bool logoShowReq = false;
 bool hasLogo() { return fsOk && LittleFS.exists(LOGO_PATH); }
 bool readLogoHdr(File& f, uint16_t& w, uint16_t& h) {
   uint8_t hd[8];
@@ -7824,7 +7976,7 @@ void handleLogoUpload() {
     if (!logoErr.length()) {
       File f = LittleFS.open(LOGO_TMP, "r"); uint16_t w, h; bool good = f && readLogoHdr(f, w, h); if (f) f.close();
       if (!good) logoErr = "That logo file didn't check out.";
-      else { LittleFS.remove(LOGO_PATH); if (!LittleFS.rename(LOGO_TMP, LOGO_PATH)) logoErr = "Couldn't save the logo."; }
+      else if (!LittleFS.rename(LOGO_TMP, LOGO_PATH)) logoErr = "Couldn't save the logo.";
     }
     if (logoErr.length()) LittleFS.remove(LOGO_TMP);
   }
@@ -7832,8 +7984,10 @@ void handleLogoUpload() {
 void handleLogoDone() {
   if (logoErr.length()) server.send(200, "application/json", "{\"ok\":false,\"msg\":\"" + jsonEsc(logoErr) + "\"}");
   else { server.send(200, "application/json", "{\"ok\":true}"); logoShowReq = true; }   // show it on the meter straight away
+  logoErr = "No file arrived.";
 }
 void handleLogoDel() {
+  if (rejectCrossSite()) return;
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
   if (fsOk) LittleFS.remove(LOGO_PATH);
   server.send(200, "application/json", "{\"ok\":true}");
@@ -7844,14 +7998,16 @@ void handleLogoFile() {
   server.sendHeader("Cache-Control", "no-store");
   server.streamFile(f, "application/octet-stream"); f.close();
 }
-void handleLogoShow() { logoShowReq = hasLogo(); server.send(200, "application/json", "{\"ok\":true}"); }
+void handleLogoShow() { if (rejectCrossSite()) return; logoShowReq = hasLogo(); server.send(200, "application/json", "{\"ok\":true}"); }
 void showStartLogo() {                      // fade the logo in, hold it, fade it out
   if (!hasLogo()) return;
   File f = LittleFS.open(LOGO_PATH, "r"); uint16_t w, h;
   if (!f || !readLogoHdr(f, w, h)) { if (f) f.close(); return; }
   uint16_t* px = (uint16_t*)malloc((size_t)w * h * 2);
   if (!px) { f.close(); return; }
-  f.read((uint8_t*)px, (size_t)w * h * 2); f.close();
+  size_t pixelBytes = (size_t)w * h * 2;
+  bool complete = f.read((uint8_t*)px, pixelBytes) == pixelBytes; f.close();
+  if (!complete) { free(px); return; }
   int x0 = (128 - w) / 2, y0 = (128 - h) / 2;
   auto frame = [&](float a) {             // logo on black, faded by a (0..1)
     canvas.fillScreen(0x0000);
@@ -8325,6 +8481,8 @@ void factoryReset() {
   String sn = prefs.getString("sn", "");
   bool wired = prefs.getBool("wired", false);
   uint32_t lseq = prefs.getUInt("lseq", 0);
+  bool fsSeen = prefs.getBool("fsSeen", false) || fsOk;
+  String previousFirmware = prefs.getString("fwv", "");
   String lic[NUM_PLUGINS];                  // paid plugin licences are kept: they belong to this meter
   for (int i = 0; i < NUM_PLUGINS; i++) lic[i] = prefs.getString((String("lic_") + PLUGINS[i].id).c_str(), "");
   prefs.clear();
@@ -8333,6 +8491,8 @@ void factoryReset() {
   if (sn.length()) prefs.putString("sn", sn);
   if (wired) prefs.putBool("wired", true);
   prefs.putUInt("lseq", lseq);
+  if (fsSeen) prefs.putBool("fsSeen", true);
+  if (previousFirmware.length()) prefs.putString("fwv", previousFirmware);
   if (fsOk) {
     uint32_t ids[40]; int n = listLogs(ids, 40);
     char p[24];
@@ -8365,6 +8525,7 @@ void noteSign(const String& sn, const String& v, const String& k, IPAddress ip) 
   signsSeen[slot].ip = (uint32_t)ip; signsSeen[slot].at = millis() | 1;
 }
 void handleSignKey() {                      // a sign's update key, for the Software page: only with the settings unlocked
+  if (rejectCrossSite()) return;
   server.sendHeader("Cache-Control", "no-store");
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
   String sn = server.arg("sn");
@@ -8373,6 +8534,7 @@ void handleSignKey() {                      // a sign's update key, for the Soft
   server.send(200, "application/json", "{\"k\":\"\"}");
 }
 void handleLive() {
+  if (server.hasArg("sign") && rejectCrossSite()) return;
   if (server.hasArg("sign")) noteSign(server.arg("sign"), server.arg("v"), server.arg("k"), server.client().remoteIP());
   lastAppAt = millis();                    // a stage screen counts as the app: keeps the meter's own WiFi on
   takeSnapshot();
@@ -8386,7 +8548,7 @@ void handleLive() {
   String vn;
   if (limOn && !limOverride && venAct >= 0 && venAct < venCount && venues[venAct].db == limDb && venues[venAct].win == limWin
       && venues[venAct].w == limW && venues[venAct].gap == limGap) vn = venues[venAct].name;
-  String s = "{";
+  String s = "{"; s.reserve(320);
   jnum(s, "v", have, v);
   jnum(s, "now", live, f);
   char t[220];
@@ -8498,7 +8660,7 @@ void handleStage() { server.sendHeader("Cache-Control", "no-store"); server.send
 
 void startServer() {
   if (!serverStarted) {
-    static const char* hdrs[] = { "X-PSPL" }; server.collectHeaders(hdrs, 1);
+    static const char* hdrs[] = { "X-PSPL", "Sec-Fetch-Site" }; server.collectHeaders(hdrs, 2);
     server.on("/", []() {
       String h = server.hostHeader(); h.toLowerCase();
       if (peerN > 0 && (h == "pocketspl.local" || h.startsWith("pocketspl.local:")) && !server.hasArg("meter")) {
@@ -8623,11 +8785,15 @@ void wifiStop() {
 
 void netService(uint32_t now) {            // runs every loop: joining, losing and getting back the network
   if (!wifiOn) return;
+  if (netMode == NET_AP && !apOn && now - lastApAttempt >= 5000) {
+    startAP(false);
+    if (apOn) startMdns();
+  }
   bool up = WiFi.status() == WL_CONNECTED;
   if (netMode == NET_JOINING) {
     if (up) {
       netMode = NET_STA; staLostAt = 0;
-      if (joinFromPhone) { rememberNet(joinSsid, joinPass, joinIp, joinMask, joinGw); apOffAt = now + AP_LINGER_MS; }
+      if (joinFromPhone) { rememberNet(joinSsid, joinPass, joinIp, joinMask, joinGw); apOffAt = apOn ? now + AP_LINGER_MS : 0; }
       else if (apOn) apOffAt = now + AP_LINGER_MS;
       startMdns();
       netMsg = "Joined " + joinSsid;
@@ -8664,8 +8830,9 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
   } else if (netMode == NET_STA) {
     if (!up) {
       if (!staLostAt) staLostAt = now;
-      if (!apOn && now - staLostAt > NET_LOST_MS) {    // network gone: open the meter's own as well
+      if (!apOn && now - staLostAt > NET_LOST_MS && now - lastApAttempt >= 5000) {    // network gone: open the meter's own as well
         startAP(true); apOffAt = 0;
+        if (!apOn) return;
         netMsg = "Lost " + joinSsid + ", meter's own WiFi is on too";
         toast("Network lost", (apName.substring(0, 18) + " on").c_str(), 2500);
       }
@@ -8783,6 +8950,7 @@ void gigBlock(const float blockSum[3], int n, float peakC) {
 void gigGood(const float blockSum[3], int n, float peakC) {
   if (pendingMarkSet && markCount < MARK_MAX) {   // event name from the schedule goes in the log
     int cut = 24; while (cut > 0 && ((uint8_t)pendingMark[cut] & 0xC0) == 0x80) cut--;   // don't split a UTF-8 character
+    marks[markCount].sec = logSecs;
     memcpy(marks[markCount].text, pendingMark, cut); marks[markCount].text[cut] = 0; markCount++;
     pendingMarkSet = false;
   }
@@ -8795,11 +8963,13 @@ void gigGood(const float blockSum[3], int n, float peakC) {
 
 void processAudio() {
   size_t bytes = 0;
-  if (i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, pdMS_TO_TICKS(250)) != ESP_OK || !bytes) {
+  esp_err_t readResult = i2s_read(I2S_NUM_0, i2sBuf, sizeof(i2sBuf), &bytes, pdMS_TO_TICKS(250));
+  int n = bytes / sizeof(i2sBuf[0]);
+  if ((readResult != ESP_OK && readResult != ESP_ERR_TIMEOUT) || n <= 0 || bytes % sizeof(i2sBuf[0]) || bytes > sizeof(i2sBuf)) {
+    audioStreamFailed = true;
     vTaskDelay(pdMS_TO_TICKS(10)); return;
   }
-  int n = bytes / 4;
-  if (n <= 0) return;
+  audioStreamFailed = false;
 
   float blockSum[3] = {0, 0, 0};
   float blockRaw = 0, blockPeakC = 0, rawPk = 0, rawMin = 2, rawMax = -2; int nClip = 0;
@@ -11693,17 +11863,31 @@ void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colo
   setBrightness(brightness);
 }
 
+// Both shipping upload clients supply the blob length.
+size_t firmwareLength(const String& value) {
+  if (!value.length() || value.length() > 7) return 0;
+  size_t result = 0;
+  for (size_t i = 0; i < value.length(); ++i) {
+    char c = value[i];
+    if (c < '0' || c > '9') return 0;
+    result = result * 10 + (c - '0');
+  }
+  return result;
+}
 void handleUpdateUpload() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
-    updErr = ""; updOk = false; updDone = 0; updDrawnAt = 0;
+    if (updBusy) Update.abort();
+    updBusy = false; updErr = ""; updOk = false; updDone = 0; updDrawnAt = 0;
     tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
-    updTotal = server.hasArg("size") ? (size_t)server.arg("size").toInt() : 0;
+    updTotal = firmwareLength(server.arg("size"));
     updToVer = validVersion(server.arg("ver")) ? server.arg("ver") : String("");
     if (!fromOwnPage()) updErr = "Send updates from the meter's own Software page.";
     else if (!pinOk()) updErr = "Settings are locked. Unlock them in Settings first.";
     else if (!otaReady()) updErr = "This meter has no room for updates. Load it once by USB with the Partition Scheme from the build guide.";
-    else if (!Update.begin(updTotal > 0 ? updTotal : UPDATE_SIZE_UNKNOWN)) updErr = String("Couldn't start: ") + Update.errorString();
+    else if (updTotal > esp_ota_get_next_update_partition(NULL)->size) updErr = "Firmware is too large for this meter.";
+    else if (!updTotal) updErr = "Invalid firmware size.";
+    else if (!Update.begin(updTotal)) updErr = String("Couldn't start: ") + Update.errorString();
     else { updBusy = true; drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT); }
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!updBusy) return;
@@ -11731,12 +11915,13 @@ void handleUpdateUpload() {
       updErr = tagAny.seen ? "That software is for a different PocketSPL model (this one is " MODEL_NO "). Nothing was changed."
                            : "That file isn't PocketSPL software. Nothing was changed.";
     }
-    else if (!Update.end(true)) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
+    else if (updTotal && updDone != updTotal) { Update.abort(); updErr = "Incomplete firmware upload. Nothing was changed."; }
+    else if (!Update.end()) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
     else updOk = true;
     if (!updOk) drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     if (updBusy) Update.abort();
-    updBusy = false; updErr = "The upload stopped part way. Nothing was changed.";
+    updBusy = false; updOk = false; updErr = "The upload stopped part way. Nothing was changed.";
     drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   }
 }
@@ -11774,6 +11959,27 @@ AutoRel autoParse(const String& j) {
   r.v = v; r.file = f; r.sha = h; r.size = n; return r;
 }
 void autoSay(const String& t) { autoLast = t; prefs.putString("autoLast", t); Serial.println("Auto update: " + t); }
+// Limit decoded bytes even for chunked responses without Content-Length.
+class SmallResponse : public StreamString {
+public:
+  size_t write(const uint8_t* data, size_t n) override {
+    if (n > 4095 - length()) return 0;
+    return StreamString::write(data, n);
+  }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+};
+
+bool readSmallResponse(HTTPClient& client, String& out) {
+  const int expected = client.getSize();
+  if (expected == 0 || expected > 4095) return false;
+  SmallResponse body;
+  int received = client.writeToStream(&body);
+  if (received <= 0 || (expected >= 0 && received != expected) ||
+      body.length() != (size_t)received) return false;
+  out = std::move(static_cast<String&>(body));
+  return out.length() == (size_t)received;
+}
+
 bool autoInstall(const AutoRel& r) {        // download, check, switch; false = nothing changed
   NetworkClientSecure c; c.useBuiltinCACertBundle();
   HTTPClient h; h.setTimeout(15000);
@@ -11782,25 +11988,34 @@ bool autoInstall(const AutoRel& r) {        // download, check, switch; false = 
   if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size)) { h.end(); autoSay(String("Download refused (") + code + ")"); return false; }   // no size given: the bytes are counted below
   if (!Update.begin(r.size)) { h.end(); autoSay(String("Couldn't start: ") + Update.errorString()); return false; }
   tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
-  mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
-  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[2048]; long got = 0, drawn = 0; uint32_t last = millis();
+  mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); bool hashOk = mbedtls_sha256_starts(&sc, 0) == 0;
+  // Synchronous loop task only. CSV, log saves and history requests refill
+  // this disposable snapshot before use. Never borrow the live audio ring.
+  constexpr size_t chunkSize = 1024;
+  static_assert(sizeof(logCopy) >= chunkSize, "OTA scratch space");
+  uint8_t* buf = reinterpret_cast<uint8_t*>(logCopy);
+  NetworkClient* st = h.getStreamPtr(); long got = 0, drawn = 0; uint32_t last = millis();
   drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT);
-  while (got < r.size && (int32_t)(millis() - last) < 20000) {
+  while (hashOk && st && got < r.size && (int32_t)(millis() - last) < 20000) {
     int n = st->available(); if (n <= 0) { delay(2); continue; }
-    n = st->readBytes(buf, min((long)sizeof(buf), min((long)n, r.size - got)));
+    n = st->readBytes(buf, min((long)chunkSize, min((long)n, r.size - got)));
     if (n <= 0) continue;
-    last = millis(); mbedtls_sha256_update(&sc, buf, n); scanUpdTag(buf, n);
+    last = millis();
+    hashOk = mbedtls_sha256_update(&sc, buf, n) == 0;
+    if (!hashOk) break;
+    scanUpdTag(buf, n);
     if (Update.write(buf, n) != (size_t)n) break;
     got += n;
     if (got - drawn >= 65536) { drawn = got; drawUpdateScreen("Updating", "Don't switch off", (int)(got * 99 / r.size), C_ACCENT); }
   }
   h.end();
-  uint8_t d[32]; mbedtls_sha256_finish(&sc, d); mbedtls_sha256_free(&sc);
+  uint8_t d[32] = {}; hashOk = hashOk && mbedtls_sha256_finish(&sc, d) == 0; mbedtls_sha256_free(&sc);
   char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
-  String why = got != r.size ? "the download stopped part way" : !r.sha.equalsIgnoreCase(hex) ? "the file didn't match the approved one"
-             : !(tagModel.seen && tagFlash.seen) ? "the file isn't for this meter" : "";
-  if (why.length() || !Update.end(true)) {
-    Update.abort(); if (!why.length()) why = String("it didn't check out: ") + Update.errorString();
+  const char* why = !hashOk ? "hash calculation failed" : got != r.size ? "the download stopped part way" : !r.sha.equalsIgnoreCase(hex) ? "the file didn't match the approved one"
+             : !(tagModel.seen && tagFlash.seen) ? "the file isn't for this meter" : nullptr;
+  if (why || !Update.end()) {
+    if (!why) why = Update.errorString();
+    Update.abort();
     drawUpdateScreen("Not updated", "Nothing was changed", -1, C_RED); lastFrameOk = false;
     autoSay("v" + r.v + " not installed: " + why); return false;
   }
@@ -11841,15 +12056,14 @@ void autoUpdTick(uint32_t now) {
   {
     NetworkClientSecure c; c.useBuiltinCACertBundle();
     HTTPClient h; h.setTimeout(10000);
-    if (h.begin(c, String(AUTO_BASE) + "auto.json")) { int code = h.GET(); if (code == 200 && h.getSize() < 4096) j = h.getString(); h.end(); }   // -1 = no size given: fine
-    if (j.length() > 4096) j = "";
+    if (h.begin(c, String(AUTO_BASE) + "auto.json")) { if (h.GET() == 200) readSmallResponse(h, j); h.end(); }
   }
   if (!j.length()) return;                                  // offline tonight: quietly try tomorrow
   AutoRel r = autoParse(j);
   if (!r.v.length()) { autoSay("The approved update didn't check out (signature)"); return; }
   if (verCmp(r.v, FW_VERSION) <= 0) return;                // already up to date
   if (!otaReady()) { autoSay("This meter has no room for updates (load it once by USB)"); return; }
-  saveCurrentLog(true);
+  if (!saveCurrentLog(true)) { autoSay("Log save failed"); return; }
   if (autoInstall(r)) { server.stop(); delay(500); ESP.restart(); }
 }
 
@@ -11862,6 +12076,7 @@ void handleUpdateDone() {
     drawUpdateScreen("Updated", "Restarting", 100, C_GREEN);
     restartAt = millis() + 1500;
   } else toast("Not updated", "Nothing changed", 3000);
+  updOk = false; updErr = "";
 }
 
 // ---------------- Setup / loop ----------------
@@ -11881,6 +12096,19 @@ void ensurePluginTasks() {
       mixTaskHandle = nullptr; mixSetMsg("Not enough memory to start control"); retryAt = now + 5000;
     }
   }
+}
+
+bool storageIsErased() {
+  const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+  if (!p) return false;
+  uint8_t buf[256];
+  for (size_t off = 0; off < p->size; off += sizeof(buf)) {
+    size_t n = min(sizeof(buf), (size_t)p->size - off);
+    if (esp_partition_read(p, off, buf, n) != ESP_OK) return false;
+    for (size_t i = 0; i < n; ++i) if (buf[i] != 0xff) return false;
+    if ((off & 0x3fff) == 0) delay(1);
+  }
+  return true;
 }
 
 void setup() {
@@ -11947,7 +12175,12 @@ void setup() {
   wakeForever = prefs.getBool("wakeFv", false);
   autoUpd = prefs.getBool("autoUpd", wiredModel); autoLast = prefs.getString("autoLast", "");   // on by default for installed (wired) meters
   Serial.printf("%s %s  serial %s\n", FW_TAG, FLASH_TAG, serialNo.c_str());   // e.g. POCKETSPL-FW PS-1 1.0.0  serial PSPL-0007
-  fsOk = LittleFS.begin(true);             // flash storage for saved gig logs (formats itself the first time)
+  // Provision only on a fresh installation; never erase existing logs on a mount error.
+  fsOk = LittleFS.begin(false);
+  if (!fsOk && !prefs.getBool("fsSeen", false) && prefs.getString("fwv", "").isEmpty() && storageIsErased()) {
+    fsOk = LittleFS.begin(true);
+  }
+  if (fsOk && !prefs.getBool("fsSeen", false)) prefs.putBool("fsSeen", true);
   if (!fsOk) Serial.println("Storage: not available (check Tools > Partition Scheme)");
   archiveCurrentLog();                     // the log from before switch-off becomes a saved log
 
@@ -12084,8 +12317,9 @@ void loop() {
     stageNew = false;
     stageCount++; prefs.putUInt("stgN", stageCount);
     portENTER_CRITICAL(&audioLock); double ma = stageMsA, mc = stageMsC; portEXIT_CRITICAL(&audioLock);
-    snprintf(pendingMark, sizeof(pendingMark), "Check %lu A%.1f C%.1f", (unsigned long)stageCount, toDb(ma), toDb(mc));
-    pendingMarkSet = true;
+    char checkMark[48];
+    snprintf(checkMark, sizeof(checkMark), "Check %lu A%.1f C%.1f", (unsigned long)stageCount, toDb(ma), toDb(mc));
+    queueMarker(checkMark);
     stageSaveAt = now + 2000; if (!stageSaveAt) stageSaveAt = 1;
     lastActivity = millis();                 // screen on so the result can be read
     toast("Check done", "5 min LAeq / LCeq", 1500);
