@@ -501,6 +501,8 @@ struct Adafruit_GFX {
 };
 constexpr int PROTOMATTER_OK=0;
 struct Adafruit_Protomatter {
+ uint32_t frames=0;
+ uint32_t getFrameCount(){auto count=frames;frames=0;return count;}
  bool missing=false;
  int h=64,err=0,shown=0;
  uint16_t data[4096]={};
@@ -535,9 +537,21 @@ int main(){
    }
  }
  assert(d.shown==4);
+ nowMs=UINT32_MAX-500;
+ d.frames=999;
+ assert(v.start(d,true) && d.frames==0);
+ d.frames=480;
+ assert(v.sampleRefresh(nowMs+1999)==0 && d.frames==480);
+ assert(v.sampleRefresh(nowMs+2000)==240 && d.frames==0);
+ assert(v.sampleRefresh(nowMs+3000)==240);
+ assert(v.sampleRefresh(nowMs+4000)==0);
 }
 """
 assert 'addrPins[] = {45, 36, 48, 35, 21}' in sign
 assert 'legacyPanel ? 4 : 5, addrPins' in sign
+assert 'panel(64, legacyPanel ? 6 : 4, 1,' in sign
+for channel in (110, 150, 255):
+    levels = [(channel * k // 255) >> 4 for k in (60,110,170,255)]
+    assert min(levels) > 0 and len(set(levels)) == 4
 run(display)
 print("Sign allocation failure, clipping, fill, 2048 pixels both rotations and both scans passed")

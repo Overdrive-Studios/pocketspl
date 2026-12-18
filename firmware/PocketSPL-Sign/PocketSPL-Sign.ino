@@ -13,7 +13,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.4"
+#define SIGN_VERSION "2.1.5"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -42,6 +42,7 @@ uint8_t rgbSwap[]  = {38, 39, 37, 42, 41, 40};   // fault finding: the top half'
 class VisiblePanel : public Adafruit_GFX {
   Adafruit_Protomatter* driver = nullptr;
   uint16_t* pixels = nullptr;
+  uint32_t sampleAt = 0, refreshHz = 0;
 public:
   VisiblePanel() : Adafruit_GFX(64, 32) {}
   bool start(Adafruit_Protomatter& panel, bool legacy) {
@@ -49,6 +50,8 @@ public:
     memset(panel.getBuffer(), 0, 64 * panel.height() * sizeof(uint16_t));
     if (panel.begin() != PROTOMATTER_OK) return false;
     driver = &panel;
+    driver->getFrameCount();
+    sampleAt = millis();
     pixels = panel.getBuffer();
     return true;
   }
@@ -62,6 +65,16 @@ public:
   }
   uint16_t color565(uint8_t r, uint8_t g, uint8_t b) {
     return driver ? driver->color565(r, g, b) : 0;
+  }
+  // Count complete hardware scans, independent of application repaints.
+  uint32_t sampleRefresh(uint32_t now) {
+    const uint32_t elapsed = now - sampleAt;
+    if (driver && elapsed >= 2000) {
+      const uint32_t frames = driver->getFrameCount();
+      refreshHz = (frames * 1000ULL + elapsed / 2) / elapsed;
+      sampleAt = now;
+    }
+    return refreshHz;
   }
   void show() { if (driver) driver->show(); }
 };
@@ -400,6 +413,7 @@ void command(String s) {
     Serial.printf("Meter %s\n", haveMeter ? meterIp.toString().c_str() : (meterSet.length() ? ("not found at " + meterSet).c_str() : "not found yet"));
     if (show == S_LEVEL && haveLevel) Serial.printf("Level %.1f (amber %.0f, red %.0f)\n", level, ambAt, redAt);
     Serial.printf("Brightness %d/4\n", bri + 1);
+    Serial.printf("Panel refresh %lu Hz (0 while sampling or stopped)\n", (unsigned long)matrix.sampleRefresh(millis()));
     Serial.printf("Panel scan 1/%d\n", legacyPanel ? 16 : 32);
     Serial.printf("Picture %s\n", flipScreen ? "flipped" : "not flipped");
     return;
@@ -548,7 +562,9 @@ void setup() {
   serialNo = makeSerial();
   swapRun = prefs.getBool("swapOnce", false); prefs.remove("swapOnce");   // one start only: the next restart is normal again
   legacyPanel = prefs.getBool("legacy16", false);
-  static Adafruit_Protomatter panel(64, 6, 1, swapRun ? rgbSwap : rgbPins,
+  // 15 weighted time units instead of 63 on the revised panel.
+  // Keep the original 1/16 panel timing and colour resolution.
+  static Adafruit_Protomatter panel(64, legacyPanel ? 6 : 4, 1, swapRun ? rgbSwap : rgbPins,
                                     legacyPanel ? 4 : 5, addrPins, 2, 47, 14, true);
   if (!matrix.start(panel, legacyPanel)) Serial.println("Panel didn't start. USB and network remain available.");
   else Serial.printf("Panel 64x%d, visible 64x32, heap %lu bytes\n", panel.height(), (unsigned long)ESP.getFreeHeap());
@@ -680,6 +696,7 @@ void autoUpdate() {                                // called when the meter says
 
 void loop() {
   uint32_t now = millis();
+  matrix.sampleRefresh(now);
   buttons();
   serialIn();
   if (testMode) { if (now - lastPaint > 100) { lastPaint = now; drawTest(now); } delay(2); return; }

@@ -1,3 +1,4 @@
+v2.1.5 - Faster scanning on revised 1/32 panels to reduce visible flicker. USB status reports measured refresh. Keeps the full screen, rotation and legacy 1/16 mode.
 v2.1.4 - Revised DFRobot 64x32 panel with 1/32 scan and corrected rotation. Older 1/16 panels need the USB command scan 16. Use scan 32 to restore the default.
 v2.1.3 - Fault finding: a 'swap halves' test (from the Workshop) shows whether a half-dark panel is the panel or the board.
 v2.1.2 - Screen test in the PocketSPL Workshop: the test picture can be started over USB, the buttons report when pressed, and it finishes without a restart.
