@@ -1,9 +1,9 @@
-run 50457740425 sha da2e3a810c25749212944df788f7453119f45343
+run 50458694684 sha 7596f2ff692dcbc9584f9ee9d0cc1f7ff0c6bbfa
 build success
 deploy success
 {
-  "version": "2.1.4",
-  "notes": "Pair a screen with a six-digit code under Settings > Software > Stage signs. Screen updates now check the selected device and show the latest release summary.",
-  "url": "fw/PocketSPL-2.1.4.bin",
-  "size": 1902656
+  "version": "2.1.5",
+  "notes": "Remove a screen under Settings > Software > Stage signs. Removal is remembered after restart. Use the six-digit pairing code to add it back.",
+  "url": "fw/PocketSPL-2.1.5.bin",
+  "size": 1905984
 }
