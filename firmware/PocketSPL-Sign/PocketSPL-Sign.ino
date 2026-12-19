@@ -13,7 +13,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.6"
+#define SIGN_VERSION "2.1.7"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -76,7 +76,15 @@ public:
     }
     return refreshHz;
   }
-  void show() { if (driver) driver->show(); }
+  void show() {
+    // Hardware keeps scanning the active buffer. Swap only on a visible change.
+    static uint16_t previous[2048];
+    static bool valid = false;
+    if (!driver || (valid && !memcmp(previous, pixels, sizeof(previous)))) return;
+    memcpy(previous, pixels, sizeof(previous));
+    driver->show();
+    valid = true;
+  }
 };
 VisiblePanel matrix;
 bool legacyPanel = false;
@@ -224,6 +232,7 @@ bool jTrue(const String& s, const char* key) { String k = String("\"") + key + "
 
 enum Show { S_START, S_WIFI, S_FIND, S_LEVEL, S_NOSIG, S_FAULT, S_STANDBY };
 Show show = S_START;
+float displayDb = 0; uint32_t sampleTime = 0;
 float level = 0; bool haveLevel = false;
 float ambAt = 95, redAt = 98;
 int held = -1; uint32_t heldAt = 0;               // colour shown, held at least 2 s so it doesn't flicker
@@ -242,7 +251,7 @@ void paint() {
     case S_STANDBY: break;                        // the venue's closed (meter in standby): the panel stays dark
     case S_LEVEL: {
       uint16_t c = held == 2 ? cRed() : held == 1 ? cAmber() : held == 0 ? cGreen() : cGrey();
-      int v = haveLevel ? constrain((int)lroundf(level), 0, 199) : -1;
+      int v = haveLevel ? constrain((int)lroundf(displayDb), 0, 199) : -1;
       matrix.drawRect(0, 0, 64, 32, c);
       if (v >= 0) number(v, c); else dashes(c);
       break;
@@ -257,11 +266,20 @@ void takeReading(const String& b) {
   if (jTrue(b, "standby")) { show = S_STANDBY; held = -1; return; }
   float a = jNum(b, "amb", ok); if (ok) ambAt = a;
   float r = jNum(b, "red", ok); if (ok) redAt = r;
+  const bool fresh = show == S_LEVEL && haveLevel;
   level = jNum(b, "now", haveLevel);
-  int st = !haveLevel ? -1 : level >= redAt ? 2 : level >= ambAt ? 1 : 0;
-  uint32_t now = millis();
-  if (show != S_LEVEL) { held = st; heldAt = now; }
-  else if (st >= held || now - heldAt > 2000) { if (st != held || st >= 0) heldAt = now; held = st; }
+  const uint32_t now = millis();
+  const uint32_t elapsed = now - sampleTime;
+  sampleTime = now;
+  // Follow rises immediately. Smooth small dips, with at most 1 dB of lag.
+  if (!haveLevel || !fresh || elapsed >= 300 || level >= displayDb) displayDb = level;
+  else displayDb = level + fminf(1.0f, (displayDb - level) * expf(-(float)elapsed / 150.0f));
+  const int st = !haveLevel ? -1 : level >= redAt ? 2 : level >= ambAt ? 1 : 0;
+  // Use the unfiltered reading for colours. Only delay a downward transition.
+  if (!fresh || !haveLevel || st >= held || now - heldAt >= 2000) {
+    held = st;
+    heldAt = now;
+  }
   show = S_LEVEL;
 }
 
@@ -719,10 +737,10 @@ void loop() {
         if (haveMeter) { lastGoodAt = millis(); Serial.printf("Meter at %s\n", meterIp.toString().c_str()); }
         else if (show != S_FIND && show != S_NOSIG) show = S_NOSIG;
       }
-    } else if (now - lastPoll >= 300) {
+    } else if (now - lastPoll >= (fails ? 300U : 100U)) {
       lastPoll = now;
       String b;
-      if (getLive(meterIp, b, 1500)) { fails = 0; lastGoodAt = millis(); takeReading(b); if (jTrue(b, "au")) autoUpdate(); }
+      if (getLive(meterIp, b, 1500)) { fails = 0; lastGoodAt = millis(); takeReading(b); paint(); lastPaint = millis(); if (jTrue(b, "au")) autoUpdate(); }
       else if (++fails >= 3) { show = S_NOSIG; held = -1; }
       if (fails >= 10) { haveMeter = false; lastFindAt = 0; }     // meter may have a new address: look again
     }
