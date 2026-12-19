@@ -373,12 +373,15 @@ int main(){
   nowMs=UINT32_MAX-1500;
   takeReading(R"({"now":90,"amb":90,"red":98})");
   assert(show==S_LEVEL && held==1 && haveLevel);
-  takeReading(R"({"now":98})");assert(held==2);
-  nowMs+=2000;takeReading(R"({"now":80})");assert(held==2);
-  ++nowMs;takeReading(R"({"now":80})");assert(held==0);
+  takeReading(R"({"now":98,"amb":90,"red":98})");assert(held==2 && displayDb==98);
+  nowMs+=2000;takeReading(R"({"now":80,"amb":90,"red":98})");assert(held==2);
+  ++nowMs;takeReading(R"({"now":80,"amb":90,"red":98})");assert(held==0);
   takeReading(R"({"fault":true,"now":110})");assert(show==S_FAULT);
   takeReading(R"({"standby":true})");assert(show==S_STANDBY);
-  takeReading(R"({"now":null})");assert(!haveLevel && held==-1);
+  takeReading(R"({"now":null,"amb":90,"red":98})");assert(!haveLevel && held==-1);
+  takeReading(R"({"now":99})");assert(show==S_NOSIG);
+  takeReading(R"({"now":99,"amb":98,"red":90})");assert(show==S_NOSIG);
+  takeReading(R"({"now":nan,"amb":90,"red":98})");assert(!haveLevel);
   puts("Stage sign threshold, hold rollover, fault, standby and null passed");
 }
 """

@@ -165,7 +165,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.3"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.4"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -5328,6 +5328,7 @@ const char PAGE[] PROGMEM =
   "const key=JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
   "const box=$(\"signList\"); box.innerHTML=\"\";\n"
   "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=\"No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.\"; box.appendChild(p); return; }\n"
+  "if(signInfo && signInfo.notes && st.signs.some(g=>verCmp(signInfo.version,g.v)>0)){const note=document.createElement(\"p\");note.className=\"note\";note.textContent=\"Sign v\"+signInfo.version+\" — \"+signInfo.notes;box.appendChild(note);}\n"
   "st.signs.forEach(g=>{ const row=document.createElement(\"div\"); row.className=\"row\";\n"
     "const l=document.createElement(\"label\"); l.textContent=g.sn+(g.ago>20?\" (not seen for \"+Math.round(g.ago/60)+\" min)\":\"\");\n"
     "const o=document.createElement(\"output\"); o.textContent=\"v\"+g.v; row.append(l,o); box.appendChild(row);\n"
@@ -5340,9 +5341,10 @@ const char PAGE[] PROGMEM =
   "try{ signMsg(\"Downloading the sign update…\");\n"
     "let blob; try{ blob=await fetchFirmware(Object.assign({},signInfo,{url:new URL(signInfo.url,SIGN_URL).href}),null); }\n"
     "catch(e){ throw new Error(\"Couldn't download it: the phone needs internet (mobile data, or a WiFi with internet).\"); }\n"
-    "let kr={}; try{ kr=await (await fetch(\"/api/signkey?sn=\"+encodeURIComponent(g.sn)+pinQ(),{cache:\"no-store\"})).json(); }catch(e){}\n"
+    "let kr={}; try{ kr=await (await fetch(\"/api/signkey?sn=\"+encodeURIComponent(g.sn)+\"&ip=\"+encodeURIComponent(g.ip)+pinQ(),{cache:\"no-store\"})).json(); }catch(e){}\n"
     "if(kr.denied) throw new Error(\"Settings are locked. Unlock them in Settings first.\");\n"
     "if(!kr.k && verCmp(g.v,\"1.0.4\")>=0) throw new Error(\"The sign hasn't checked in yet. Wait a few seconds and try again.\");\n"
+    "if(verCmp(g.v,\"2.1.8\")>=0){const c=new AbortController(),t=setTimeout(()=>c.abort(),4000);try{const info=await (await fetch(\"http://\"+g.ip+\"/api/info\",{cache:\"no-store\",signal:c.signal})).json();if(info.model!==\"PS-SIGN\"||info.serial!==g.sn||info.v!==g.v)throw 0;}catch(e){throw new Error(\"Cannot confirm this screen. Refresh the list and try again.\");}finally{clearTimeout(t);}}\n"
     "signMsg(\"Sending to \"+g.sn+\"… 0%\");\n"
     "const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size+(kr.k?\"&k=\"+kr.k:\"\"));\n"
       "x.upload.onprogress=e=>{ if(e.lengthComputable) signMsg(\"Sending to \"+g.sn+\"… \"+Math.round(e.loaded/e.total*100)+\"%\"); };\n"
@@ -8517,21 +8519,24 @@ bool tokenOk(const String& t, unsigned maxLen, bool dots) {
 void noteSign(const String& sn, const String& v, const String& k, IPAddress ip) {     // a stage sign reading the level: remember it for the Software page
   if (!tokenOk(sn, 15, false) || !tokenOk(v, 11, true)) return;
   int slot = -1, oldest = 0;
+  const uint32_t now = millis();
   for (int i = 0; i < 6; i++) {
     if (!strcmp(signsSeen[i].sn, sn.c_str())) { slot = i; break; }
-    if (signsSeen[i].at < signsSeen[oldest].at || !signsSeen[i].sn[0]) oldest = i;
+    if (!signsSeen[i].sn[0] || (signsSeen[oldest].sn[0] && now - signsSeen[i].at > now - signsSeen[oldest].at)) oldest = i;
   }
   if (slot < 0) { slot = oldest; memset(&signsSeen[slot], 0, sizeof(SignSeen)); strlcpy(signsSeen[slot].sn, sn.c_str(), 16); }
   strlcpy(signsSeen[slot].v, v.c_str(), 12);
   if (tokenOk(k, 16, false)) strlcpy(signsSeen[slot].k, k.c_str(), 17); else signsSeen[slot].k[0] = 0;
-  signsSeen[slot].ip = (uint32_t)ip; signsSeen[slot].at = millis() | 1;
+  signsSeen[slot].ip = (uint32_t)ip; signsSeen[slot].at = millis();
 }
 void handleSignKey() {                      // a sign's update key, for the Software page: only with the settings unlocked
   if (rejectCrossSite()) return;
   server.sendHeader("Cache-Control", "no-store");
   if (!pinOk()) { server.send(200, "application/json", "{\"denied\":true}"); return; }
   String sn = server.arg("sn");
-  for (int i = 0; i < 6; i++) if (signsSeen[i].sn[0] && sn == signsSeen[i].sn) {
+  for (int i = 0; i < 6; i++) if (signsSeen[i].sn[0] && sn == signsSeen[i].sn &&
+      millis() - signsSeen[i].at <= 20000U &&
+      (!server.hasArg("ip") || server.arg("ip") == IPAddress(signsSeen[i].ip).toString())) {
     server.send(200, "application/json", String("{\"k\":\"") + signsSeen[i].k + "\"}"); return; }
   server.send(200, "application/json", "{\"k\":\"\"}");
 }

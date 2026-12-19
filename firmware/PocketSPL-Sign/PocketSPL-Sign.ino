@@ -13,7 +13,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.8"
+#define SIGN_VERSION "2.1.9"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -200,7 +200,9 @@ bool readSmallResponse(HTTPClient& client, String& out) {
   return out.length() == (size_t)received;
 }
 
+bool wrongMeter = false, chooseMeter = false;
 bool getLive(IPAddress ip, String& body, uint16_t timeout) {
+  wrongMeter = false;
   http.setReuse(true); http.setTimeout(timeout); http.setConnectTimeout(timeout);
   String path = "/api/live?";
   if (pairedId.length()) {
@@ -213,13 +215,16 @@ bool getLive(IPAddress ip, String& body, uint16_t timeout) {
   int code = http.GET();
   bool ok = code == 200;
   if (ok) ok = readSmallResponse(http, body);
-  if (ok) ok = acceptsMeter(pairedId, body);
+  wrongMeter = pairedId.length() && (code == 409 || (ok && !acceptsMeter(pairedId, body)));
+  if (ok) ok = !wrongMeter && body.endsWith("}") && body.indexOf("\"amb\":") > 0 &&
+               body.indexOf("\"red\":") > 0 && body.indexOf("\"now\":") > 0;
   if (!ok) tcp.stop();
   http.end();                                     // keeps the connection open for the next one (setReuse)
-  return ok && body.indexOf("\"amb\"") > 0;      // only a PocketSPL meter answers like this
+  return ok;
 }
 
 bool findMeter() {
+  chooseMeter = false;
   String body;
   if (meterSet.length()) {                        // set by hand: an IP address or a name
     IPAddress ip;
@@ -228,10 +233,22 @@ bool findMeter() {
     if (!pairedId.length()) return false; // a paired address is just a hint
   }
   int n = MDNS.queryService("http", "tcp");       // every web server on the network that announces itself
+  IPAddress candidate(0, 0, 0, 0);
+  const bool automatic = !pairedId.length();
   for (int i = 0; i < n; i++) {
+    if (!MDNS.txt(i, "pocketspl").length()) continue;
     IPAddress ip = MDNS.address(i);
     if (ip == WiFi.localIP() || ip == IPAddress(0, 0, 0, 0)) continue;
-    if (getLive(ip, body, 1500)) { meterIp = ip; return true; }
+    if (automatic) {
+      if (candidate != IPAddress(0,0,0,0) && candidate != ip) {
+        chooseMeter = true;
+        return false;
+      }
+      candidate = ip;
+    } else if (getLive(ip, body, 1000)) { meterIp = ip; return true; }
+  }
+  if (automatic && candidate != IPAddress(0,0,0,0) && getLive(candidate, body, 1500)) {
+    meterIp = candidate; return true;
   }
   if (WiFi.gatewayIP() == IPAddress(192, 168, 4, 1) && getLive(IPAddress(192, 168, 4, 1), body, 1500)) {   // joined the meter's own WiFi
     meterIp = IPAddress(192, 168, 4, 1); return true;
@@ -244,11 +261,15 @@ float jNum(const String& s, const char* key, bool& ok) {
   String k = String("\"") + key + "\":"; int i = s.indexOf(k);
   ok = false; if (i < 0) return 0;
   i += k.length(); if (s.startsWith("null", i)) return 0;
-  ok = true; return s.substring(i, i + 12).toFloat();
+  const char* start = s.c_str() + i;
+  char* end = nullptr;
+  const float value = strtof(start, &end);
+  ok = end != start && (*end == ',' || *end == '}') && __builtin_isfinite(value);
+  return ok ? value : 0;
 }
 bool jTrue(const String& s, const char* key) { String k = String("\"") + key + "\":true"; return s.indexOf(k) >= 0; }
 
-enum Show { S_START, S_WIFI, S_FIND, S_LEVEL, S_NOSIG, S_FAULT, S_STANDBY };
+enum Show { S_START, S_WIFI, S_FIND, S_LEVEL, S_NOSIG, S_FAULT, S_STANDBY, S_PAIR };
 Show show = S_START;
 float displayDb = 0; uint32_t sampleTime = 0;
 float level = 0; bool haveLevel = false;
@@ -259,10 +280,12 @@ uint32_t toastUntil = 0; char toast[12] = "";
 void paint() {
   uint32_t now = millis();
   matrix.fillScreen(0);
-  if (now < toastUntil) { textLines(toast, nullptr, nullptr, cWhite()); matrix.show(); return; }
+  if (toast[0] && (uint32_t)(toastUntil - now) <= 1200U && now != toastUntil) { textLines(toast, nullptr, nullptr, cWhite()); matrix.show(); return; }
+  toast[0] = 0;
   switch (show) {
     case S_START:   textLines("PocketSPL", "SIGN", nullptr, cWhite()); break;
     case S_WIFI:    textLines("JOINING", "WIFI", nullptr, cGrey()); break;
+    case S_PAIR: textLines("PAIR METER", "HOLD WIFI", "3 SECONDS", cWhite()); break;
     case S_FIND:
       if (pairedId.length()) textLines("WAITING", "FOR METER", pairedId.substring(6).c_str(), cGrey());
       else textLines("FINDING", "METER", nullptr, cGrey());
@@ -285,8 +308,11 @@ void takeReading(const String& b) {
   bool ok;
   if (jTrue(b, "fault")) { show = S_FAULT; held = -1; return; }
   if (jTrue(b, "standby")) { show = S_STANDBY; held = -1; return; }
-  float a = jNum(b, "amb", ok); if (ok) ambAt = a;
-  float r = jNum(b, "red", ok); if (ok) redAt = r;
+  float a = jNum(b, "amb", ok);
+  bool thresholds = ok;
+  float r = jNum(b, "red", ok);
+  if (!thresholds || !ok || a >= r) { show = S_NOSIG; held = -1; haveLevel = false; return; }
+  ambAt = a; redAt = r;
   const bool fresh = show == S_LEVEL && haveLevel;
   level = jNum(b, "now", haveLevel);
   const uint32_t now = millis();
@@ -605,6 +631,7 @@ void setup() {
   pinMode(BTN_UP, INPUT_PULLUP); pinMode(BTN_DOWN, INPUT_PULLUP);
   prefs.begin("sign", false);
   pairedId = prefs.getString("pair", "");
+  if (!pairedId.length() && prefs.isKey("pair")) pairedId = "INVALID"; // never auto-select on a failed read
   snprintf(AP_NAME, sizeof(AP_NAME), "SPL-%06lX", (unsigned long)((ESP.getEfuseMac() >> 24) & 0xFFFFFF));
   signHost = "pocketspl-sign-" + chipId(); signHost.toLowerCase();
   wSsid = prefs.getString("ssid", ""); wPass = prefs.getString("pass", ""); meterSet = prefs.getString("meter", "");
@@ -721,28 +748,32 @@ void autoUpdate() {                                // called when the meter says
   int code = h.GET();
   if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size) || !Update.begin(r.size)) { h.end(); autoLast = String("download refused (") + code + ")"; return; }
   updating = true; updGot = 0; updTotal = r.size; updPaint();
-  mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); mbedtls_sha256_starts(&sc, 0);
+  mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); bool hashOk = mbedtls_sha256_starts(&sc, 0) == 0;
   NetworkClient* st = h.getStreamPtr(); static uint8_t buf[1024]; bool sawId = false; SignTag tag; uint32_t last = millis(), drawn = 0;
-  while ((long)updGot < r.size && millis() - last < 20000) {
+  while (hashOk && st && (long)updGot < r.size && millis() - last < 20000) {
     int n = st->available(); if (n <= 0) { delay(2); continue; }
     n = st->readBytes(buf, min((size_t)sizeof(buf), min((size_t)n, (size_t)(r.size - updGot))));
     if (n <= 0) continue;
     last = millis();
     if (updGot == 0 && buf[0] != 0xE9) break;
     if (!sawId) sawId = tag.feed(buf, n);
-    mbedtls_sha256_update(&sc, buf, n);
+    if (mbedtls_sha256_update(&sc, buf, n) != 0) { hashOk = false; break; }
     if (Update.write(buf, n) != (size_t)n) break;
     updGot += n;
     if (updGot - drawn >= 65536) { drawn = updGot; updPaint(); }
   }
   h.end();
-  uint8_t d[32]; mbedtls_sha256_finish(&sc, d); mbedtls_sha256_free(&sc);
+  uint8_t d[32] = {}; hashOk = hashOk && mbedtls_sha256_finish(&sc, d) == 0; mbedtls_sha256_free(&sc);
   char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
-  bool good = (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId;
+  bool good = hashOk && (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId;
   if (!good || !Update.end()) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
   Serial.println("Auto update: installed v" + r.v + ", restarting");
   matrix.fillScreen(0); textLines("UPDATED", nullptr, nullptr, cGreen()); matrix.show(); delay(1500);
   ESP.restart();
+}
+
+bool readingExpired(bool mismatch, uint32_t age) {
+  return mismatch || age >= 750U;
 }
 
 void loop() {
@@ -762,10 +793,11 @@ void loop() {
     delay(2); return;
   }
   web.handleClient();
-  if (updating) { if (millis() - updAt > 30000) updating = false; delay(1); return; }   // no polling while an update comes in
+  if (updating) { if (millis() - updAt > 30000) { Update.abort(); updating = updOk = false; } delay(1); return; }   // no polling while an update comes in
   if (WiFi.status() != WL_CONNECTED) {
     if (show != S_WIFI) { show = S_WIFI; held = -1; }
-    haveMeter = false; mdnsUp = false;
+    if (haveMeter) tcp.stop();
+    haveMeter = false; mdnsUp = false; lastFindAt = 0;
   } else {
     if (!mdnsUp) { MDNS.end(); mdnsUp = MDNS.begin(signHost.c_str()); }
     if (!haveMeter) {
@@ -774,14 +806,18 @@ void loop() {
         paint();
         haveMeter = findMeter(); lastFindAt = millis(); fails = 0;
         if (haveMeter) { lastGoodAt = millis(); Serial.printf("Meter at %s\n", meterIp.toString().c_str()); }
-        else if (show != S_FIND && show != S_NOSIG) show = S_NOSIG;
+        else if (chooseMeter) show = S_PAIR;
+        else if (show != S_FIND) show = S_NOSIG;
       }
     } else if (now - lastPoll >= (fails ? 300U : 100U)) {
       lastPoll = now;
       String b;
-      if (getLive(meterIp, b, 1500)) { fails = 0; lastGoodAt = millis(); takeReading(b); paint(); lastPaint = millis(); if (jTrue(b, "au")) autoUpdate(); }
-      else if (++fails >= (pairedId.length() ? 1 : 3)) { show = S_NOSIG; held = -1; }
-      if (fails >= (pairedId.length() ? 3 : 10)) { haveMeter = false; lastFindAt = 0; }     // meter may have a new address: look again
+      if (getLive(meterIp, b, 650)) { fails = 0; lastGoodAt = millis(); takeReading(b); paint(); lastPaint = millis(); if (jTrue(b, "au")) autoUpdate(); }
+      else {
+        ++fails;
+        if (readingExpired(wrongMeter, millis() - lastGoodAt)) { show = S_NOSIG; held = -1; haveLevel = false; }
+        if (wrongMeter || fails >= 4) { haveMeter = false; lastFindAt = 0; tcp.stop(); }
+      }     // meter may have a new address: look again
     }
   }
   if (millis() - lastPaint >= 50) { lastPaint = millis(); paint(); }
