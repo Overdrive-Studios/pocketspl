@@ -197,7 +197,7 @@ Venue venues[VEN_MAX]; int venCount = 0; int venAct = -1;
 // Plugin settings (defined up here so the Arduino build's automatic prototypes can see the types)
 struct MuxLock { SemaphoreHandle_t m; MuxLock(SemaphoreHandle_t x) : m(x) { if (m) xSemaphoreTake(m, portMAX_DELAY); } ~MuxLock() { if (m) xSemaphoreGive(m); } };
 SemaphoreHandle_t plugMux = nullptr;       // guards the plugin settings shared by the web server and the plugin tasks
-struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr; };
+struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, restore, rec; String ip, adr; }; // step, max and restore in tenths of a dB
 struct ScreenInvite;
 struct SignSeen { char sn[16]; char v[12]; char k[17]; uint32_t ip; uint32_t at; };   // k: the sign's update key   // stage signs reading this meter
 SignSeen signsSeen[6];
@@ -3869,7 +3869,7 @@ const char PAGE[] PROGMEM =
 ".schbtns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0}\n"
 ".schbtns .btn{padding:10px 5px;white-space:normal;min-height:44px}\n"
 "#wakeBtns .btn:nth-child(n+3){grid-column:1/-1}\n"
-"#schList:empty:before{content:\"No events yet. Add an event to set your first on and off times.\";display:block;color:var(--mute);padding:16px 0;line-height:1.45}\n"
+"#schList:empty:before{content:\"No events here. Add an event or choose All events.\";display:block;color:var(--mute);padding:16px 0;line-height:1.45}\n"
 ".cal div{display:grid;grid-template-columns:minmax(76px,32%) 1fr;gap:8px;padding:11px 0;border-bottom:1px solid var(--rule);font-size:14px;line-height:1.45;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}\n"
 ".cal b{font-weight:600}.cal .off{color:var(--mute)}#schCal div:first-child b{color:var(--accent)}\n"
 "#schState,#mtxMsg{background:var(--recess);color:var(--ink);padding:12px;border-radius:var(--r-ctl);line-height:1.45;overflow-wrap:anywhere}\n"
@@ -4254,6 +4254,17 @@ const char PAGE[] PROGMEM =
 ".plghead{display:flex;align-items:center;justify-content:space-between;gap:10px}.plghead h3{margin:0;min-width:0}.plghead .btn{flex:none;white-space:nowrap}.plghead .pill{white-space:nowrap}\n"
 ".plg .note{margin-top:6px}\n"
 "#segSpan button{white-space:nowrap}\n"
+"#schWeek,#mtxSummary{background:var(--recess);color:var(--ink);border-radius:14px;padding:12px;margin:12px 0;font-size:15px;font-weight:500}\n"
+"#schWeek{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding:6px}\n"
+"#schWeek button{background:none;color:var(--ink);padding:6px 0;white-space:normal;font-size:13px;min-height:52px;border-radius:9px;border:0}\n"
+"#schWeek button[aria-pressed=true]{background:#486963;color:white}\n"
+"#schWeek button:after{content:\"\";display:block;height:5px;width:5px;margin:4px auto 0;border-radius:50%}\n"
+"#schWeek button.busy:after{background:currentColor}\n"
+"#schList summary{cursor:pointer;padding:15px 0;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}\n"
+"#mtxSet #segMtxIdx{grid-template-columns:repeat(4,minmax(0,1fr))}\n"
+"#mtxSet #segMtxIdx button{min-height:46px;font-size:15px;font-weight:500}\n"
+"#mtxLevels label{display:grid;grid-template-columns:1fr 76px 32px;align-items:center;gap:6px;border-bottom:1px solid var(--rule);padding:9px 0}\n"
+"#mtxLevels input{min-width:0;width:100%;font:inherit;font-size:16px;background:var(--recess);color:var(--ink);border:1px solid var(--rule);border-radius:10px;padding:10px 5px;text-align:center}\n"
 "</style>\n"
 "</head>\n"
 "<body>\n"
@@ -4510,6 +4521,7 @@ const char PAGE[] PROGMEM =
     "<h3 id=\"mtxHead\" hidden>Yamaha MTX settings</h3>\n"
     "<div id=\"mtxSet\" hidden data-lock>\n"
       "<p class=\"note\" id=\"mtxMsg\"></p>\n"
+"<div id=\"mtxSummary\"></div>\n"
       "<label class=\"check\"><input type=\"checkbox\" id=\"mtxOn\"> Control the MTX</label>\n"
 "<h4>Connection</h4>\n"
       "<div class=\"ctl stack\"><span>MTX model</span><div class=\"seg\" id=\"segMtxModel\"><button type=\"button\" data-v=\"0\">MTX3</button><button type=\"button\" data-v=\"1\">MTX5-D</button></div></div>\n"
@@ -4519,9 +4531,15 @@ const char PAGE[] PROGMEM =
       "<div class=\"ctl stack\"><span>Reduce level on</span><div class=\"seg\" id=\"segMtxTgt\"><button type=\"button\" data-v=\"0\">Zone</button><button type=\"button\" data-v=\"1\">Output</button></div></div>\n"
       "<div class=\"ctl stack\"><span>Number</span><div class=\"seg\" id=\"segMtxIdx\"></div></div>\n"
 "<h4>Level reduction</h4>\n"
-      "<div class=\"ctl stack\"><span>Step size</span><div class=\"seg\" id=\"segMtxStep\"><button type=\"button\" data-v=\"1\">1 dB</button><button type=\"button\" data-v=\"2\">2 dB</button><button type=\"button\" data-v=\"3\">3 dB</button></div></div>\n"
-      "<div class=\"ctl stack\"><span>Maximum reduction</span><div class=\"seg\" id=\"segMtxMax\"><button type=\"button\" data-v=\"3\">3 dB</button><button type=\"button\" data-v=\"6\">6 dB</button><button type=\"button\" data-v=\"10\">10 dB</button><button type=\"button\" data-v=\"15\">15 dB</button></div></div>\n"
-      "<div class=\"ctl stack\"><span>Restore level after this long below the limit</span><div class=\"seg\" id=\"segMtxRec\"><button type=\"button\" data-v=\"1\">1 min</button><button type=\"button\" data-v=\"2\">2 min</button><button type=\"button\" data-v=\"5\">5 min</button><button type=\"button\" data-v=\"10\">10 min</button></div></div>\n"
+"<div id=\"mtxLevels\">\n"
+"<label>Maximum reduction<input type=\"number\" inputmode=\"decimal\" data-level=\"max\" min=\"1\" max=\"20\" step=\"0.1\" required> dB</label>\n"
+"<label>Reduction per step<input type=\"number\" inputmode=\"decimal\" data-level=\"step\" min=\"0.1\" max=\"3\" step=\"0.1\" required> dB</label>\n"
+"<label>Restore per step<input type=\"number\" inputmode=\"decimal\" data-level=\"restore\" min=\"0.1\" max=\"3\" step=\"0.1\" required> dB</label>\n"
+"<label>Restore after<input type=\"number\" inputmode=\"decimal\" data-level=\"rec\" min=\"1\" max=\"15\" step=\"1\" required> min</label>\n"
+"<p class=\"note\">Maximum 1–20 dB. Each step is 0.1–3 dB, five seconds apart. Restore after 1–15 minutes below the warning range.</p>\n"
+"<button type=\"button\" class=\"btn primary wide\" id=\"applyLevels\">Apply levels</button></div>\n"
+
+
 
       "<details class=\"adv\"><summary>Advanced</summary>\n"
         "<p class=\"note\">Only if your MTX setup needs a different parameter. Leave empty to use the zone or output above.</p>\n"
@@ -4696,7 +4714,7 @@ const char PAGE[] PROGMEM =
     "<div class=\"schbtns\" id=\"wakeBtns\" hidden><button class=\"btn\" type=\"button\" data-wake=\"60\">Wake for 1 hour</button><button class=\"btn\" type=\"button\" data-wake=\"180\">Wake for 3 hours</button><button class=\"btn\" type=\"button\" data-wake=\"-1\">Stay on until I stop it</button><button class=\"btn\" type=\"button\" data-wake=\"0\" id=\"wakeEnd\" hidden>Back to the schedule</button></div>\n"
     "<div data-lock>\n"
     "<label class=\"check\"><input type=\"checkbox\" id=\"schOn\"> Use schedule</label>\n"
-    "<div id=\"schList\"></div>\n"
+"<div id=\"schWeek\"></div><button class=\"btn small\" type=\"button\" id=\"allEvents\">All events</button><div id=\"schList\"></div>\n"
     "<div class=\"schbtns\"><button class=\"btn\" id=\"schAdd\" type=\"button\">+ Add event</button><button class=\"btn primary\" id=\"schSave\" type=\"button\">Save schedule</button></div>\n"
     "</div>\n"
     "<h3>Next 14 days</h3>\n"
@@ -4841,7 +4859,9 @@ const char PAGE[] PROGMEM =
   "if(mtxOn){ $(\"mtxMsg\").textContent=m.msg||\"\"; if(document.activeElement!==$(\"mtxOn\")) $(\"mtxOn\").checked=!!m.on;\n"
     "if(document.activeElement!==$(\"mtxIp\")) $(\"mtxIp\").value=m.ip||\"\"; if(document.activeElement!==$(\"mtxAdr\")) $(\"mtxAdr\").value=m.adr||\"\";\n"
     "const nn=m.model?16:8; segFill(\"segMtxIdx\",Array.from({length:nn},(_,i)=>[i+1,String(i+1)]),m.idx,v=>set(\"mtxidx=\"+v,(m.tgt?\"Output \":\"Zone \")+v));\n"
-    "[[\"segMtxModel\",m.model],[\"segMtxTgt\",m.tgt],[\"segMtxStep\",m.step],[\"segMtxMax\",m.max],[\"segMtxRec\",m.rec]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v))); }\n"
+"$(\"mtxSummary\").textContent=(m.tgt?\"Output \":\"Zone \")+m.idx+\" · Max reduction \"+m.max+\" dB\";\n"
+"if(!levelsDirty) levelInputs.forEach(el=>{if(el!==document.activeElement)el.value=m[el.dataset.level];});\n"
+"[[\"segMtxModel\",m.model],[\"segMtxTgt\",m.tgt]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v))); }\n"
   "const x=st.mix||{}, kinds=MIXK.map((k,i)=>[i,k[1],k[0]]).filter(k=>P[k[2]]), anyMix=kinds.length>0; $(\"mixHead\").hidden=!anyMix; $(\"mixSet\").hidden=!anyMix;\n"
   "if(!anyMix) return;\n"
   "$(\"mixMsg\").textContent=x.msg||\"\"; if(document.activeElement!==$(\"mixOn\")) $(\"mixOn\").checked=!!x.on;\n"
@@ -4872,7 +4892,15 @@ const char PAGE[] PROGMEM =
 "$(\"mtxIpSave\").onclick=()=>setChecked(\"mtxip=\"+encodeURIComponent($(\"mtxIp\").value.trim()),\"MTX address saved\");\n"
 "$(\"mtxAdrSave\").onclick=()=>setChecked(\"mtxadr=\"+encodeURIComponent($(\"mtxAdr\").value.trim()),\"Saved\");\n"
 "$(\"mtxTest\").onclick=async()=>{ await set(\"mtxtest=1\",\"Checking…\"); setTimeout(()=>{ render(); toast(st&&st.mtx?st.mtx.msg:\"Not connected\"); },1800); };\n"
-"[[\"segMtxModel\",\"mtxmodel\",v=>v==1?\"MTX5-D\":\"MTX3\"],[\"segMtxTgt\",\"mtxtgt\",v=>v==1?\"Turns down an output\":\"Turns down a zone\"],[\"segMtxStep\",\"mtxstep\",v=>v+\" dB steps\"],[\"segMtxMax\",\"mtxmax\",v=>\"No more than \"+v+\" dB\"],[\"segMtxRec\",\"mtxrec\",v=>\"Back up after \"+v+\" min under\"]].forEach(([id,k,f])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.onclick=()=>set(k+\"=\"+b.dataset.v,f(b.dataset.v))));\n"
+"[[\"segMtxModel\",\"mtxmodel\",v=>v==1?\"MTX5-D\":\"MTX3\"],[\"segMtxTgt\",\"mtxtgt\",v=>v==1?\"Turns down an output\":\"Turns down a zone\"]].forEach(([id,k,f])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.onclick=()=>set(k+\"=\"+b.dataset.v,f(b.dataset.v))));\n"
+"let levelsDirty=false;\n"
+"const levelInputs=Array.from(document.querySelectorAll(\"#mtxLevels input\"));\n"
+"levelInputs.forEach(el=>el.oninput=()=>{levelsDirty=true;});\n"
+"$(\"applyLevels\").onclick=async()=>{\n"
+" if(levelInputs.some(el=>!el.reportValidity()))return;\n"
+" const params=levelInputs.map(el=>\"mtx\"+el.dataset.level+\"=\"+el.valueAsNumber).join(\"&\");\n"
+" if(await set(params,\"Levels applied\")) levelsDirty=false;\n"
+"};\n"
 "function safe(f){ try{ f(); }catch(e){ if(window.console) console.warn(e); } }   // one odd value never stops the rest of the page updating\n"
 "function render(){ safe(render2); }\n"
 "function render2(){\n"
@@ -5624,9 +5652,24 @@ const char PAGE[] PROGMEM =
 "function limOpts(sel,cur){ const L=[[255,\"Normal limit\"],[0,\"No limit alarm\"]]; for(let v=75;v<=110;v++) L.push([v,\"Limit \"+v+\" dB\"]);\n"
   "if(cur>=60&&cur<=125&&(cur<75||cur>110)) L.push([cur,\"Limit \"+cur+\" dB\"]);\n"
   "L.forEach(([v,t])=>{ const o=document.createElement(\"option\"); o.value=v; o.textContent=t; if(v===cur) o.selected=true; sel.appendChild(o); }); }\n"
-"function schDraw(){\n"
+"let agendaDay=null;\n"
+"$(\"allEvents\").onclick=()=>{agendaDay=null;schDraw();};\n"
+"function weekDraw(){\n"
+" const week=$(\"schWeek\");week.innerHTML=\"\";\n"
+" for(let j=0;j<7;j++){\n"
+" const dn=phoneToday()+j,b=document.createElement(\"button\");b.type=\"button\";\n"
+" b.textContent=SDAYS[(dn+4)%7]+\" \"+new Date(dn*86400000).getUTCDate();\n"
+" b.className=schRows.some(r=>evOnDay(r,dn))?\"busy\":\"\";\n"
+" b.setAttribute(\"aria-pressed\",String(agendaDay===dn));\n"
+" b.onclick=()=>{agendaDay=dn;schDraw();};week.appendChild(b);\n"
+" }\n"
+" $(\"allEvents\").classList.toggle(\"on\",agendaDay===null);\n"
+"}\n"
+"function schDraw(expand=-1){\n"
+" weekDraw();\n"
   "const box=$(\"schList\"); box.innerHTML=\"\";\n"
   "schRows.forEach((r,i)=>{\n"
+"if(agendaDay!==null&&!evOnDay(r,agendaDay)&&expand!==i)return;\n"
     "const row=document.createElement(\"div\"); row.className=\"schrow\";\n"
     "const sel=document.createElement(\"select\"); sel.className=\"sd\"; sel.setAttribute(\"aria-label\",\"When\");\n"
     "SORDER.forEach(d=>{ const o=document.createElement(\"option\"); o.value=d; o.textContent=\"Every \"+SDAYS[d]; if(!r.date&&d===r.d) o.selected=true; sel.appendChild(o); });\n"
@@ -5639,7 +5682,9 @@ const char PAGE[] PROGMEM =
     "const off=document.createElement(\"input\"); off.type=\"time\"; off.value=m2t(r.off); off.setAttribute(\"aria-label\",\"Off at\");\n"
     "const nm=document.createElement(\"input\"); nm.className=\"wide\"; nm.maxLength=20; nm.value=r.name||\"\"; nm.placeholder=\"e.g. Friday band\"; nm.setAttribute(\"aria-label\",\"Event name\");\n"
     "const lim=document.createElement(\"select\"); lim.className=\"wide\"; lim.setAttribute(\"aria-label\",\"Limit for this event\"); limOpts(lim,r.lim);\n"
-    "const ch=()=>{ schDirty=true; calDraw(); };\n"
+"const item=document.createElement(\"details\"),summary=document.createElement(\"summary\");item.open=i===expand;\n"
+"const brief=()=>{summary.textContent=(r.name||\"Event\")+\" · \"+(r.date?ymdIso(r.date):\"Every \"+SDAYS[r.d])+\" · \"+(r.on<0||r.off<0?\"Set times\":t12(r.on)+\" – \"+t12(r.off)+(r.off<r.on?\" (+1 day)\":\"\"))+\" · \"+(r.lim===255?\"Normal limit\":r.lim?r.lim+\" dB\":\"No limit\");};\n"
+"brief();const ch=()=>{schDirty=true;brief();weekDraw();calDraw();};\n"
     "sel.onchange=()=>{ if(sel.value===\"date\"){ dt.hidden=false; if(!r.date){ r.date=dayYmd(phoneToday()); dt.value=ymdIso(r.date); } } else { r.date=0; r.d=+sel.value; dt.hidden=true; } ch(); };\n"
     "dt.onchange=()=>{ const p=/^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(dt.value); r.date=p?+(p[1]+p[2]+p[3]):-1; ch(); };\n"
     "on.onchange=()=>{ r.on=t2m(on.value); ch(); };\n"
@@ -5649,7 +5694,7 @@ const char PAGE[] PROGMEM =
     "x.onclick=()=>{ schRows.splice(i,1); schDirty=true; schDraw(); };\n"
 "const head=document.createElement(\"div\"); head.className=\"schhead\"; head.append(sel,x);\n"
 "const field=(caption,control)=>{ const label=document.createElement(\"label\"); label.className=control.className; label.append(caption,control); return label; };\n"
-"row.append(head,dt,field(onL,on),field(to,off),field(\"Event name (optional)\",nm),field(\"Limit alarm\",lim)); box.appendChild(row);\n"
+"row.append(head,dt,field(onL,on),field(to,off),field(\"Event name (optional)\",nm),field(\"Limit alarm\",lim)); item.append(summary,row);box.appendChild(item);\n"
   "});\n"
   "$(\"schAdd\").disabled = schRows.length>=24;\n"
   "calDraw();\n"
@@ -5685,9 +5730,9 @@ const char PAGE[] PROGMEM =
   "document.querySelectorAll(\"[data-wake]\").forEach(b=>{ if(b.dataset.wake!==\"0\") b.hidden=!st.clk&&b.dataset.wake!==\"-1\"; });\n"
   "$(\"schClock\").textContent = st.clk ? \"Meter clock: \"+st.clock+\". Set from the internet on the venue's WiFi, and by this phone.\" : \"The meter doesn't know the time yet. It gets it from the internet on the venue's WiFi, or from this phone.\";\n"
 "}\n"
-"$(\"schAdd\").onclick=()=>{ if(!schRows) schRows=[]; const last=schRows[schRows.length-1]; schRows.push(last&&!last.date?{d:(last.d+1)%7,date:0,on:last.on,off:last.off,lim:last.lim,name:\"\"}:{d:5,date:0,on:1110,off:120,lim:255,name:\"\"}); schDirty=true; schDraw(); };\n"
+"$(\"schAdd\").onclick=()=>{ if(!schRows) schRows=[]; const last=schRows[schRows.length-1]; schRows.push(last&&!last.date?{d:(last.d+1)%7,date:0,on:last.on,off:last.off,lim:last.lim,name:\"\"}:{d:5,date:0,on:1110,off:120,lim:255,name:\"\"}); if(agendaDay!==null)schRows[schRows.length-1].date=dayYmd(agendaDay); schDirty=true; schDraw(schRows.length-1); };\n"
 "$(\"schSave\").onclick=async()=>{\n"
-  "for(const r of schRows){ if(r.on<0||r.off<0){ toast(\"Fill in every time\"); return; } if(r.on===r.off){ toast(\"On and off can't be the same time\"); return; } if(r.date<0){ toast(\"Pick a date for every dated event\"); return; } }\n"
+  "for(const r of schRows){ if(r.on<0||r.off<0||r.on===r.off||r.date<0){agendaDay=null;schDraw(schRows.indexOf(r));} if(r.on<0||r.off<0){ toast(\"Fill in every time\"); return; } if(r.on===r.off){ toast(\"On and off can't be the same time\"); return; } if(r.date<0){ toast(\"Pick a date for every dated event\"); return; } }\n"
   "const today=phoneToday(); schRows=schRows.filter(r=>!r.date||ymdDay(r.date)>=today-1);\n"
   "const q=schRows.map(r=>(r.date||r.d)+\",\"+r.on+\",\"+r.off+\",\"+r.lim+\",\"+cleanName(r.name)).join(\";\");\n"
   "schDirty=false;\n"
@@ -6298,7 +6343,7 @@ static void jnum(String& s, const char* key, bool valid, float v) {
 extern MtxCfg mtxPend; extern volatile bool mtxPendSet; extern volatile uint32_t mtxPendSeq; MtxCfg mtxCfgNow(); void mtxSaveCfg(const MtxCfg& c);
 extern MixCfg mixPend; extern volatile bool mixPendSet; extern volatile uint32_t mixPendSeq; MixCfg mixCfgNow(); void mixSaveCfg(const MixCfg& c);
 String pluginsJson(); bool licenceValid(const char* plugId, const String& code); int pluginIndex(const String& id);
-void pluginsLoad(); void mtxSave(); extern bool mtxOn; extern String mtxIp; extern uint8_t mtxModel, mtxTarget, mtxIdx, mtxStepDb, mtxMaxCutDb, mtxRecMin;
+void pluginsLoad(); void mtxSave(); extern bool mtxOn; extern String mtxIp; extern uint8_t mtxModel, mtxTarget, mtxIdx, mtxStep10, mtxMax10, mtxRecMin;
 extern String mtxAddrCustom; extern volatile bool mtxTestReq, mtxReconnect; extern bool plugOn[8];
 void mixSave(); extern bool mixOn; extern uint8_t mixKind, mixTgt, mixIdx, mixStepDb, mixMaxCutDb, mixRecMin, mixMidiCh;
 extern String mixIp, mixName, mixUser, mixPin, mixAdr; extern volatile bool mixTestReq, mixReconnect; int mixTgtCount(uint8_t k, uint8_t t);
@@ -6450,7 +6495,7 @@ void sendState() {
 
 // Settings lock: these need the PIN when the meter is locked. Weighting, response, Reset MAX + Leq and markers don't.
 const char* const PROTECTED_ARGS[] = {"stgOn", "bright", "amber", "red", "cal", "cal94", "fcalback", "wifi", "limOn", "limDb", "limWin", "limW", "limAmb", "autoupd", "wake", "venSave", "venUse", "venDel", "venOff",
-                                      "ss", "sssecs", "ssmode", "sswake", "apname", "apdefault", "wifiauto", "newlog", "lockset", "lockoff", "factory", "restart", "sch", "schon", "alon", "altopic", "alhold", "alrep", "alback", "altest", "alnew", "mtxon", "mtxip", "mtxmodel", "mtxtgt", "mtxidx", "mtxstep", "mtxmax", "mtxrec", "mtxadr", "mixon", "mixkind", "mixip", "mixtgt", "mixidx", "mixstep", "mixmax", "mixrec", "mixch", "mixname", "mixuser", "mixpin", "mixadr"};
+                                      "ss", "sssecs", "ssmode", "sswake", "apname", "apdefault", "wifiauto", "newlog", "lockset", "lockoff", "factory", "restart", "sch", "schon", "alon", "altopic", "alhold", "alrep", "alback", "altest", "alnew", "mtxon", "mtxip", "mtxmodel", "mtxtgt", "mtxidx", "mtxrestore", "mtxstep", "mtxmax", "mtxrec", "mtxadr", "mixon", "mixkind", "mixip", "mixtgt", "mixidx", "mixstep", "mixmax", "mixrec", "mixch", "mixname", "mixuser", "mixpin", "mixadr"};
 int verCmp(const String& a, const String& b) {   // compares "1.0.10" with "1.0.9" the right way
   int pa[3] = {0, 0, 0}, pb[3] = {0, 0, 0};
   sscanf(a.c_str(), "%d.%d.%d", &pa[0], &pa[1], &pa[2]); sscanf(b.c_str(), "%d.%d.%d", &pb[0], &pb[1], &pb[2]);
@@ -6540,9 +6585,18 @@ void handleSet() {
     if (server.hasArg("mtxmodel")) { n.model = server.arg("mtxmodel") == "1" ? 1 : 0; ch = true; }
     if (server.hasArg("mtxtgt")) { n.tgt = server.arg("mtxtgt") == "1" ? 1 : 0; ch = true; }
     if (server.hasArg("mtxidx")) { n.idx = constrain(server.arg("mtxidx").toInt(), 1, 16); ch = true; }
-    if (server.hasArg("mtxstep")) { n.step = constrain(server.arg("mtxstep").toInt(), 1, 3); ch = true; }
-    if (server.hasArg("mtxmax")) { n.max = constrain(server.arg("mtxmax").toInt(), 3, 20); ch = true; }
-    if (server.hasArg("mtxrec")) { n.rec = constrain(server.arg("mtxrec").toInt(), 1, 15); ch = true; }
+    auto readLevel = [&](const char* key, uint8_t& out, int lo, int hi, int scale) {
+      if (!server.hasArg(key)) return true;
+      float v;
+      if (!parseNum(server.arg(key), v) || !isfinite(v) || v*scale < lo || v*scale > hi || fabsf(v*scale-roundf(v*scale)) > 0.0001f) return false;
+      out = (uint8_t)roundf(v*scale); ch = true; return true;
+    };
+    if (!readLevel("mtxstep", n.step, 1, 30, 10) || !readLevel("mtxmax", n.max, 10, 200, 10) ||
+        !readLevel("mtxrestore", n.restore, 1, 30, 10) || !readLevel("mtxrec", n.rec, 1, 15, 1)) {
+      server.send(400, "text/plain", "Invalid MTX level or recovery time"); return;
+    }
+
+
     if (server.hasArg("mtxadr")) { String v = server.arg("mtxadr"); v.trim(); if (v.length() > 80 || hasCtrlOrSpace(v)) { server.send(400, "text/plain", "That address doesn't look right"); return; } n.adr = v; ch = true; }
     if (ch) { mtxPend = n; mtxPendSet = true; mtxPendSeq++; mtxSaveCfg(n); }
     if (server.hasArg("mtxtest")) mtxTestReq = true;
@@ -6818,7 +6872,7 @@ bool pluginActive(const char* id) { int i = pluginIndex(id); return i >= 0 && pl
 bool mtxOn = false; String mtxIp = ""; uint8_t mtxModel = 0;   // 0 MTX3, 1 MTX5-D
 uint8_t mtxTarget = 0;                       // 0 zone, 1 output
 uint8_t mtxIdx = 1;                          // zone / output number (1-based)
-uint8_t mtxStepDb = 1, mtxMaxCutDb = 6, mtxRecMin = 2;
+uint8_t mtxStep10 = 10, mtxMax10 = 60, mtxRestore10 = 10, mtxRecMin = 2;
 String mtxAddrCustom = "";                   // advanced: a full address to use instead
 volatile int mtxConn = 0;                    // 0 off, 1 connecting, 2 connected, 3 can't reach
 volatile int mtxBase = -32768, mtxCut = 0;   // starting level (dB x100) and how far it's cut (dB x100)
@@ -6826,8 +6880,8 @@ volatile int mtxLast = -32768;               // last level the meter set or read
 char mtxMsg[140] = "Off";
 void mtxSetMsg(const String& m) { strlcpy(mtxMsg, m.c_str(), sizeof(mtxMsg)); }
 MtxCfg mtxPend; volatile bool mtxPendSet = false; volatile uint32_t mtxPendSeq = 0;
-MtxCfg mtxCfgNow() { MtxCfg c; c.on = mtxOn; c.model = mtxModel; c.tgt = mtxTarget; c.idx = mtxIdx; c.step = mtxStepDb; c.max = mtxMaxCutDb; c.rec = mtxRecMin; c.ip = mtxIp; c.adr = mtxAddrCustom; return c; }
-void mtxCfgApply(const MtxCfg& c) { mtxOn = c.on; mtxModel = c.model; mtxTarget = c.tgt; mtxIdx = c.idx; mtxStepDb = c.step; mtxMaxCutDb = c.max; mtxRecMin = c.rec; mtxIp = c.ip; mtxAddrCustom = c.adr; }
+MtxCfg mtxCfgNow() { MtxCfg c; c.on = mtxOn; c.model = mtxModel; c.tgt = mtxTarget; c.idx = mtxIdx; c.step = mtxStep10; c.max = mtxMax10; c.restore = mtxRestore10; c.rec = mtxRecMin; c.ip = mtxIp; c.adr = mtxAddrCustom; return c; }
+void mtxCfgApply(const MtxCfg& c) { mtxOn = c.on; mtxModel = c.model; mtxTarget = c.tgt; mtxIdx = c.idx; mtxStep10 = c.step; mtxMax10 = c.max; mtxRestore10 = c.restore; mtxRecMin = c.rec; mtxIp = c.ip; mtxAddrCustom = c.adr; }
 bool mtxSameZone(const MtxCfg& a, const MtxCfg& b) { return a.on == b.on && a.model == b.model && a.tgt == b.tgt && a.idx == b.idx && a.ip == b.ip && a.adr == b.adr; }
 volatile bool mtxTestReq = false, mtxReconnect = false;
 void mtxNotify(const String& l);
@@ -6925,9 +6979,9 @@ void mtxTask(void*) {
     int st = plugLimState();                                                      // 0 fine, 1 near, 2 over
     if (st == 2) underSince = 0; else if (st == 0 && !underSince) underSince = now; else if (st == 1) underSince = 0;
     int want2 = mtxCut;
-    if (mtxCut > mtxMaxCutDb * 100) want2 = mtxMaxCutDb * 100;                 // the most-cut setting was lowered
-    else if (st == 2 && now - lastStep >= 5000 && mtxCut < mtxMaxCutDb * 100) want2 = min(mtxCut + mtxStepDb * 100, mtxMaxCutDb * 100);
-    if (st == 0 && mtxCut > 0 && underSince && now - underSince >= (uint32_t)mtxRecMin * 60000UL && now - lastStep >= 5000) want2 = max(0, mtxCut - mtxStepDb * 100);
+    if (mtxCut > mtxMax10 * 10) want2 = mtxMax10 * 10;                 // the most-cut setting was lowered
+    else if (st == 2 && now - lastStep >= 5000 && mtxCut < mtxMax10 * 10) want2 = min(mtxCut + mtxStep10 * 10, mtxMax10 * 10);
+    else if (st == 0 && mtxCut > 0 && underSince && now - underSince >= (uint32_t)mtxRecMin * 60000UL && now - lastStep >= 5000) want2 = max(0, mtxCut - mtxRestore10 * 10);
     if (want2 != mtxCut) {
       int lvl = mtxBase - want2; String r; int prev = mtxLast; mtxLast = lvl;  // set first: the MTX's NOTIFY can arrive before its OK
       if (mtxCmd(c, "set " + mtxAddr() + " 0 0 " + String(lvl), r, "set")) { mtxCut = want2; lastStep = now; } else mtxLast = prev;
@@ -7252,19 +7306,22 @@ String mixJson() {                            // called from pluginsJson, which 
 void mtxLoad() {
   mtxOn = prefs.getBool("mtxOn", false); mtxIp = prefs.getString("mtxIp", ""); mtxModel = prefs.getUChar("mtxMod", 0);
   mtxTarget = prefs.getUChar("mtxTgt", 0); mtxIdx = prefs.getUChar("mtxIdx", 1);
-  mtxStepDb = prefs.getUChar("mtxStep", 1); mtxMaxCutDb = prefs.getUChar("mtxMax", 6); mtxRecMin = prefs.getUChar("mtxRec", 2);
+  mtxStep10 = prefs.getUChar("mtxStep10", prefs.getUChar("mtxStep", 1)*10);
+  mtxMax10 = prefs.getUChar("mtxMax10", prefs.getUChar("mtxMax", 6)*10);
+  mtxRestore10 = prefs.getUChar("mtxRestore10", mtxStep10);
+  mtxRecMin = prefs.getUChar("mtxRec", 2);
   mtxAddrCustom = prefs.getString("mtxAdr", "");
 }
 void mtxSaveCfg(const MtxCfg& c) {
   prefs.putBool("mtxOn", c.on); prefs.putString("mtxIp", c.ip); prefs.putUChar("mtxMod", c.model);
   prefs.putUChar("mtxTgt", c.tgt); prefs.putUChar("mtxIdx", c.idx);
-  prefs.putUChar("mtxStep", c.step); prefs.putUChar("mtxMax", c.max); prefs.putUChar("mtxRec", c.rec);
+  prefs.putUChar("mtxStep10", c.step); prefs.putUChar("mtxMax10", c.max); prefs.putUChar("mtxRec", c.rec); prefs.putUChar("mtxRestore10", c.restore);
   prefs.putString("mtxAdr", c.adr);
 }
 void mtxSave() {
   prefs.putBool("mtxOn", mtxOn); prefs.putString("mtxIp", mtxIp); prefs.putUChar("mtxMod", mtxModel);
   prefs.putUChar("mtxTgt", mtxTarget); prefs.putUChar("mtxIdx", mtxIdx);
-  prefs.putUChar("mtxStep", mtxStepDb); prefs.putUChar("mtxMax", mtxMaxCutDb); prefs.putUChar("mtxRec", mtxRecMin);
+  prefs.putUChar("mtxStep10", mtxStep10); prefs.putUChar("mtxMax10", mtxMax10); prefs.putUChar("mtxRec", mtxRecMin); prefs.putUChar("mtxRestore10", mtxRestore10);
   prefs.putString("mtxAdr", mtxAddrCustom);
 }
 String pluginsJson() {
@@ -7274,7 +7331,7 @@ String pluginsJson() {
   for (int i = 0; i < NUM_PLUGINS; i++) { if (i) s += ","; s += "\""; s += PLUGINS[i].id; s += "\":"; s += plugOn[i] ? "true" : "false"; }
   s += "},\"mtx\":{\"on\":"; s += t.on ? "true" : "false";
   s += ",\"ip\":\"" + jsonEsc(t.ip) + "\",\"model\":" + String(t.model) + ",\"tgt\":" + String(t.tgt) + ",\"idx\":" + String(t.idx);
-  s += ",\"step\":" + String(t.step) + ",\"max\":" + String(t.max) + ",\"rec\":" + String(t.rec);
+  s += ",\"step\":" + String(t.step/10.0f, 1) + ",\"max\":" + String(t.max/10.0f, 1) + ",\"restore\":" + String(t.restore/10.0f, 1) + ",\"rec\":" + String(t.rec);
   s += ",\"adr\":\"" + jsonEsc(t.adr) + "\",\"conn\":" + String((int)mtxConn) + ",\"cut\":" + String(mtxCut / 100.0f, 1);
   s += ",\"msg\":\"" + jsonEsc(mtxMsg) + "\"},";
   s += mixJson();
