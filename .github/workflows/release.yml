@@ -82,8 +82,9 @@ jobs:
           grep -q "POCKETSPL-FW PS-1 $VER" "site/fw/PocketSPL-$VER.bin"
           grep -q "POCKETSPL-FLASH 8MB;" "site/fw/PocketSPL-$VER.bin"
 
-          NOTES=""
-          [ -f firmware/NOTES.txt ] && NOTES=$(cat firmware/NOTES.txt)
+          # The Software page already displays the version. Send just its summary.
+          NOTES=$(head -n 1 firmware/NOTES.txt)
+          NOTES=${NOTES#"v$VER - "}
           jq -n --arg v "$VER" --arg n "$NOTES" \
             --arg u "fw/PocketSPL-$VER.bin" --argjson s $(stat -c%s "site/fw/PocketSPL-$VER.bin") \
             '{version:$v, notes:$n, url:$u, size:$s}' > site/latest.json
@@ -138,7 +139,7 @@ jobs:
           OLD=$(curl -fsS --retry 3 "$SITE/versions.json?r=$GITHUB_RUN_ID" | jq -e 'del(.meter[].url4, .meter[].size4)')
           cp "site/fw/PocketSPL-$VER.bin" "site/fw/arc/PocketSPL-$VER-8mb.bin"
           cp "site/fw/Sign-$SVER.bin" "site/fw/arc/Sign-$SVER.bin"
-          MN=$(grep -m1 "^v$VER " firmware/NOTES.txt | sed "s/^v$VER - //" || true)
+          MN="$NOTES"
           NEW=$(echo "$OLD" | jq --arg v "$VER" --arg n "$MN" --argjson s8 $(stat -c%s "site/fw/arc/PocketSPL-$VER-8mb.bin") \
                --arg sv "$SVER" --arg sn "$SNOTE" --argjson ss $(stat -c%s "site/fw/arc/Sign-$SVER.bin") \
             '.meter=([{v:$v,notes:$n,url8:("fw/arc/PocketSPL-"+$v+"-8mb.bin"),size8:$s8}]+[.meter[]|select(.v!=$v)])[:12]
