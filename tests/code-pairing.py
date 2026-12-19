@@ -12,7 +12,21 @@ code=r'''
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
-using String=std::string;
+#include <cstring>
+struct String:std::string {
+ using std::string::string;
+ String(const std::string& x):std::string(x){}
+ int indexOf(String x)const{return find(x)==npos?-1:(int)find(x);}
+ bool concat(String x){append(x);return true;}
+ void replace(String a,String b){auto i=find(a);if(i!=npos)std::string::replace(i,a.size(),b);}
+};
+struct IPAddress { int i;IPAddress(int n):i(n){} String toString(){return std::to_string(i);} };
+struct Sign {char sn[16];int ip;uint32_t at;} signsSeen[2]={};
+String removedSigns;
+struct Store {String saved;bool fail=false;
+ size_t putString(String,String value){if(fail)return 0;saved=value;return saved.length();}
+ bool remove(String){saved="";return true;}
+} prefs;
 uint32_t clockMs=UINT32_MAX-3000;
 uint32_t millis(){return clockMs;}
 unsigned long esp_random(){static unsigned long n=42;return n++;}
@@ -64,6 +78,19 @@ int main(){
  enter(handle,"123456");assert(server.status==409);
  clockMs+=17000;
  enter(invitations[1].handle,"123456");assert(server.status==409);
+ signsSeen[0]={"SIGN-1",1,millis()};signsSeen[1]={"SIGN-10",2,millis()};
+ server.args={{"sn","SIGN-1"},{"ip","1"}};
+ unlock=false;removeSign();assert(server.status==403 && !isRemoved("SIGN-1"));
+ unlock=true;server.args["ip"]="2";removeSign();assert(server.status==409);
+ server.args["ip"]="1";prefs.fail=true;removeSign();assert(server.status==500 && signsSeen[0].sn[0]);
+ prefs.fail=false;removeSign();assert(server.status==200 && !signsSeen[0].sn[0]);
+ removedSigns="";removedSigns=prefs.saved;
+ assert(isRemoved("SIGN-1") && !isRemoved("SIGN-10") && signsSeen[1].sn[0]);
+ assert(markRemoved("SIGN-10",true));
+ hello(1);enter(invitations[0].handle,"654321");hello(1);hello(1,"wrong");assert(isRemoved("SIGN-1"));
+ enter(invitations[0].handle,"123456");hello(1);hello(1,"paired");
+ assert(!isRemoved("SIGN-1") && isRemoved("SIGN-10"));
+ puts("Removal, wrong IP, PIN, write failure, persistence, isolation and code re-pair passed");
  puts("Two screens, PIN, code routing, retry, rollover, lockout, pairing and expiry passed");
 }
 '''

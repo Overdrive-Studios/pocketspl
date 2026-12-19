@@ -14,7 +14,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.9"
+#define SIGN_VERSION "2.1.10"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -103,6 +103,7 @@ bool swapRun = false;                            // this start is the one-off "s
 const int BTN_UP = 6, BTN_DOWN = 7;            // WIFI SETUP, BRIGHTNESS (pressed = LOW)
 char AP_NAME[11] = "SPL-000000";
 String pairedId, signHost;
+bool unlinked=false;
 bool validPair(const String& id) {
   if (id.length() != 12) return false;
   for (int i=0; i<12; ++i) if (!isxdigit((unsigned char)id[i])) return false;
@@ -223,6 +224,16 @@ bool getLive(IPAddress ip, String& body, uint16_t timeout) {
   if (haveMeter) path += String("sign=") + serialNo + "&v=" SIGN_VERSION "&k=" + updKey;
   if (!http.begin(tcp, ip.toString(), 80, path)) return false;
   int code = http.GET();
+  if (code==410 && haveMeter && ip==meterIp) {
+    String reply;
+    if (readSmallResponse(http,reply) && reply.startsWith("removed:") &&
+        validPair(reply.substring(8)) && (!pairedId.length() || reply.substring(8)==pairedId)) {
+      // A single persistent state keeps a removed screen out of automatic discovery.
+      prefs.putString("pair","OFF");
+      unlinked=true; pairedId=""; haveMeter=false;
+      snprintf(updKey,sizeof(updKey),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
+    }
+  }
   bool ok = code == 200;
   if (ok) ok = readSmallResponse(http, body);
   wrongMeter = pairedId.length() && (code == 409 || (ok && !acceptsMeter(pairedId, body)));
@@ -373,6 +384,7 @@ void setupPage() {
   p += F("'><label>WiFi password</label><input name=pass type=password placeholder='(unchanged if left blank)'>"
          "<h2>Screen pairing</h2><p>This screen: ");
   p += htmlEsc(serialNo) + " (" + AP_NAME + ")</p>";
+  if(unlinked) p += F("<p>This screen was removed. Save WiFi with the ID blank, then tap WIFI to pair by code.</p>");
   p += F("<label>Meter pairing ID</label><input name=pair autocomplete=off autocapitalize=characters placeholder='12 characters' value='");
   p += htmlEsc(pairedId);
   p += F("'><p class=n>For one-phone pairing, leave this blank on first setup. Save and restart, then tap WIFI once and enter the code in the meter app under Settings &gt; Software &gt; Stage signs. Existing pairings stay in place until changed.</p>");
@@ -395,6 +407,9 @@ void savePage() {
   if (!web.hasArg("pair") || (id.length() && !validPair(id)) ||
       (!id.length() && pairedId.length() && web.arg("unpair") != "1")) {
     web.send(400,"text/plain","Enter the 12-character meter pairing ID or confirm clearing the pairing."); return;
+  }
+  if (unlinked && id.length()) {
+    web.send(400,"text/plain","Use the six-digit code to pair this removed screen. Leave the manual ID blank when changing WiFi."); return;
   }
   if (id != pairedId) {
     if (id.length()) prefs.putString("pair",id);
@@ -695,7 +710,7 @@ void servicePair(){
      (target!=previous && prefs.putString("pair",target)!=target.length())){
     pairedId=previous; postInvite(i,"failed"); closePair("FAILED"); return;
   }
-  meterSet="";prefs.remove("meter");
+  unlinked=false; meterSet="";prefs.remove("meter");
   snprintf(updKey,sizeof(updKey),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
   postInvite(i,"paired");
   closePair("PAIRED");
@@ -749,7 +764,8 @@ void setup() {
   pinMode(BTN_UP, INPUT_PULLUP); pinMode(BTN_DOWN, INPUT_PULLUP);
   prefs.begin("sign", false);
   pairedId = prefs.getString("pair", "");
-  if (!pairedId.length() && prefs.isKey("pair")) pairedId = "INVALID"; // never auto-select on a failed read
+  if (pairedId=="OFF") { unlinked=true; pairedId=""; }
+  else if (!pairedId.length() && prefs.isKey("pair")) pairedId = "INVALID"; // never auto-select on a failed read
   snprintf(AP_NAME, sizeof(AP_NAME), "SPL-%06lX", (unsigned long)((ESP.getEfuseMac() >> 24) & 0xFFFFFF));
   signHost = "pocketspl-sign-" + chipId(); signHost.toLowerCase();
   wSsid = prefs.getString("ssid", ""); wPass = prefs.getString("pass", ""); meterSet = prefs.getString("meter", "");
@@ -919,7 +935,8 @@ void loop() {
     haveMeter = false; mdnsUp = false; lastFindAt = 0;
   } else {
     if (!mdnsUp) { MDNS.end(); mdnsUp = MDNS.begin(signHost.c_str()); }
-    if (!haveMeter) {
+    if (unlinked) { show=S_PAIR; haveLevel=false; held=-1; }
+    else if (!haveMeter) {
       if (show == S_WIFI) show = S_FIND;
       if (now - lastFindAt > 3000 || !lastFindAt) {
         paint();

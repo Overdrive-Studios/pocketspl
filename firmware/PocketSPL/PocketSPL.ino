@@ -165,7 +165,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.4"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.5"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -201,6 +201,7 @@ struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr
 struct ScreenInvite;
 struct SignSeen { char sn[16]; char v[12]; char k[17]; uint32_t ip; uint32_t at; };   // k: the sign's update key   // stage signs reading this meter
 SignSeen signsSeen[6];
+String removedSigns;
 struct Peer { char name[34]; char host[40]; uint32_t ip; uint32_t at; };   // other meters on the same WiFi
 Peer peers[16]; int peerN = 0;
 mdns_search_once_t* peerQ = nullptr; uint32_t peerAt = 0;
@@ -5373,7 +5374,21 @@ const char PAGE[] PROGMEM =
     "const newer=signInfo && verCmp(signInfo.version,g.v)>0;\n"
     "if(newer && g.ago<=20){ const b=document.createElement(\"button\"); b.className=\"btn wide primary\"; b.type=\"button\";\n"
       "b.textContent=signBusy===g.sn?\"Updating…\":\"Update \"+g.sn+\" to v\"+signInfo.version; b.disabled=!!signBusy; b.onclick=()=>updateSign(g); box.appendChild(b); }\n"
-  "}); }\n"
+"    const del=document.createElement(\"button\"); del.className=\"btn wide\"; del.type=\"button\";\n"
+"    del.textContent=\"Remove sign\";del.setAttribute(\"aria-label\",\"Remove sign \"+g.sn);\n"
+"    del.disabled=!!signBusy;del.onclick=()=>removeScreen(g);box.appendChild(del);\n"
+"  }); }\n"
+"async function removeScreen(g){\n"
+"  if(signBusy || !confirm(\"Remove \"+g.sn+\" from \"+(st.net?.apname||\"this meter\")+\"? WiFi settings stay saved. Pair again using the screen code.\"))return;\n"
+"  signBusy=g.sn;signKey=\"\";renderSigns();\n"
+"  try{\n"
+"    const r=await fetch(\"/api/removesign\",{method:\"POST\",cache:\"no-store\",body:new URLSearchParams({sn:g.sn,ip:g.ip,pin:getPin()})});\n"
+"    const msg=await r.text();\n"
+"    if(r.ok)st.signs=st.signs.filter(x=>x.sn!==g.sn);\n"
+"    signMsg(msg,!r.ok);\n"
+"  }catch(e){signMsg(\"Connection lost. Refresh to check the sign list.\",true);}\n"
+"  finally{signBusy=\"\";signKey=\"\";renderSigns();}\n"
+"}\n"
 "function signMsg(t,bad){ const m=$(\"signMsg\"); m.hidden=!t; m.textContent=t||\"\"; m.style.color=bad?\"var(--red,#e33)\":\"\"; }\n"
 "async function updateSign(g){ if(signBusy||!signInfo) return; signBusy=g.sn; signKey=\"\"; renderSigns();\n"
   "try{ signMsg(\"Downloading the sign update…\");\n"
@@ -8590,6 +8605,36 @@ void addInvitations(String& s) {
   }
   s += "]";
 }
+bool isRemoved(const String& sn) {
+  return removedSigns.indexOf(String("|")+sn+"|")>=0;
+}
+bool markRemoved(const String& sn,bool remove) {
+  if (!tokenOk(sn,15,false)) return false;
+  if (isRemoved(sn)==remove) return true;
+  String next=removedSigns;
+  if (remove) {
+    if (!next.concat("|") || !next.concat(sn) || !next.concat("|")) return false;
+  } else next.replace(String("|")+sn+"|","");
+  if (next.length()>3000 || (next.length() && prefs.putString("removedSigns",next)!=next.length()) ||
+      (!next.length() && !prefs.remove("removedSigns"))) return false;
+  removedSigns=next;
+  return true;
+}
+void removeSign() {
+  if (rejectCrossSite()) return;
+  server.sendHeader("Cache-Control","no-store");
+  if (!pinOk()) { server.send(403,"text/plain","Unlock settings first.");return; }
+  const String sn=server.arg("sn");
+  for(auto& screen:signsSeen) {
+    if (!screen.sn[0] || sn!=screen.sn) continue;
+    if (server.arg("ip")!=IPAddress(screen.ip).toString() || millis()-screen.at>=600000U) break;
+    if(!markRemoved(sn,true)){server.send(500,"text/plain","Could not save removal. Try again.");return;}
+    memset(&screen,0,sizeof(screen));
+    for(auto& row:invitations) if(row.sn==sn)row=ScreenInvite{};
+    server.send(200,"text/plain","Removed "+sn+". Tap WIFI on the screen to pair it again.");return;
+  }
+  server.send(409,"text/plain","Screen details changed. Refresh and try again.");
+}
 void signInvitation() {
   if (rejectCrossSite()) return;
   server.sendHeader("Cache-Control","no-store");
@@ -8615,6 +8660,9 @@ void signInvitation() {
   row.seen=millis();
   String result=server.arg("result");
   if (result=="cancel") {row=ScreenInvite{};server.send(200,"text/plain","closed");return;}
+  if (result=="paired" && (row.status!="checking" || !markRemoved(sn,false))) {
+    row.status="failed"; row.code=""; server.send(409,"text/plain","Pair again");return;
+  }
   if (result=="paired" || result=="wrong" || result=="failed" || result=="locked") {
     row.status=result; row.code="";
   }
@@ -8654,6 +8702,10 @@ void handleLive() {
     server.send(409, "text/plain", "Meter ID mismatch"); return;
   }
   if (server.hasArg("sign") && rejectCrossSite()) return;
+  if (server.hasArg("sign") && isRemoved(server.arg("sign"))) {
+    server.sendHeader("Cache-Control","no-store");
+    server.send(410,"text/plain","removed:"+licenceId());return;
+  }
   if (server.hasArg("sign")) noteSign(server.arg("sign"), server.arg("v"), server.arg("k"), server.client().remoteIP());
   lastAppAt = millis();                    // a stage screen counts as the app: keeps the meter's own WiFi on
   takeSnapshot();
@@ -8792,6 +8844,7 @@ void startServer() {
     server.on("/api/live", handleLive);
     server.on("/api/signlive", handleLive);
     server.on("/api/signinvite", HTTP_POST, signInvitation);
+    server.on("/api/removesign", HTTP_POST, removeSign);
     server.on("/api/pairscreen", HTTP_POST, submitSignCode);
     server.on("/api/signkey", handleSignKey);
     server.on("/stage", handleStage);
@@ -12243,6 +12296,7 @@ void setup() {
   pinMode(PIN_BTN, INPUT_PULLDOWN);
 
   prefs.begin("pocketspl", false);
+  removedSigns=prefs.getString("removedSigns","");
   wMode = constrain(prefs.getUChar("w", W_A), 0, 2);
   rMode = constrain(prefs.getUChar("r", R_FAST), 0, NUM_R - 1); if (rMode == R_RTA) rMode = R_FAST;   // RTA removed
   calOffset = prefs.getFloat("cal", DEFAULT_CAL_OFFSET);
