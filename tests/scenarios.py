@@ -382,6 +382,21 @@ int main(){
   takeReading(R"({"now":99})");assert(show==S_NOSIG);
   takeReading(R"({"now":99,"amb":98,"red":90})");assert(show==S_NOSIG);
   takeReading(R"({"now":nan,"amb":90,"red":98})");assert(!haveLevel);
+  for (int i=0;i<600;i++) {
+    nowMs+=100;
+    takeReading(i%2 ? R"({"now":63,"amb":90,"red":98})" : R"({"now":64,"amb":90,"red":98})");
+    if (i>=5) assert(displayDb==63.5f && lroundf(displayDb)==64);
+  }
+  for (int i=0;i<6;i++) { nowMs+=100; takeReading(R"({"now":63,"amb":90,"red":98})"); }
+  assert(displayDb==63);
+  nowMs+=100;takeReading(R"({"now":65,"amb":90,"red":98})");assert(displayDb==65);
+  nowMs+=100;takeReading(R"({"now":99,"amb":90,"red":98})");assert(displayDb==99 && held==2);
+  nowMs+=600;takeReading(R"({"now":62,"amb":63,"red":64})");assert(displayDb==62);
+  nowMs+=100;takeReading(R"({"now":64,"amb":63,"red":64})");assert(held==2);
+  nowMs+=600;takeReading(R"({"now":63.2,"amb":63,"red":64})");
+  nowMs+=100;takeReading(R"({"now":63.8,"amb":63,"red":64})");
+  assert(displayDb==63.5f);
+  puts("Six-reading display average, 600 alternating samples, gaps and fast attack passed");
   puts("Stage sign threshold, hold rollover, fault, standby and null passed");
 }
 """
@@ -540,6 +555,10 @@ int main(){
    }
  }
  assert(d.shown==4);
+ v.darkForUpdate();
+ assert(d.shown==6);
+ for(int i=0;i<2048;i++)assert(!d.data[i]);
+ v.fillScreen(77);v.show();assert(d.shown==7);
  nowMs=UINT32_MAX-500;
  d.frames=999;
  assert(v.start(d,true) && d.frames==0);

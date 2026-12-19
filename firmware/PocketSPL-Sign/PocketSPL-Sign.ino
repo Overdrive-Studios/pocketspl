@@ -5,6 +5,7 @@
 //
 // Buttons (on the side of the case):
 //   RESTART     the board's reset button
+//   WIFI        tap for meter app pairing, tap again to cancel
 //   WIFI SETUP  hold 3 s: the sign makes its own WiFi "SPL-xxxxxx"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
 // The picture is turned upside down by default (the V3 case: the board on the right, USB-C at the top).
@@ -76,14 +77,23 @@ public:
     }
     return refreshHz;
   }
+  void darkForUpdate() {
+    // Clear both DMA buffers before flash writes can delay the row timer.
+    if (!driver) return;
+    fillScreen(0);
+    driver->show();
+    driver->show();
+    cacheValid=false;
+  }
+  bool cacheValid=false;
   void show() {
     // Hardware keeps scanning the active buffer. Swap only on a visible change.
     static uint16_t previous[2048];
-    static bool valid = false;
-    if (!driver || (valid && !memcmp(previous, pixels, sizeof(previous)))) return;
+
+    if (!driver || (cacheValid && !memcmp(previous, pixels, sizeof(previous)))) return;
     memcpy(previous, pixels, sizeof(previous));
     driver->show();
-    valid = true;
+    cacheValid = true;
   }
 };
 VisiblePanel matrix;
@@ -285,7 +295,7 @@ void paint() {
   switch (show) {
     case S_START:   textLines("PocketSPL", "SIGN", nullptr, cWhite()); break;
     case S_WIFI:    textLines("JOINING", "WIFI", nullptr, cGrey()); break;
-    case S_PAIR: textLines("PAIR METER", "HOLD WIFI", "3 SECONDS", cWhite()); break;
+    case S_PAIR: textLines("PAIR METER", "TAP WIFI", "FOR CODE", cWhite()); break;
     case S_FIND:
       if (pairedId.length()) textLines("WAITING", "FOR METER", pairedId.substring(6).c_str(), cGrey());
       else textLines("FINDING", "METER", nullptr, cGrey());
@@ -318,9 +328,18 @@ void takeReading(const String& b) {
   const uint32_t now = millis();
   const uint32_t elapsed = now - sampleTime;
   sampleTime = now;
-  // Follow rises immediately. Smooth small dips, with at most 1 dB of lag.
-  if (!haveLevel || !fresh || elapsed >= 300 || level >= displayDb) displayDb = level;
-  else displayDb = level + fminf(1.0f, (displayDb - level) * expf(-(float)elapsed / 150.0f));
+  // Six equally weighted, unrounded readings. Keep the precision of the
+  // meter feed (tenths) so an exact half cannot drift across rounding.
+  static int samples[6]={}, sum=0, count=0, next=0;
+  if (!haveLevel || !fresh || elapsed >= 500 || level >= displayDb + 2.0f) {
+    sum=count=next=0;
+  }
+  if (haveLevel) {
+    if (count==6) sum-=samples[next]; else ++count;
+    samples[next]=(int)lroundf(fmaxf(-200.f,fminf(250.f,level))*10.f);
+    sum+=samples[next]; next=(next+1)%6;
+    displayDb=(float)sum/(10*count);
+  } else displayDb=0;
   const int st = !haveLevel ? -1 : level >= redAt ? 2 : level >= ambAt ? 1 : 0;
   // Use the unfiltered reading for colours. Only delay a downward transition.
   if (!fresh || !haveLevel || st >= held || now - heldAt > 2000) {
@@ -356,7 +375,7 @@ void setupPage() {
   p += htmlEsc(serialNo) + " (" + AP_NAME + ")</p>";
   p += F("<label>Meter pairing ID</label><input name=pair autocomplete=off autocapitalize=characters placeholder='12 characters' value='");
   p += htmlEsc(pairedId);
-  p += F("'><p class=n>Copy the ID from the intended meter under Settings &gt; Software &gt; Stage signs (meter 2.1.3 or later). With an ID, this screen only shows that meter. Without an ID it may show any meter.</p>");
+  p += F("'><p class=n>For one-phone pairing, leave this blank on first setup. Save and restart, then tap WIFI once and enter the code in the meter app under Settings &gt; Software &gt; Stage signs. Existing pairings stay in place until changed.</p>");
   if (pairedId.length()) p += F("<label><input style='width:auto' type=checkbox name=unpair value=1> Allow clearing this pairing if the ID is blank</label>");
   p += F("<label>Meter address (optional)</label><input name=meter placeholder='Leave blank for discovery' value='");
   p += htmlEsc(meterSet);
@@ -518,13 +537,7 @@ struct SignTag {
 };
 SignTag uploadTag;
 void cors() { web.sendHeader("Access-Control-Allow-Origin", "*"); web.sendHeader("Access-Control-Allow-Headers", "*"); web.sendHeader("Cache-Control", "no-store"); }
-void updPaint() {
-  matrix.fillScreen(0);
-  char b[12]; snprintf(b, sizeof(b), "%d%%", updTotal ? (int)(updGot * 100 / updTotal) : 0);
-  textLines("UPDATING", b, nullptr, cWhite());
-  if (updTotal) matrix.fillRect(2, 28, (int)(60 * updGot / updTotal), 2, cGreen());
-  matrix.show();
-}
+void updPaint() { matrix.darkForUpdate(); }
 // Both shipping upload clients supply the blob length.
 size_t firmwareLength(const String& value) {
   if (!value.length() || value.length() > 7) return 0;
@@ -553,7 +566,7 @@ void updUpload() {
     if (!updSawId) updSawId = uploadTag.feed(up.buf, up.currentSize);
     if (Update.write(up.buf, up.currentSize) != up.currentSize) { updErr = String("Write failed: ") + Update.errorString(); Update.abort(); return; }
     updGot += up.currentSize;
-    if (millis() - updAt > 250) { updAt = millis(); updPaint(); }
+    updAt = millis();
   } else if (up.status == UPLOAD_FILE_END) {
     if (!updating || updErr.length()) return;
     if (updGot != updTotal) { Update.abort(); updErr = "Incomplete upload."; return; }
@@ -565,7 +578,7 @@ void updDone() {
   cors();
   if (updOk) {
     web.send(200, "application/json", "{\"ok\":true}");
-    matrix.fillScreen(0); textLines("UPDATED", "RESTART", nullptr, cGreen()); matrix.show();
+    // Keep the panel dark through reboot.
     delay(800); ESP.restart();
   }
   String e = updErr.length() ? updErr : String("Nothing was received.");
@@ -605,10 +618,106 @@ void drawTest(uint32_t now) {
   matrix.show();
 }
 
+// Tap WIFI to open one local pairing window. Never put the digits into discovery.
+bool pairOpen=false;
+uint32_t pairAt=0, pairPoll=0;
+uint8_t pairAttempts=0, pairCount=0, pairIndex=0;
+char screenCode[7], tickets[6][33];
+IPAddress pairIPs[6];
+
+bool codeAllowed(uint32_t elapsed, unsigned failures, const String& entered, const String& actual) {
+  return elapsed<90000U && failures<3 && entered.length()==6 && entered==actual;
+}
+void pairDisplay() {
+  matrix.fillScreen(0);
+  textLines(serialNo.substring(serialNo.startsWith("SIGN-") ? 5 : 0).c_str(),
+            screenCode, "PAIR CODE", cWhite());
+  matrix.show();
+}
+void pairCandidate(IPAddress ip) {
+  if (pairCount>=6 || ip==IPAddress(0,0,0,0) || ip==WiFi.localIP()) return;
+  for(int i=0;i<pairCount;++i) if(pairIPs[i]==ip)return;
+  for(int n=0;n<4;++n) snprintf(tickets[pairCount]+8*n,9,"%08lx",(unsigned long)esp_random());
+  pairIPs[pairCount++]=ip;
+}
+void discoverInvites() {
+  int n=MDNS.queryService("http","tcp");
+  for(int i=0;i<n;++i) if(MDNS.txt(i,"pocketspl").length()) pairCandidate(MDNS.address(i));
+  if(WiFi.gatewayIP()==IPAddress(192,168,4,1)) pairCandidate(WiFi.gatewayIP());
+}
+void closePair(const char* reason) {
+  pairOpen=false; screenCode[0]=0; memset(tickets,0,sizeof(tickets));
+  snprintf(toast,sizeof(toast),"%s",reason);
+  toastUntil=millis()+1200;
+  haveMeter=false; haveLevel=false; held=-1; lastFindAt=0; show=S_FIND;
+  paint();
+}
+void startPair() {
+  if(WiFi.status()!=WL_CONNECTED){show=S_WIFI;paint();return;}
+  pairCount=pairAttempts=pairIndex=0; pairOpen=true;pairAt=millis();pairPoll=pairAt-500;
+  snprintf(screenCode,sizeof(screenCode),"%06lu",(unsigned long)(esp_random()%1000000UL));
+  pairDisplay();
+  if(haveMeter)pairCandidate(meterIp);
+  IPAddress manual; if(meterSet.length() && manual.fromString(meterSet)) pairCandidate(manual);
+  tcp.stop();haveMeter=false;
+  discoverInvites();
+}
+String postInvite(unsigned i,const char *result) {
+  WiFiClient client; HTTPClient h; h.setReuse(false); h.setConnectTimeout(500); h.setTimeout(800);
+  if(!h.begin(client,pairIPs[i].toString(),80,"/api/signinvite"))return "";
+  h.addHeader("Content-Type","application/x-www-form-urlencoded");
+  String body;
+  int status=h.POST(String("sn=")+serialNo+"&ticket="+tickets[i]+"&result="+result);
+  if(status!=200 || !readSmallResponse(h,body))body="";
+  h.end();return body;
+}
+void servicePair(){
+  uint32_t now=millis();
+  if(now-pairAt>=90000U || WiFi.status()!=WL_CONNECTED){closePair("EXPIRED");return;}
+  if(now-pairPoll<(pairCount ? 450U : 4000U))return;
+  pairPoll=now;
+  if(!pairCount){discoverInvites();return;}
+  unsigned i=pairIndex++%pairCount;
+  String reply=postInvite(i,"");
+  if(reply.length()!=19 || reply[12]!=':' || !validPair(reply.substring(0,12)))return;
+  if(millis()-pairAt>=90000U){closePair("EXPIRED");return;}
+  if(!codeAllowed(millis()-pairAt,pairAttempts,reply.substring(13),screenCode)){
+    ++pairAttempts;
+    postInvite(i,pairAttempts>=3?"locked":"wrong");
+    if(pairAttempts>=3)closePair("TRY AGAIN");
+    return;
+  }
+  String target=reply.substring(0,12), previous=pairedId, sample;
+  pairedId=target;
+  bool verified=getLive(pairIPs[i],sample,1000);
+  tcp.stop();
+  if(!verified || millis()-pairAt>=90000U ||
+     (target!=previous && prefs.putString("pair",target)!=target.length())){
+    pairedId=previous; postInvite(i,"failed"); closePair("FAILED"); return;
+  }
+  meterSet="";prefs.remove("meter");
+  snprintf(updKey,sizeof(updKey),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
+  postInvite(i,"paired");
+  closePair("PAIRED");
+  meterIp=pairIPs[i]; haveMeter=true; fails=0; lastGoodAt=millis();
+}
+
+// Remember a complete tap even while a blocking mDNS search is in progress.
+volatile uint32_t wifiDownUs=0, wifiTapUs=0;
+void ARDUINO_ISR_ATTR wifiEdge() {
+  const uint32_t at=micros();
+  if (!digitalRead(BTN_UP)) { if (!wifiDownUs) wifiDownUs=at; }
+  else {
+    const uint32_t duration=at-wifiDownUs;
+    if (wifiDownUs && duration>=40000U && duration<1500000U) wifiTapUs=at;
+    wifiDownUs=0;
+  }
+}
 void buttons() {
   uint32_t now = millis();
   bool up = digitalRead(BTN_UP) == LOW, down = digitalRead(BTN_DOWN) == LOW;
   if (testMode) {
+    wifiTapUs=0;
     if (testUsb) {                                  // the Workshop's screen test: report each button press
       if (up && !upSince) Serial.println("BUTTON WIFI");
       if (down && !downWas) Serial.println("BUTTON BRIGHTNESS");
@@ -617,7 +726,16 @@ void buttons() {
     downWas = down; return;
   }
   if (up) { if (!upSince) upSince = now; if (!setupMode && now - upSince > 3000) { prefs.putBool("setup", true); ESP.restart(); } }
-  else upSince = 0;
+  else upSince=0;
+  static uint32_t handled=0;
+  const uint32_t tap=wifiTapUs;
+  if (!up && tap && tap!=handled) {
+    handled=tap;
+    if (!setupMode && !updating && micros()-tap<7000000U) {
+      if (pairOpen) closePair("CANCELLED"); else startPair();
+    }
+  }
+  if (pairOpen) { downWas=down; return; }
   if (down && !downWas) {
     bri = (bri + 1) % 4; prefs.putUChar("bri", bri);
     snprintf(toast, sizeof(toast), "BRIGHT %d/4", bri + 1); toastUntil = now + 1200;
@@ -654,6 +772,7 @@ void setup() {
   bool wantSetup = prefs.getBool("setup", false) || !wSsid.length() || digitalRead(BTN_UP) == LOW;
   prefs.remove("setup");
   if (wantSetup) { startSetup(); return; }
+  attachInterrupt(BTN_UP, wifiEdge, CHANGE);
   WiFi.mode(WIFI_STA); WiFi.setHostname(signHost.c_str()); WiFi.setAutoReconnect(true); WiFi.setSleep(false);
   WiFi.begin(wSsid.c_str(), wPass.c_str());
   startWeb();
@@ -749,7 +868,7 @@ void autoUpdate() {                                // called when the meter says
   if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size) || !Update.begin(r.size)) { h.end(); autoLast = String("download refused (") + code + ")"; return; }
   updating = true; updGot = 0; updTotal = r.size; updPaint();
   mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); bool hashOk = mbedtls_sha256_starts(&sc, 0) == 0;
-  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[1024]; bool sawId = false; SignTag tag; uint32_t last = millis(), drawn = 0;
+  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[1024]; bool sawId = false; SignTag tag; uint32_t last = millis();
   while (hashOk && st && (long)updGot < r.size && millis() - last < 20000) {
     int n = st->available(); if (n <= 0) { delay(2); continue; }
     n = st->readBytes(buf, min((size_t)sizeof(buf), min((size_t)n, (size_t)(r.size - updGot))));
@@ -760,7 +879,7 @@ void autoUpdate() {                                // called when the meter says
     if (mbedtls_sha256_update(&sc, buf, n) != 0) { hashOk = false; break; }
     if (Update.write(buf, n) != (size_t)n) break;
     updGot += n;
-    if (updGot - drawn >= 65536) { drawn = updGot; updPaint(); }
+
   }
   h.end();
   uint8_t d[32] = {}; hashOk = hashOk && mbedtls_sha256_finish(&sc, d) == 0; mbedtls_sha256_free(&sc);
@@ -768,7 +887,7 @@ void autoUpdate() {                                // called when the meter says
   bool good = hashOk && (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId;
   if (!good || !Update.end()) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
   Serial.println("Auto update: installed v" + r.v + ", restarting");
-  matrix.fillScreen(0); textLines("UPDATED", nullptr, nullptr, cGreen()); matrix.show(); delay(1500);
+  delay(100);
   ESP.restart();
 }
 
@@ -779,8 +898,7 @@ bool readingExpired(bool mismatch, uint32_t age) {
 void loop() {
   uint32_t now = millis();
   matrix.sampleRefresh(now);
-  buttons();
-  serialIn();
+  if (!updating) { buttons(); serialIn(); }
   if (testMode) { if (now - lastPaint > 100) { lastPaint = now; drawTest(now); } delay(2); return; }
   if (setupMode) {
     if (!apReady) {
@@ -792,6 +910,7 @@ void loop() {
     if (now - lastPaint > 500) { lastPaint = now; matrix.fillScreen(0); textLines("WIFI SETUP", "JOIN WIFI", AP_NAME, cWhite()); matrix.show(); }
     delay(2); return;
   }
+  if(pairOpen){servicePair();delay(2);return;}
   web.handleClient();
   if (updating) { if (millis() - updAt > 30000) { Update.abort(); updating = updOk = false; } delay(1); return; }   // no polling while an update comes in
   if (WiFi.status() != WL_CONNECTED) {

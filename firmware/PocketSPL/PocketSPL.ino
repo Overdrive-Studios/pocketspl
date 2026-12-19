@@ -198,6 +198,7 @@ Venue venues[VEN_MAX]; int venCount = 0; int venAct = -1;
 struct MuxLock { SemaphoreHandle_t m; MuxLock(SemaphoreHandle_t x) : m(x) { if (m) xSemaphoreTake(m, portMAX_DELAY); } ~MuxLock() { if (m) xSemaphoreGive(m); } };
 SemaphoreHandle_t plugMux = nullptr;       // guards the plugin settings shared by the web server and the plugin tasks
 struct MtxCfg { bool on; uint8_t model, tgt, idx, step, max, rec; String ip, adr; };
+struct ScreenInvite;
 struct SignSeen { char sn[16]; char v[12]; char k[17]; uint32_t ip; uint32_t at; };   // k: the sign's update key   // stage signs reading this meter
 SignSeen signsSeen[6];
 struct Peer { char name[34]; char host[40]; uint32_t ip; uint32_t at; };   // other meters on the same WiFi
@@ -4637,11 +4638,12 @@ const char PAGE[] PROGMEM =
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
     "<h2>Stage signs</h2>\n"
-    "<div class=\"row\"><label>Meter pairing ID</label><output id=\"pairId\">--</output></div>\n"
-    "<p class=\"note\">On the screen you want to pair, hold WIFI for 3 seconds. Join the WiFi shown on that screen and enter this ID in its setup page. Use a different meter ID on the other screen.</p>\n"
-    "<div id=\"signList\"><p class=\"note\">No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.</p></div>\n"
+"<p>Pair with <b id=\"pairTarget\">this meter</b></p>\n"
+"<p class=\"note\">With both devices on the same WiFi, tap WIFI on the sign once. Enter its code here within 90 seconds. Tap WIFI again to cancel.</p><div id=\"inviteList\"></div>\n"
+"<details><summary>Manual pairing</summary><p>Meter pairing ID <b id=\"pairId\">--</b></p><p class=\"note\">Hold WIFI for 3 seconds and join the network shown on the sign to enter the ID manually.</p></details>\n"
+    "<div id=\"signList\"><p class=\"note\">No screens are currently displaying this meter.</p></div>\n"
     "<p class=\"note\" id=\"signMsg\" hidden></p>\n"
-    "<p class=\"note\">Updating a sign keeps its WiFi and brightness. It shows UPDATING, restarts, and is back in about 20 seconds. The phone needs internet once to download the update.</p>\n"
+    "<p class=\"note\">Updating a sign keeps its WiFi and brightness. The screen may go dark during installation. Follow progress here and keep power connected until it restarts. The phone needs internet once to download the update.</p>\n"
   "</div>\n"
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"lock\">\n"
@@ -5324,10 +5326,46 @@ const char PAGE[] PROGMEM =
   "try{ const c=new AbortController(), t=setTimeout(()=>c.abort(),8000); const r=await fetch(SIGN_URL+\"?t=\"+Date.now(),{cache:\"no-store\",signal:c.signal}); clearTimeout(t);\n"
     "const j=await r.json(); if(j.version&&j.url) signInfo=j; }catch(e){ signChecked=Date.now()-29*60000; }   // try again in a minute\n"
   "signKey=\"\"; renderSigns(); }\n"
-"function renderSigns(){ if(st) $(\"pairId\").textContent=st.lid||\"--\"; if(!st||!Array.isArray(st.signs)) return; if(st.signs.length&&!signInfo) checkSign(false);\n"
+"let inviteKey=\"\";\n"
+"function renderInvites(){\n"
+"  const box=$(\"inviteList\"); if(!box||!st)return;\n"
+"  const list=st.invites||[],key=JSON.stringify([st.net?.apname,list]);\n"
+"  if(inviteKey===key)return;\n"
+"  inviteKey=key;\n"
+"  $(\"pairTarget\").textContent=st.net?.apname||st.sn||\"This meter\";\n"
+"  const old=new Map([...box.children].map(el=>[el.dataset.id,el]));\n"
+"  for(const item of list){\n"
+"    const id=item.id;\n"
+"    let row=old.get(id);old.delete(id);\n"
+"    if(!row){row=document.createElement(\"div\");row.dataset.id=id;box.appendChild(row);}\n"
+"    if(row.dataset.state===item.state)continue;\n"
+"    row.dataset.state=item.state;row.replaceChildren();\n"
+"    const title=document.createElement(\"b\");title.textContent=item.sn;row.appendChild(title);\n"
+"    const msg=document.createElement(\"p\");msg.className=\"note\";msg.setAttribute(\"role\",\"status\");\n"
+"    msg.textContent=({paired:\"Paired to this meter.\",failed:\"Could not save. Tap WIFI to retry.\",wrong:\"Code did not match. Try again.\",locked:\"Too many attempts. Tap WIFI for a new code.\",checking:\"Checking code…\",queued:\"Waiting for the sign…\",ready:\"Enter the six digits on this sign.\"})[item.state]||\"\";\n"
+"    row.appendChild(msg);\n"
+"    if(![\"ready\",\"wrong\"].includes(item.state))continue;\n"
+"    const form=document.createElement(\"form\"),input=document.createElement(\"input\"),btn=document.createElement(\"button\");\n"
+"    input.type=\"text\";input.inputMode=\"numeric\";input.pattern=\"[0-9]{6}\";input.required=true;input.maxLength=6;input.autocomplete=\"off\";\n"
+"    input.placeholder=\"000000\";input.setAttribute(\"aria-label\",\"Pairing code for \"+item.sn);\n"
+"    input.style.cssText=\"width:100%;box-sizing:border-box;text-align:center;letter-spacing:.22em;font-size:22px;padding:10px\";\n"
+"    btn.className=\"btn primary wide\";btn.textContent=\"Pair screen\";btn.type=\"submit\";\n"
+"    form.append(input,btn);row.appendChild(form);\n"
+"    form.onsubmit=async e=>{\n"
+"      e.preventDefault(); if(btn.disabled)return;btn.disabled=true;\n"
+"      try{\n"
+"        const r=await fetch(\"/api/pairscreen\",{method:\"POST\",body:new URLSearchParams({id,code:input.value,pin:getPin()}),cache:\"no-store\"});\n"
+"        const text=await r.text();\n"
+"        if(form.isConnected){msg.textContent=text;btn.disabled=r.ok;if(r.ok)input.value=\"\";}\n"
+"      }catch(err){btn.disabled=false;msg.textContent=\"Check your WiFi and try again.\";}\n"
+"    };\n"
+"  }\n"
+"  for(const row of old.values())row.remove();\n"
+"}\n"
+"function renderSigns(){ renderInvites(); if(st) $(\"pairId\").textContent=st.lid||\"--\"; if(!st||!Array.isArray(st.signs)) return; if(st.signs.length&&!signInfo) checkSign(false);\n"
   "const key=JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
   "const box=$(\"signList\"); box.innerHTML=\"\";\n"
-  "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=\"No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.\"; box.appendChild(p); return; }\n"
+  "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=\"No screens are currently displaying this meter.\"; box.appendChild(p); return; }\n"
   "if(signInfo && signInfo.notes && st.signs.some(g=>verCmp(signInfo.version,g.v)>0)){const note=document.createElement(\"p\");note.className=\"note\";note.textContent=\"Sign v\"+signInfo.version+\" — \"+signInfo.notes;box.appendChild(note);}\n"
   "st.signs.forEach(g=>{ const row=document.createElement(\"div\"); row.className=\"row\";\n"
     "const l=document.createElement(\"label\"); l.textContent=g.sn+(g.ago>20?\" (not seen for \"+Math.round(g.ago/60)+\" min)\":\"\");\n"
@@ -6223,6 +6261,7 @@ void pluginsLoad(); void mtxSave(); extern bool mtxOn; extern String mtxIp; exte
 extern String mtxAddrCustom; extern volatile bool mtxTestReq, mtxReconnect; extern bool plugOn[8];
 void mixSave(); extern bool mixOn; extern uint8_t mixKind, mixTgt, mixIdx, mixStepDb, mixMaxCutDb, mixRecMin, mixMidiCh;
 extern String mixIp, mixName, mixUser, mixPin, mixAdr; extern volatile bool mixTestReq, mixReconnect; int mixTgtCount(uint8_t k, uint8_t t);
+void addInvitations(String& s);
 void sendState() {
   lastAppAt = millis();                    // the phone app is open
   takeSnapshot();
@@ -6355,6 +6394,7 @@ void sendState() {
     s += "\",\"gw\":\""; s += jsonEsc(netGw[i]); s += "\"}";
   }
   s += "]}";
+  addInvitations(s);
   s += ",\"signs\":[";                                     // stage signs seen in the last 10 minutes
   first = true;
   for (int i = 0; i < 6; i++) if (signsSeen[i].sn[0] && millis() - signsSeen[i].at < 600000UL) {
@@ -8529,6 +8569,74 @@ void noteSign(const String& sn, const String& v, const String& k, IPAddress ip) 
   if (tokenOk(k, 16, false)) strlcpy(signsSeen[slot].k, k.c_str(), 17); else signsSeen[slot].k[0] = 0;
   signsSeen[slot].ip = (uint32_t)ip; signsSeen[slot].at = millis();
 }
+// Short-lived invitations. Only the sign's per-meter ticket can collect a code.
+// The app receives an opaque handle, never the ticket or entered code.
+struct ScreenInvite {
+  String sn, ticket, handle, code, status;
+  uint32_t ip=0, seen=0;
+};
+ScreenInvite invitations[4];
+bool inviteFresh(const ScreenInvite& row) {
+  return row.sn.length() && millis()-row.seen < (row.status=="paired" ? 12000U : 16000U);
+}
+void addInvitations(String& s) {
+  s += ",\"invites\":[";
+  bool first=true;
+  for (auto& row: invitations) {
+    if (!inviteFresh(row)) { row=ScreenInvite{}; continue; }
+    if (!first) s += ",";
+    first=false;
+    s += "{\"sn\":\""+row.sn+"\",\"id\":\""+row.handle+"\",\"state\":\""+row.status+"\"}";
+  }
+  s += "]";
+}
+void signInvitation() {
+  if (rejectCrossSite()) return;
+  server.sendHeader("Cache-Control","no-store");
+  const String sn=server.arg("sn"), ticket=server.arg("ticket");
+  uint32_t ip=(uint32_t)server.client().remoteIP();
+  if (!tokenOk(sn,15,false) || ticket.length()!=32 || !tokenOk(ticket,32,false) || !ip) {
+    server.send(400,"text/plain","Invalid invitation"); return;
+  }
+  ScreenInvite *match=nullptr, *empty=nullptr;
+  for (auto& row: invitations) {
+    if (!inviteFresh(row)) { if (!empty) empty=&row; continue; }
+    if (row.ip==ip && row.sn==sn) { match=&row; break; }
+  }
+  if (!match) match=empty;
+  if (!match) {server.send(503,"text/plain","Busy");return;}
+  auto& row=*match;
+  if (!inviteFresh(row) || row.ticket!=ticket) {
+    row=ScreenInvite{};
+    row.sn=sn; row.ticket=ticket; row.ip=ip;
+    char key[17]; snprintf(key,sizeof(key),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
+    row.handle=key; row.status="ready";
+  }
+  row.seen=millis();
+  String result=server.arg("result");
+  if (result=="cancel") {row=ScreenInvite{};server.send(200,"text/plain","closed");return;}
+  if (result=="paired" || result=="wrong" || result=="failed" || result=="locked") {
+    row.status=result; row.code="";
+  }
+  String reply=licenceId();
+  if (row.code.length()) {reply += ":"+row.code; row.code=""; row.status="checking";}
+  else if (row.status=="checking" && !result.length()) row.status="ready";
+  server.send(200,"text/plain",reply);
+}
+void submitSignCode() {
+  if (rejectCrossSite()) return;
+  server.sendHeader("Cache-Control","no-store");
+  if (!pinOk()) {server.send(403,"text/plain","Unlock settings first."); return;}
+  String code=server.arg("code");
+  if (code.length()!=6 || !validPin(code)) {server.send(400,"text/plain","Enter six digits.");return;}
+  for (auto& row: invitations) {
+    if (!inviteFresh(row) || !row.handle.length() || row.handle!=server.arg("id")) continue;
+    if (row.status!="ready" && row.status!="wrong") break;
+    row.code=code; row.status="queued";server.send(200,"text/plain","Checking code…");return;
+  }
+  server.send(409,"text/plain","Tap WIFI on the sign to start again.");
+}
+
 void handleSignKey() {                      // a sign's update key, for the Software page: only with the settings unlocked
   if (rejectCrossSite()) return;
   server.sendHeader("Cache-Control", "no-store");
@@ -8683,6 +8791,8 @@ void startServer() {
     server.on("/api/state", sendState);
     server.on("/api/live", handleLive);
     server.on("/api/signlive", handleLive);
+    server.on("/api/signinvite", HTTP_POST, signInvitation);
+    server.on("/api/pairscreen", HTTP_POST, submitSignCode);
     server.on("/api/signkey", handleSignKey);
     server.on("/stage", handleStage);
     server.on("/api/set", handleSet);
