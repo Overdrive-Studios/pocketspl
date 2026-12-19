@@ -1,14 +1,1 @@
-v2.1.5 - Faster scanning on revised 1/32 panels to reduce visible flicker. USB status reports measured refresh. Keeps the full screen, rotation and legacy 1/16 mode.
-v2.1.4 - Revised DFRobot 64x32 panel with 1/32 scan and corrected rotation. Older 1/16 panels need the USB command scan 16. Use scan 32 to restore the default.
-v2.1.3 - Fault finding: a 'swap halves' test (from the Workshop) shows whether a half-dark panel is the panel or the board.
-v2.1.2 - Screen test in the PocketSPL Workshop: the test picture can be started over USB, the buttons report when pressed, and it finishes without a restart.
-v2.1.1 - Test picture: hold BRIGHTNESS while the sign starts (or 'test' over USB) to light every LED in red, green, blue and white, then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
-v2.1.0 - Picture turned upside down to suit the PocketSPL case (board on the right, USB-C at the top). If a sign shows upside down, untick it on the WiFi setup page, or 'flip off' over USB.
-v2.0.0 - PocketSPL 2.0: goes dark while the venue is closed, updates itself (approved in the Workshop) when the meter says it is a good time, clearer 1s for readings of 100 and over, and only takes updates from its own meter.
-v1.0.6 - Goes dark while the meter is in standby (venue closed), and installs updates you've approved in the Workshop by itself when the meter says it's a good time (automatic updates on, venue closed, quiet). Updates are signed with the PocketSPL key and checked before the sign switches over.
-v1.0.5 - Clearer numbers: a 1 is now a narrow bar with even spacing, so readings of 100 and over (and any with a 1 in them) read cleanly, including while it flashes red.
-v1.0.4 - Security: the sign only takes updates sent from its meter's Software page (with the meter's settings unlocked), not from any device on the WiFi.
-v1.0.3 - Updates from the meter: the meter's Settings > Software page lists the signs and can update them from the phone.
-v1.0.2 - Talks to the PocketSPL Workshop over USB (info, serial number, WiFi reset) so signs go in the register.
-v1.0.1 - Finer colour steps so amber stays amber when dimmed.
-v1.0.0 - First version.
+At or above the limit, the digits and border now stay red on a black background without flashing. Green, amber and the level thresholds are unchanged.

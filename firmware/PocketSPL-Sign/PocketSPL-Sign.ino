@@ -1,7 +1,7 @@
 // PocketSPL stage sign
 // Adafruit Matrix Portal S3 + one 64x32 HUB75 LED panel.
 // Joins the venue WiFi, finds the PocketSPL meter on that network by itself, and shows the meter's current level
-// in big digits: green, amber near the venue limit, flashing red at or over it. Same colours as the meter.
+// in big digits: green, amber near the venue limit, steady red at or over it. Same colours as the meter.
 //
 // Buttons (on the side of the case):
 //   RESTART     the board's reset button
@@ -13,7 +13,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.5"
+#define SIGN_VERSION "2.1.6"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -231,7 +231,6 @@ uint32_t toastUntil = 0; char toast[12] = "";
 
 void paint() {
   uint32_t now = millis();
-  bool flashOn = (now / 400) % 2 == 0;
   matrix.fillScreen(0);
   if (now < toastUntil) { textLines(toast, nullptr, nullptr, cWhite()); matrix.show(); return; }
   switch (show) {
@@ -244,13 +243,8 @@ void paint() {
     case S_LEVEL: {
       uint16_t c = held == 2 ? cRed() : held == 1 ? cAmber() : held == 0 ? cGreen() : cGrey();
       int v = haveLevel ? constrain((int)lroundf(level), 0, 199) : -1;
-      if (held == 2 && flashOn) {                 // over: flashes between a solid red sign and red digits
-        matrix.fillScreen(c);
-        if (v >= 0) number(v, 0); else dashes(0);
-      } else {
-        matrix.drawRect(0, 0, 64, 32, c);
-        if (v >= 0) number(v, c); else dashes(c);
-      }
+      matrix.drawRect(0, 0, 64, 32, c);
+      if (v >= 0) number(v, c); else dashes(c);
       break;
     }
   }
