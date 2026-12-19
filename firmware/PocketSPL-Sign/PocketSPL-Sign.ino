@@ -5,7 +5,7 @@
 //
 // Buttons (on the side of the case):
 //   RESTART     the board's reset button
-//   WIFI SETUP  hold 3 s: the sign makes its own WiFi "PSPL-SIGN"; join it on a phone and pick the venue WiFi
+//   WIFI SETUP  hold 3 s: the sign makes its own WiFi "SPL-xxxxxx"; join it on a phone and pick the venue WiFi
 //   BRIGHTNESS  press: steps through 4 brightness levels (remembered)
 // The picture is turned upside down by default (the V3 case: the board on the right, USB-C at the top).
 // Change it on the WiFi setup page or over USB: flip on / flip off.
@@ -13,7 +13,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.7"
+#define SIGN_VERSION "2.1.8"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -91,7 +91,17 @@ bool legacyPanel = false;
 bool swapRun = false;                            // this start is the one-off "swap halves" test
 
 const int BTN_UP = 6, BTN_DOWN = 7;            // WIFI SETUP, BRIGHTNESS (pressed = LOW)
-const char* AP_NAME = "PSPL-SIGN";
+char AP_NAME[11] = "SPL-000000";
+String pairedId, signHost;
+bool validPair(const String& id) {
+  if (id.length() != 12) return false;
+  for (int i=0; i<12; ++i) if (!isxdigit((unsigned char)id[i])) return false;
+  return true;
+}
+bool acceptsMeter(const String& id, const String& body) {
+  if (!id.length()) return true;
+  return validPair(id) && body.startsWith(String("{\"pair\":\"") + id + "\",");
+}
 const uint8_t BRI[4] = {60, 110, 170, 255};      // brightness levels (the panel stays well inside the 3 A supply)
 
 Preferences prefs;
@@ -192,10 +202,18 @@ bool readSmallResponse(HTTPClient& client, String& out) {
 
 bool getLive(IPAddress ip, String& body, uint16_t timeout) {
   http.setReuse(true); http.setTimeout(timeout); http.setConnectTimeout(timeout);
-  if (!http.begin(tcp, ip.toString(), 80, String("/api/live?sign=") + serialNo + "&v=" SIGN_VERSION "&k=" + updKey)) return false;
+  String path = "/api/live?";
+  if (pairedId.length()) {
+    if (!validPair(pairedId)) return false;
+    path = String("/api/signlive?pair=") + pairedId + "&";
+  }
+  // Discovery never registers a screen or shares its update key.
+  if (haveMeter) path += String("sign=") + serialNo + "&v=" SIGN_VERSION "&k=" + updKey;
+  if (!http.begin(tcp, ip.toString(), 80, path)) return false;
   int code = http.GET();
   bool ok = code == 200;
   if (ok) ok = readSmallResponse(http, body);
+  if (ok) ok = acceptsMeter(pairedId, body);
   if (!ok) tcp.stop();
   http.end();                                     // keeps the connection open for the next one (setReuse)
   return ok && body.indexOf("\"amb\"") > 0;      // only a PocketSPL meter answers like this
@@ -207,7 +225,7 @@ bool findMeter() {
     IPAddress ip;
     if (!ip.fromString(meterSet)) { String h = meterSet; h.replace(".local", ""); ip = MDNS.queryHost(h, 2000); }
     if (ip != IPAddress(0, 0, 0, 0) && getLive(ip, body, 2000)) { meterIp = ip; return true; }
-    return false;
+    if (!pairedId.length()) return false; // a paired address is just a hint
   }
   int n = MDNS.queryService("http", "tcp");       // every web server on the network that announces itself
   for (int i = 0; i < n; i++) {
@@ -245,7 +263,10 @@ void paint() {
   switch (show) {
     case S_START:   textLines("PocketSPL", "SIGN", nullptr, cWhite()); break;
     case S_WIFI:    textLines("JOINING", "WIFI", nullptr, cGrey()); break;
-    case S_FIND:    textLines("FINDING", "METER", nullptr, cGrey()); break;
+    case S_FIND:
+      if (pairedId.length()) textLines("WAITING", "FOR METER", pairedId.substring(6).c_str(), cGrey());
+      else textLines("FINDING", "METER", nullptr, cGrey());
+      break;
     case S_NOSIG:   textLines("NO", "SIGNAL", nullptr, cGrey()); break;
     case S_FAULT:   textLines("CHECK", "MIC", nullptr, cGrey()); break;
     case S_STANDBY: break;                        // the venue's closed (meter in standby): the panel stays dark
@@ -276,7 +297,7 @@ void takeReading(const String& b) {
   else displayDb = level + fminf(1.0f, (displayDb - level) * expf(-(float)elapsed / 150.0f));
   const int st = !haveLevel ? -1 : level >= redAt ? 2 : level >= ambAt ? 1 : 0;
   // Use the unfiltered reading for colours. Only delay a downward transition.
-  if (!fresh || !haveLevel || st >= held || now - heldAt >= 2000) {
+  if (!fresh || !haveLevel || st >= held || now - heldAt > 2000) {
     held = st;
     heldAt = now;
   }
@@ -305,10 +326,15 @@ void setupPage() {
   p += F("<label>or type its name</label><input id=s name=ssid value='");
   p += htmlEsc(wSsid);
   p += F("'><label>WiFi password</label><input name=pass type=password placeholder='(unchanged if left blank)'>"
-         "<label>Meter address (optional)</label><input name=meter placeholder='blank = find it automatically' value='");
+         "<h2>Screen pairing</h2><p>This screen: ");
+  p += htmlEsc(serialNo) + " (" + AP_NAME + ")</p>";
+  p += F("<label>Meter pairing ID</label><input name=pair autocomplete=off autocapitalize=characters placeholder='12 characters' value='");
+  p += htmlEsc(pairedId);
+  p += F("'><p class=n>Copy the ID from the intended meter under Settings &gt; Software &gt; Stage signs (meter 2.1.3 or later). With an ID, this screen only shows that meter. Without an ID it may show any meter.</p>");
+  if (pairedId.length()) p += F("<label><input style='width:auto' type=checkbox name=unpair value=1> Allow clearing this pairing if the ID is blank</label>");
+  p += F("<label>Meter address (optional)</label><input name=meter placeholder='Leave blank for discovery' value='");
   p += htmlEsc(meterSet);
-  p += F("'><p class=n>Leave the meter address blank and the sign finds the meter by itself. Only fill it in (e.g. 192.168.1.50) "
-         "if there's more than one meter on this WiFi.</p>"
+  p += F("'><p class=n>Leave blank to follow IP changes. An address can help on networks that block discovery.</p>"
          "<label style='display:flex;gap:10px;align-items:center;font-weight:600'><input type=checkbox name=flip value=1 style='width:auto'");
   if (flipScreen) p += F(" checked");
   p += F("> Turn the picture upside down</label><p class=n>Leave this ticked for the PocketSPL case (USB-C at the top). "
@@ -320,6 +346,16 @@ void savePage() {
   String s = web.arg("ssid");
   if (s.length() > 32 || web.arg("pass").length() > 64) { web.send(400, "text/plain", "Invalid WiFi details"); return; }
   if (!s.length()) { web.send(200, "text/html", "<meta name=viewport content='width=device-width'><p>Pick or type a WiFi name. <a href=/>Back</a>"); return; }
+  String id = web.arg("pair"); id.trim(); id.toUpperCase();
+  if (!web.hasArg("pair") || (id.length() && !validPair(id)) ||
+      (!id.length() && pairedId.length() && web.arg("unpair") != "1")) {
+    web.send(400,"text/plain","Enter the 12-character meter pairing ID or confirm clearing the pairing."); return;
+  }
+  if (id != pairedId) {
+    if (id.length()) prefs.putString("pair",id);
+    else prefs.remove("pair");
+    if (prefs.getString("pair","") != id) { web.send(500,"text/plain","Pairing could not be saved."); return; }
+  }
   prefs.putString("ssid", s);
   if (web.arg("pass").length() || s != wSsid) prefs.putString("pass", web.arg("pass"));
   String m = web.arg("meter"); m.trim(); prefs.putString("meter", m);
@@ -386,7 +422,7 @@ void command(String s) {
   }
   if (s == "wifi reset") {                        // forget the venue WiFi and the meter address, then start WiFi setup
     prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("meter"); prefs.putBool("setup", true);
-    Serial.println("WiFi reset to setup (PSPL-SIGN). Restarting.");
+    Serial.println("WiFi reset to setup. Pairing retained. Restarting.");
     delay(300); ESP.restart();
   }
   if (s == "scan 16" || s == "scan 32") {
@@ -419,7 +455,7 @@ void command(String s) {
   }
   if (s == "status") {
     Serial.printf("Sign %s v%s\n", serialNo.c_str(), SIGN_VERSION);
-    if (setupMode) Serial.println("WiFi setup: join PSPL-SIGN on a phone");
+    if (setupMode) Serial.printf("WiFi setup: join %s on a phone\n", AP_NAME);
     else Serial.printf("WiFi %s: %s %s\n", wSsid.c_str(), WiFi.status() == WL_CONNECTED ? "connected" : "not connected",
                        WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "");
     Serial.printf("Meter %s\n", haveMeter ? meterIp.toString().c_str() : (meterSet.length() ? ("not found at " + meterSet).c_str() : "not found yet"));
@@ -568,6 +604,9 @@ void setup() {
   Serial.begin(115200);
   pinMode(BTN_UP, INPUT_PULLUP); pinMode(BTN_DOWN, INPUT_PULLUP);
   prefs.begin("sign", false);
+  pairedId = prefs.getString("pair", "");
+  snprintf(AP_NAME, sizeof(AP_NAME), "SPL-%06lX", (unsigned long)((ESP.getEfuseMac() >> 24) & 0xFFFFFF));
+  signHost = "pocketspl-sign-" + chipId(); signHost.toLowerCase();
   wSsid = prefs.getString("ssid", ""); wPass = prefs.getString("pass", ""); meterSet = prefs.getString("meter", "");
   bri = constrain(prefs.getUChar("bri", 2), 0, 3);
   flipScreen = prefs.getBool("flip", true);
@@ -588,7 +627,7 @@ void setup() {
   bool wantSetup = prefs.getBool("setup", false) || !wSsid.length() || digitalRead(BTN_UP) == LOW;
   prefs.remove("setup");
   if (wantSetup) { startSetup(); return; }
-  WiFi.mode(WIFI_STA); WiFi.setHostname("pocketspl-sign"); WiFi.setAutoReconnect(true); WiFi.setSleep(false);
+  WiFi.mode(WIFI_STA); WiFi.setHostname(signHost.c_str()); WiFi.setAutoReconnect(true); WiFi.setSleep(false);
   WiFi.begin(wSsid.c_str(), wPass.c_str());
   startWeb();
   show = S_WIFI;
@@ -728,7 +767,7 @@ void loop() {
     if (show != S_WIFI) { show = S_WIFI; held = -1; }
     haveMeter = false; mdnsUp = false;
   } else {
-    if (!mdnsUp) { MDNS.end(); mdnsUp = MDNS.begin("pocketspl-sign"); }
+    if (!mdnsUp) { MDNS.end(); mdnsUp = MDNS.begin(signHost.c_str()); }
     if (!haveMeter) {
       if (show == S_WIFI) show = S_FIND;
       if (now - lastFindAt > 3000 || !lastFindAt) {
@@ -741,8 +780,8 @@ void loop() {
       lastPoll = now;
       String b;
       if (getLive(meterIp, b, 1500)) { fails = 0; lastGoodAt = millis(); takeReading(b); paint(); lastPaint = millis(); if (jTrue(b, "au")) autoUpdate(); }
-      else if (++fails >= 3) { show = S_NOSIG; held = -1; }
-      if (fails >= 10) { haveMeter = false; lastFindAt = 0; }     // meter may have a new address: look again
+      else if (++fails >= (pairedId.length() ? 1 : 3)) { show = S_NOSIG; held = -1; }
+      if (fails >= (pairedId.length() ? 3 : 10)) { haveMeter = false; lastFindAt = 0; }     // meter may have a new address: look again
     }
   }
   if (millis() - lastPaint >= 50) { lastPaint = millis(); paint(); }

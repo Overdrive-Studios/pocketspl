@@ -165,7 +165,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.2"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.3"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -4637,6 +4637,8 @@ const char PAGE[] PROGMEM =
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
     "<h2>Stage signs</h2>\n"
+    "<div class=\"row\"><label>Meter pairing ID</label><output id=\"pairId\">--</output></div>\n"
+    "<p class=\"note\">On the screen you want to pair, hold WIFI for 3 seconds. Join the WiFi shown on that screen and enter this ID in its setup page. Use a different meter ID on the other screen.</p>\n"
     "<div id=\"signList\"><p class=\"note\">No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.</p></div>\n"
     "<p class=\"note\" id=\"signMsg\" hidden></p>\n"
     "<p class=\"note\">Updating a sign keeps its WiFi and brightness. It shows UPDATING, restarts, and is back in about 20 seconds. The phone needs internet once to download the update.</p>\n"
@@ -5322,7 +5324,7 @@ const char PAGE[] PROGMEM =
   "try{ const c=new AbortController(), t=setTimeout(()=>c.abort(),8000); const r=await fetch(SIGN_URL+\"?t=\"+Date.now(),{cache:\"no-store\",signal:c.signal}); clearTimeout(t);\n"
     "const j=await r.json(); if(j.version&&j.url) signInfo=j; }catch(e){ signChecked=Date.now()-29*60000; }   // try again in a minute\n"
   "signKey=\"\"; renderSigns(); }\n"
-"function renderSigns(){ if(!st||!Array.isArray(st.signs)) return; if(st.signs.length&&!signInfo) checkSign(false);\n"
+"function renderSigns(){ if(st) $(\"pairId\").textContent=st.lid||\"--\"; if(!st||!Array.isArray(st.signs)) return; if(st.signs.length&&!signInfo) checkSign(false);\n"
   "const key=JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
   "const box=$(\"signList\"); box.innerHTML=\"\";\n"
   "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=\"No stage signs connected. A sign shows up here once it's on the same WiFi and showing this meter's level.\"; box.appendChild(p); return; }\n"
@@ -8534,6 +8536,10 @@ void handleSignKey() {                      // a sign's update key, for the Soft
   server.send(200, "application/json", "{\"k\":\"\"}");
 }
 void handleLive() {
+  // Reject a stale address before registering the sign or serving readings.
+  if (server.uri() == "/api/signlive" && server.arg("pair") != licenceId()) {
+    server.send(409, "text/plain", "Meter ID mismatch"); return;
+  }
   if (server.hasArg("sign") && rejectCrossSite()) return;
   if (server.hasArg("sign")) noteSign(server.arg("sign"), server.arg("v"), server.arg("k"), server.client().remoteIP());
   lastAppAt = millis();                    // a stage screen counts as the app: keeps the meter's own WiFi on
@@ -8549,6 +8555,7 @@ void handleLive() {
   if (limOn && !limOverride && venAct >= 0 && venAct < venCount && venues[venAct].db == limDb && venues[venAct].win == limWin
       && venues[venAct].w == limW && venues[venAct].gap == limGap) vn = venues[venAct].name;
   String s = "{"; s.reserve(320);
+  if (server.uri() == "/api/signlive") { s += "\"pair\":\""; s += licenceId(); s += "\","; }
   jnum(s, "v", have, v);
   jnum(s, "now", live, f);
   char t[220];
@@ -8670,6 +8677,7 @@ void startServer() {
     server.on("/api/meters", sendMeters);
     server.on("/api/state", sendState);
     server.on("/api/live", handleLive);
+    server.on("/api/signlive", handleLive);
     server.on("/api/signkey", handleSignKey);
     server.on("/stage", handleStage);
     server.on("/api/set", handleSet);
