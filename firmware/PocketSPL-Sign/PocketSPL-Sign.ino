@@ -14,10 +14,11 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.10"
+#define SIGN_VERSION "2.1.12"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
+#include <esp_rom_crc.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
@@ -103,7 +104,9 @@ bool swapRun = false;                            // this start is the one-off "s
 const int BTN_UP = 6, BTN_DOWN = 7;            // WIFI SETUP, BRIGHTNESS (pressed = LOW)
 char AP_NAME[11] = "SPL-000000";
 String pairedId, signHost;
-bool unlinked=false;
+bool unlinked=false, productLocked=false;
+String chipId();
+bool signedBy(const String&,const String&);
 bool validPair(const String& id) {
   if (id.length() != 12) return false;
   for (int i=0; i<12; ++i) if (!isxdigit((unsigned char)id[i])) return false;
@@ -220,6 +223,7 @@ bool getLive(IPAddress ip, String& body, uint16_t timeout) {
     if (!validPair(pairedId)) return false;
     path = String("/api/signlive?pair=") + pairedId + "&";
   }
+  path+="screen=1&";
   // Discovery never registers a screen or shares its update key.
   if (haveMeter) path += String("sign=") + serialNo + "&v=" SIGN_VERSION "&k=" + updKey;
   if (!http.begin(tcp, ip.toString(), 80, path)) return false;
@@ -382,8 +386,10 @@ void setupPage() {
   p += F("<label>or type its name</label><input id=s name=ssid value='");
   p += htmlEsc(wSsid);
   p += F("'><label>WiFi password</label><input name=pass type=password placeholder='(unchanged if left blank)'>"
-         "<h2>Screen pairing</h2><p>This screen: ");
+         "<h2>Display connection</h2><p>This screen: ");
   p += htmlEsc(serialNo) + " (" + AP_NAME + ")</p>";
+  if(productLocked) p+=F("<p>PS-1S uses a cable for readings. WiFi is for software updates.</p>");
+  else {
   if(unlinked) p += F("<p>This screen was removed. Save WiFi with the ID blank, then tap WIFI to pair by code.</p>");
   p += F("<label>Meter pairing ID</label><input name=pair autocomplete=off autocapitalize=characters placeholder='12 characters' value='");
   p += htmlEsc(pairedId);
@@ -391,8 +397,9 @@ void setupPage() {
   if (pairedId.length()) p += F("<label><input style='width:auto' type=checkbox name=unpair value=1> Allow clearing this pairing if the ID is blank</label>");
   p += F("<label>Meter address (optional)</label><input name=meter placeholder='Leave blank for discovery' value='");
   p += htmlEsc(meterSet);
-  p += F("'><p class=n>Leave blank to follow IP changes. An address can help on networks that block discovery.</p>"
-         "<label style='display:flex;gap:10px;align-items:center;font-weight:600'><input type=checkbox name=flip value=1 style='width:auto'");
+  p += F("'><p class=n>Leave blank to follow IP changes. An address can help on networks that block discovery.</p>");
+  }
+  p += F("<label style='display:flex;gap:10px;align-items:center;font-weight:600'><input type=checkbox name=flip value=1 style='width:auto'");
   if (flipScreen) p += F(" checked");
   p += F("> Turn the picture upside down</label><p class=n>Leave this ticked for the PocketSPL case (USB-C at the top). "
          "Untick it if the numbers show upside down.</p><button>Save and restart</button></form></body></html>");
@@ -403,6 +410,10 @@ void savePage() {
   String s = web.arg("ssid");
   if (s.length() > 32 || web.arg("pass").length() > 64) { web.send(400, "text/plain", "Invalid WiFi details"); return; }
   if (!s.length()) { web.send(200, "text/html", "<meta name=viewport content='width=device-width'><p>Pick or type a WiFi name. <a href=/>Back</a>"); return; }
+  if (productLocked && (web.hasArg("pair") || web.hasArg("unpair") || web.hasArg("meter"))) {
+    web.send(403,"text/plain","Pairing locked");return;
+  }
+  if (!productLocked) {
   String id = web.arg("pair"); id.trim(); id.toUpperCase();
   if (!web.hasArg("pair") || (id.length() && !validPair(id)) ||
       (!id.length() && pairedId.length() && web.arg("unpair") != "1")) {
@@ -415,6 +426,7 @@ void savePage() {
     if (id.length()) prefs.putString("pair",id);
     else prefs.remove("pair");
     if (prefs.getString("pair","") != id) { web.send(500,"text/plain","Pairing could not be saved."); return; }
+  }
   }
   prefs.putString("ssid", s);
   if (web.arg("pass").length() || s != wSsid) prefs.putString("pass", web.arg("pass"));
@@ -460,10 +472,36 @@ String makeSerial() {                           // "sn 0003" sets SIGN-0003, oth
   snprintf(b, sizeof(b), "SIGN-%06lX", (unsigned long)((mac >> 24) & 0xFFFFFF));
   return String(b);
 }
+// Signed Workshop service command. Only Workshop can switch the display input.
+bool productService(const String& cmd) {
+  static String challenge;
+  static uint32_t started=0;
+  if (cmd=="product nonce") {
+    char random[33];
+    for(int i=0;i<4;i++) snprintf(random+8*i,9,"%08lx",(unsigned long)esp_random());
+    challenge=random; started=millis();
+    Serial.printf("Product %s %s %s\n",chipId().c_str(),challenge.c_str(),productLocked?"BUILTIN":"NETWORK");
+    return true;
+  }
+  if (!cmd.startsWith("product set ")) return false;
+  String target=cmd.substring(12,19), once=challenge; challenge="";
+  bool ok=once.length()==32 && millis()-started<60000 && cmd.length()>20 && cmd[19]==' ' &&
+          (target=="BUILTIN" || target=="NETWORK");
+  if (ok) ok=signedBy(String("PocketSPL|PRODUCT|")+chipId()+"|"+once+"|"+target,cmd.substring(20));
+  if (ok) {
+    bool integrated=target=="BUILTIN";
+    ok=prefs.putBool("builtIn",integrated)==1 && prefs.getBool("builtIn",!integrated)==integrated;
+  }
+  Serial.println(ok?"Product saved":"Product refused");
+  if (ok) { delay(350); ESP.restart(); }
+  return true;
+}
 String cmdBuf;
 void command(String s) {
   s.trim();
+  if (productService(s)) return;
   if (s == "info") {
+    Serial.println(productLocked?"Display input BUILTIN":"Display input NETWORK");
     Serial.printf("Model PS-SIGN\nSoftware v%s\nSerial %s\nBoard MPS3\nLicence ID %s\n", SIGN_VERSION, serialNo.c_str(), chipId().c_str());
     return;
   }
@@ -514,6 +552,7 @@ void command(String s) {
     delay(300); ESP.restart();
   }
   if (s == "status") {
+    Serial.println(productLocked?"Input PS-1S cable":"Input WiFi");
     Serial.printf("Sign %s v%s\n", serialNo.c_str(), SIGN_VERSION);
     if (setupMode) Serial.printf("WiFi setup: join %s on a phone\n", AP_NAME);
     else Serial.printf("WiFi %s: %s %s\n", wSsid.c_str(), WiFi.status() == WL_CONNECTED ? "connected" : "not connected",
@@ -532,7 +571,7 @@ void serialIn() {
   while (Serial.available()) {
     char c = Serial.read();
     if (c == '\n' || c == '\r') { if (cmdBuf.length()) { command(cmdBuf); cmdBuf = ""; } }
-    else if (cmdBuf.length() < 80) cmdBuf += c;
+    else if (cmdBuf.length() < 160) cmdBuf += c;
   }
 }
 
@@ -564,6 +603,37 @@ size_t firmwareLength(const String& value) {
   }
   return result;
 }
+bool validVer(const String&);
+int verCmp(const String&,const String&);
+// Integrated units require the same signed approval for phone and unattended updates.
+static mbedtls_sha256_context phoneHash;
+static bool phoneHashLive=false;
+static String approvedDigest;
+static void closePhoneHash(){
+  if(phoneHashLive)mbedtls_sha256_free(&phoneHash);
+  phoneHashLive=false;
+}
+static bool beginPhoneHash(){
+  closePhoneHash();
+  String v=web.arg("release"), h=web.arg("digest"), sig=web.arg("approval");
+  if(!validVer(v) || verCmp(v,SIGN_VERSION)<=0 || h.length()!=64 || sig.length()!=86)return false;
+  for(char c:h)if(!isxdigit((unsigned char)c))return false;
+  if(!signedBy(String("PocketSPL|SIGN|")+v+"|"+String((unsigned long)updTotal)+"|"+h,sig))return false;
+  approvedDigest=h;
+  mbedtls_sha256_init(&phoneHash);
+  phoneHashLive=true;
+  if(mbedtls_sha256_starts(&phoneHash,0)!=0){closePhoneHash();return false;}
+  return true;
+}
+static bool finishPhoneHash(){
+  uint8_t digest[32];
+  bool ok=phoneHashLive && mbedtls_sha256_finish(&phoneHash,digest)==0;
+  closePhoneHash();
+  if(!ok)return false;
+  char hex[65];
+  for(int i=0;i<32;i++)snprintf(hex+2*i,3,"%02x",digest[i]);
+  return approvedDigest.equalsIgnoreCase(hex);
+}
 void updUpload() {
   HTTPUpload& up = web.upload();
   if (up.status == UPLOAD_FILE_START) {
@@ -573,11 +643,15 @@ void updUpload() {
     // so another device on the venue WiFi can't load its own software onto the sign.
     if (web.arg("k") != updKey) updErr = "Locked. Update the sign from the meter's Software page.";
     else if (!updTotal) updErr = "Invalid firmware size.";
+    else if (productLocked && !beginPhoneHash()) updErr="A newer Workshop-approved release is required.";
     else if (!Update.begin(updTotal)) updErr = String("Couldn't start: ") + Update.errorString();
     if (updErr.length()) updating = false; else updPaint();
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!updating || updErr.length()) return;
     if (updGot == 0 && up.currentSize && up.buf[0] != 0xE9) { updErr = "That isn't stage sign software."; Update.abort(); return; }
+    if (updGot>updTotal || up.currentSize>updTotal-updGot || (productLocked && (!phoneHashLive || mbedtls_sha256_update(&phoneHash,up.buf,up.currentSize)!=0))) {
+      Update.abort();closePhoneHash();updErr="Invalid upload data.";updating=false;return;
+    }
     if (!updSawId) updSawId = uploadTag.feed(up.buf, up.currentSize);
     if (Update.write(up.buf, up.currentSize) != up.currentSize) { updErr = String("Write failed: ") + Update.errorString(); Update.abort(); return; }
     updGot += up.currentSize;
@@ -586,10 +660,12 @@ void updUpload() {
     if (!updating || updErr.length()) return;
     if (updGot != updTotal) { Update.abort(); updErr = "Incomplete upload."; return; }
     if (!updSawId) { updErr = "That isn't stage sign software."; Update.abort(); return; }
+    if(productLocked && !finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";return;}
     if (Update.end()) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
   } else if (up.status == UPLOAD_FILE_ABORTED) { updating = updOk = false; Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
 }
 void updDone() {
+  closePhoneHash();
   cors();
   if (updOk) {
     web.send(200, "application/json", "{\"ok\":true}");
@@ -668,6 +744,7 @@ void closePair(const char* reason) {
   paint();
 }
 void startPair() {
+  if (productLocked) return;
   if(WiFi.status()!=WL_CONNECTED){show=S_WIFI;paint();return;}
   pairCount=pairAttempts=pairIndex=0; pairOpen=true;pairAt=millis();pairPoll=pairAt-500;
   snprintf(screenCode,sizeof(screenCode),"%06lu",(unsigned long)(esp_random()%1000000UL));
@@ -763,12 +840,14 @@ void setup() {
   Serial.begin(115200);
   pinMode(BTN_UP, INPUT_PULLUP); pinMode(BTN_DOWN, INPUT_PULLUP);
   prefs.begin("sign", false);
+  productLocked=prefs.getBool("builtIn",prefs.isKey("builtIn"));
   pairedId = prefs.getString("pair", "");
   if (pairedId=="OFF") { unlinked=true; pairedId=""; }
   else if (!pairedId.length() && prefs.isKey("pair")) pairedId = "INVALID"; // never auto-select on a failed read
   snprintf(AP_NAME, sizeof(AP_NAME), "SPL-%06lX", (unsigned long)((ESP.getEfuseMac() >> 24) & 0xFFFFFF));
   signHost = "pocketspl-sign-" + chipId(); signHost.toLowerCase();
   wSsid = prefs.getString("ssid", ""); wPass = prefs.getString("pass", ""); meterSet = prefs.getString("meter", "");
+  if (productLocked) {meterSet="";pairedId="";unlinked=false;}
   bri = constrain(prefs.getUChar("bri", 2), 0, 3);
   flipScreen = prefs.getBool("flip", true);
   serialNo = makeSerial();
@@ -785,12 +864,12 @@ void setup() {
   else if (digitalRead(BTN_DOWN) == LOW) { testMode = true; testFrom = millis(); downWas = true; Serial.println("Test picture (press BRIGHTNESS to leave)"); }
   paint();
   Serial.println(FW_ID);
-  bool wantSetup = prefs.getBool("setup", false) || !wSsid.length() || digitalRead(BTN_UP) == LOW;
+  bool wantSetup = prefs.getBool("setup", false) || (!productLocked && !wSsid.length()) || digitalRead(BTN_UP) == LOW;
   prefs.remove("setup");
   if (wantSetup) { startSetup(); return; }
   attachInterrupt(BTN_UP, wifiEdge, CHANGE);
   WiFi.mode(WIFI_STA); WiFi.setHostname(signHost.c_str()); WiFi.setAutoReconnect(true); WiFi.setSleep(false);
-  WiFi.begin(wSsid.c_str(), wPass.c_str());
+  if(wSsid.length()) WiFi.begin(wSsid.c_str(), wPass.c_str());
   startWeb();
   show = S_WIFI;
 }
@@ -878,6 +957,9 @@ void autoUpdate() {                                // called when the meter says
   AutoRel r = autoParse(j);
   if (!r.v.length()) { autoLast = "approved update didn't check out"; return; }
   if (verCmp(r.v, SIGN_VERSION) <= 0) return;      // up to date
+  installApproved(r);
+}
+void installApproved(const AutoRel& r) {
   NetworkClientSecure c; c.useBuiltinCACertBundle(); HTTPClient h; h.setTimeout(15000);
   if (!h.begin(c, String(AUTO_BASE) + r.file)) return;
   int code = h.GET();
@@ -911,6 +993,130 @@ bool readingExpired(bool mismatch, uint32_t age) {
   return mismatch || age >= 750U;
 }
 
+// Only plain values cross the task boundary. The loop owns all display and flash writes.
+struct DisplayReport {
+  uint32_t ip,at;
+  bool approved;
+  char token[17],sn[16],key[17];
+};
+struct DisplayRelease {
+  uint32_t at;
+  char token[17],version[12],file[96],sha[65];
+  long size;
+};
+QueueHandle_t reportQueue=nullptr,releaseQueue=nullptr;
+void reportWorker(void*) {
+  DisplayReport report;
+  uint32_t checked=0, backoff=0;
+  for(;;) {
+    if(xQueueReceive(reportQueue,&report,portMAX_DELAY)!=pdTRUE)continue;
+    if(millis()-report.at>3000 || WiFi.status()!=WL_CONNECTED) continue;
+    WiFiClient client; HTTPClient h;
+    h.setReuse(false);h.setConnectTimeout(500);h.setTimeout(800);
+    if(!h.begin(client,IPAddress(report.ip).toString(),80,"/api/builtin"))continue;
+    h.addHeader("Content-Type","application/x-www-form-urlencoded");
+    const int code=h.POST(String("link=")+report.token+"&sn="+report.sn+"&v=" SIGN_VERSION "&k="+report.key);
+    h.end();
+    if(code!=200 || !report.approved || millis()-checked<backoff)continue;
+    checked=millis();backoff=300000;
+    String json;
+    if(!autoGet(String(AUTO_BASE)+"auto.json",json))continue;
+    AutoRel rel=autoParse(json);
+    if(!rel.v.length() || rel.file.length()>=96)continue;
+    if(verCmp(rel.v,SIGN_VERSION)<=0){backoff=21600000;continue;}
+    DisplayRelease result{};
+    result.at=millis();result.size=rel.size;
+    strlcpy(result.token,report.token,sizeof(result.token));
+    strlcpy(result.version,rel.v.c_str(),sizeof(result.version));
+    strlcpy(result.sha,rel.sha.c_str(),sizeof(result.sha));
+    strlcpy(result.file,rel.file.c_str(),sizeof(result.file));
+    xQueueOverwrite(releaseQueue,&result);
+  }
+}
+void startReports(){
+  reportQueue=xQueueCreate(1,sizeof(DisplayReport));
+  releaseQueue=xQueueCreate(1,sizeof(DisplayRelease));
+  if(reportQueue && releaseQueue && xTaskCreate(reportWorker,"sign-report",9216,nullptr,1,nullptr)==pdPASS)return;
+  if(reportQueue)vQueueDelete(reportQueue);
+  if(releaseQueue)vQueueDelete(releaseQueue);
+  reportQueue=releaseQueue=nullptr;
+  Serial.println("Update reporting unavailable. Wired readings remain active.");
+}
+void reportDisplay(uint32_t ip,const char* token,bool approved) {
+  static uint32_t lastReport=0;
+  if(!ip || !reportQueue || WiFi.status()!=WL_CONNECTED)return;
+  if(!lastReport || millis()-lastReport>=5000){
+    lastReport=millis();
+    DisplayReport report{};
+    report.ip=ip;report.at=lastReport;report.approved=approved;
+    strlcpy(report.sn,serialNo.c_str(),sizeof(report.sn));
+    strlcpy(report.token,token,sizeof(report.token));
+    strlcpy(report.key,updKey,sizeof(report.key));
+    xQueueOverwrite(reportQueue,&report);
+  }
+  DisplayRelease result;
+  if(xQueueReceive(releaseQueue,&result,0)==pdTRUE && approved && millis()-result.at<10000 &&
+     !strcmp(token,result.token) && !updating) {
+    AutoRel rel;
+    rel.v=result.version;rel.file=result.file;rel.sha=result.sha;rel.size=result.size;
+    if(rel.v.length() && rel.file.length() && rel.sha.length()==64)installApproved(rel);
+  }
+}
+// UART carries all readings. WiFi only reports this display for updates.
+bool parseProductFrame(const char *line,uint32_t& ip) {
+  size_t n=strlen(line);
+  if(n<41 || n>=192 || line[n-9]!='*' || line[16]!=':' || line[25]!=':' ||
+      line[26]!='{' || line[n-10]!='}') return false;
+  for(int i=0;i<16;i++)if(!isxdigit((unsigned char)line[i]))return false;
+  for(int i=0;i<8;i++)if(!isxdigit((unsigned char)line[17+i]) || !isxdigit((unsigned char)line[n-8+i]))return false;
+  if(esp_rom_crc32_le(0,(const uint8_t*)line,n-9)!=strtoul(line+n-8,nullptr,16))return false;
+  ip=strtoul(line+17,nullptr,16);
+  return true;
+}
+void displayLink() {
+  static bool active=false, collecting=false, started=false, approved=false;
+  static unsigned pos=0;
+  static char line[192], token[17]={};
+  static uint32_t seen=0,ip=0;
+  if(!started){
+    static uint32_t lastTry=0;
+    if(lastTry && millis()-lastTry<5000)return;
+    lastTry=millis();
+    Serial1.setRxBufferSize(1024);
+    Serial1.begin(115200,SERIAL_8N1,8,18);
+    if(!Serial1){show=S_NOSIG;paint();Serial1.end();return;}
+    startReports();started=true;
+  }
+  static uint32_t serviced=0;
+  // Do not replay old measurements after a blocked upload or diagnostic test.
+  if((active||collecting) && millis()-serviced>=750){
+    active=false;collecting=false;
+    for(int n=Serial1.available();n>0;--n)Serial1.read();
+  }
+  serviced=millis();
+  for(int n=Serial1.available();n>0;--n){
+    int c=Serial1.read();
+    if(c=='@'){pos=0;collecting=true;continue;}
+    if(!collecting)continue;
+    if(c=='\n'){
+      collecting=false;line[pos]=0;
+      if(parseProductFrame(line,ip)){
+        line[pos-9]=0;
+        if(strncmp(token,line,16)){haveLevel=false;held=-1;}
+        memcpy(token,line,16);
+        String reading(line+26);
+        takeReading(reading);approved=jTrue(reading,"au");
+        seen=millis();active=true;
+      }
+    }else if(c<32 || c>126 || pos>=sizeof(line)-1) collecting=false;
+    else line[pos++]=c;
+  }
+  if(!active || millis()-seen>=750){
+    active=false;show=S_NOSIG;haveLevel=false;held=-1;
+  }
+  if(millis()-lastPaint>=50){paint();lastPaint=millis();}
+  if(active) reportDisplay(ip,token,approved);
+}
 void loop() {
   uint32_t now = millis();
   matrix.sampleRefresh(now);
@@ -928,7 +1134,8 @@ void loop() {
   }
   if(pairOpen){servicePair();delay(2);return;}
   web.handleClient();
-  if (updating) { if (millis() - updAt > 30000) { Update.abort(); updating = updOk = false; } delay(1); return; }   // no polling while an update comes in
+  if (updating) { if (millis() - updAt > 30000) { Update.abort(); closePhoneHash(); updating = updOk = false; } delay(1); return; }   // no polling while an update comes in
+  if (productLocked) { displayLink();delay(2);return; }
   if (WiFi.status() != WL_CONNECTED) {
     if (show != S_WIFI) { show = S_WIFI; held = -1; }
     if (haveMeter) tcp.stop();

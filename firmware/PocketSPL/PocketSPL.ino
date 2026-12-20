@@ -68,6 +68,7 @@
     MODEL_NO   (below) is the model number, "PS-1". It stays the same for every meter of this design.
     Two versions share this one software file and the same case:
       PS-1   battery model (2000mAh LiPo)
+      PS-1S  sign meter: wired Feather without OLED or button. Set with model sign.
       PS-1W  wired model: no battery, powered from a USB plug pack, made to run nonstop in a venue.
              Set it once per meter in the Serial Monitor:  model wired   (or  model battery  to go back).
              It's kept through factory reset. The wired model:
@@ -125,6 +126,7 @@
 #include <esp_heap_caps.h>
 #include <mdns.h>
 #include <SPI.h>
+#include <esp_rom_crc.h>
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -165,7 +167,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.5"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.7"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -174,8 +176,10 @@ const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this f
 #define BOARD_FLASH "4MB"                   // built for the 4MB / 2MB PSRAM Feather (ADA5477)
 #endif
 const char FLASH_TAG[] = "POCKETSPL-FLASH " BOARD_FLASH ";";   // update files carry this: the wrong size is refused
+bool signMeter = false;
+bool oledReady = false;
 bool wiredModel = false;                    // PS-1W: no battery, USB powered nonstop (set with "model wired", kept in prefs)
-#define modelName() (wiredModel ? MODEL_NO "W" : MODEL_NO)   // macro, not a function: keeps Arduino's prototypes after the types
+#define modelName() (signMeter ? MODEL_NO "S" : wiredModel ? MODEL_NO "W" : MODEL_NO)   // macro, not a function: keeps Arduino's prototypes after the types
 const uint32_t WIRED_SCREEN_OFF_MS = 10UL * 60 * 1000;     // wired model: screen off after 10 min without a press
 const uint32_t WIRED_LOG_SAVE_MS   = 5UL * 60 * 1000;      // wired model: save the running log every 5 min
 const int NIGHT_LOUD_DB10 = 700, NIGHT_LOUD_MIN = 60;      // a night = at least 60 minutes at 70 dB(A)+ ...
@@ -202,6 +206,7 @@ struct ScreenInvite;
 struct SignSeen { char sn[16]; char v[12]; char k[17]; uint32_t ip; uint32_t at; };   // k: the sign's update key   // stage signs reading this meter
 SignSeen signsSeen[6];
 String removedSigns;
+char productToken[17]={};
 struct Peer { char name[34]; char host[40]; uint32_t ip; uint32_t at; };   // other meters on the same WiFi
 Peer peers[16]; int peerN = 0;
 mdns_search_once_t* peerQ = nullptr; uint32_t peerAt = 0;
@@ -223,7 +228,7 @@ bool parseSchedule(const String& in);
 // alerts (see "Alerts" further down)
 bool alOn = false, alBack = false;
 bool autoUpd = false; String autoLast;      // automatic updates (see "Automatic updates" further down)
-bool autoSignOk = false; uint32_t autoSignAt = 0;   // the stage signs may update now (told to them in /api/live)
+volatile bool autoSignOk = false; uint32_t autoSignAt = 0;   // the stage signs may update now (told to them in /api/live)
 String alTopic, alLast;                     // ntfy topic, result of the last send
 int alHold = 5, alRep = 30;                 // minutes over before the first alert / minutes between repeats
 uint32_t alOverSince = 0, alLastAt = 0; bool alAlerted = false;
@@ -3343,7 +3348,7 @@ void pushCanvas();                         // sends the whole frame (defined fur
 
 // 1..15 = normal (master contrast). 16 = Outdoor: master at full and the red/green/blue drive raised
 // as far as it goes (same colour balance as normal), about a third brighter than 15. Uses more battery.
-void setBrightness(uint8_t level) {
+void setBrightness(uint8_t level) { if (!oledReady || signMeter) return;
   uint8_t v = level > 15 ? 15 : level;
   static const uint8_t abcNorm[3] = {0xC8, 0x80, 0xC8}, abcOut[3] = {0xFF, 0xA3, 0xFF};
   oled.sendCommand(0xC1, level >= 16 ? abcOut : abcNorm, 3);   // SSD1351 colour contrast A/B/C
@@ -3360,6 +3365,7 @@ void queueMarker(const char* name) {
   pendingMarkSet = true;
   portEXIT_CRITICAL(&audioLock);
 }
+uint32_t sampleAtMs=0; // Protected by audioLock
 float msqF[3] = {0}, msqS[3] = {0};
 const int FR_N = 32;                       // the phone graph's readings: Fast level, 20 a second (mean-square, current weighting)
 float frBuf[FR_N]; uint32_t frSeq = 0; int frCount = 0;
@@ -3535,8 +3541,8 @@ uint32_t lastActivity = 0, ssAssertAt = 0;
 extern bool lastFrameOk;
 // puts the display in the state wanted; sends the commands again every few seconds so a missed one can't stick
 uint32_t screenOnAt = 0;                   // screen coming back: switched on once a fresh picture is in
-void screenAfterPush() { if (screenOnAt) { oled.sendCommand(0xAF); screenOnAt = 0; } }
-void applyScreen(bool off, bool dim, uint32_t now, bool force) {
+void screenAfterPush() { if (!oledReady || signMeter) return; if (screenOnAt) { oled.sendCommand(0xAF); screenOnAt = 0; } }
+void applyScreen(bool off, bool dim, uint32_t now, bool force) { if (!oledReady || signMeter) return;
   bool resend = force || (int32_t)(now - ssAssertAt) > 3000;
   if (screenOnAt && (int32_t)(now - screenOnAt) > 200) screenAfterPush();   // no frame came: switch on anyway
   if (off) {
@@ -3664,6 +3670,7 @@ void fastPlugCheck(uint32_t now) {
   else if (!charging && d >= 0.035f) { charging = true;  plugHoldUntil = now + 90000; vN = 0; }   // cable plugged in
 }
 void readBattery() {
+  if (signMeter) return;
   uint16_t v;
   if (gauge == G_NONE) {
     gaugeInit();
@@ -3870,7 +3877,7 @@ const char PAGE[] PROGMEM =
 "#graph{touch-action:pan-y}\n"
 "canvas.logoprev{width:128px;height:128px;aspect-ratio:1/1;image-rendering:pixelated;background:#000;border-radius:4px;margin:4px auto 12px}\n"
 "#schState{font-weight:600}\n"
-"body:not(.wired) .wiredonly{display:none!important}body.wired .battonly{display:none!important}\n"
+"body:not(.signmeter) .builtinonly,body.signmeter .externalonly,body.signmeter [data-go=\"logo\"],body.signmeter [data-page=\"logo\"],body.signmeter .oledonly{display:none!important}body:not(.wired) .wiredonly{display:none!important}body.wired .battonly{display:none!important}\n"
 ".check input{width:20px;height:20px;accent-color:var(--ink)}\n"
 "input[type=text],input[type=password],input:not([type]),.joinform input,.markform input,.addr input,.pinrow input{background:var(--recess);border:1px solid var(--rule);color:var(--ink);border-radius:var(--r-ctl);padding:11px 12px;font:500 16px \"Barlow SC\",sans-serif;width:100%;min-width:0}\n"
 "input:focus{outline:none;border-color:var(--mute)}\n"
@@ -4319,7 +4326,7 @@ const char PAGE[] PROGMEM =
     "</div>\n"
     "<div class=\"ctl\"><span>Weighting</span><div class=\"seg\" id=\"segW\"><button data-v=\"0\">A</button><button data-v=\"1\">C</button><button data-v=\"2\">Z</button></div></div>\n"
     "<div class=\"ctl\"><span>Response</span><div class=\"seg\" id=\"segR\"><button data-v=\"0\">Fast</button><button data-v=\"1\">Slow</button><button data-v=\"2\">Leq</button></div></div>\n"
-    "<div class=\"ctl\"><span>Meter screen</span><div class=\"seg\" id=\"segScr\"><button data-v=\"lvl\">Level</button><button data-v=\"4\">Gig</button></div></div>\n"
+    "<div class=\"ctl\"><span>Meter view</span><div class=\"seg\" id=\"segScr\"><button data-v=\"lvl\">Level</button><button data-v=\"4\">Gig</button></div></div>\n"
     "<button class=\"btn wide\" id=\"reset\">Reset Max and Leq</button>\n"
     "<label class=\"check\" style=\"margin-top:10px\"><input type=\"checkbox\" id=\"stgOn\"> Stage check: LAeq and LCeq over 5 min</label>\n"
   "</div>\n"
@@ -4406,7 +4413,7 @@ const char PAGE[] PROGMEM =
     "<h2>Look</h2>\n"
     "<div class=\"looks\" id=\"looks\"><button type=\"button\" class=\"lk0\" data-v=\"0\"><i>89.7</i>Clean</button><button type=\"button\" class=\"lk1\" data-v=\"1\"><i>89.7</i>Studio</button></div>\n"
     "<div class=\"ctl\"><span>Appearance</span><div class=\"seg\" id=\"segMode\"><button type=\"button\" data-v=\"auto\">Auto</button><button type=\"button\" data-v=\"light\">Light</button><button type=\"button\" data-v=\"dark\">Dark</button></div></div>\n"
-    "<p class=\"note\">The look changes the phone and the meter's screen. Appearance is just for this phone: Auto follows the phone's light or dark setting.</p>\n"
+    "<p class=\"note\">The look changes the app and any built-in meter screen. Appearance is just for this phone: Auto follows the phone's light or dark setting.</p>\n"
   "</div>\n"
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"logo\">\n"
@@ -4436,17 +4443,17 @@ const char PAGE[] PROGMEM =
   "</div>\n"
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
-    "<h2>Meter screen</h2>\n"
+    "<h2>Level colours and display</h2>\n"
     "<div data-lock>\n"
-    "<div class=\"row\"><label>Brightness</label><input type=\"range\" id=\"bright\" min=\"1\" max=\"16\" step=\"1\"></div>\n"
+    "<div class=\"oledonly row\"><label>Brightness</label><input type=\"range\" id=\"bright\" min=\"1\" max=\"16\" step=\"1\"></div>\n"
     "<div class=\"row\"><label>Amber from</label><div class=\"step\"><button data-k=\"amber\" data-d=\"-1\">−</button><output id=\"amber\">--</output><button data-k=\"amber\" data-d=\"1\">+</button></div></div>\n"
     "<div class=\"row\"><label>Red from</label><div class=\"step\"><button data-k=\"red\" data-d=\"-1\">−</button><output id=\"red\">--</output><button data-k=\"red\" data-d=\"1\">+</button></div></div>\n"
-    "<p class=\"note\">Brightness all the way up is Outdoor: about a third brighter, for daylight. It uses more battery.</p>\n"
+    "<p class=\"oledonly note\">Brightness all the way up is Outdoor: about a third brighter, for daylight. It uses more battery.</p>\n"
     "<p class=\"note\">The level turns amber and then red at these levels, on the meter and the phone.</p>\n"
     "</div>\n"
   "</div>\n"
 "\n"
-  "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
+  "<div class=\"card oledonly\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
     "<h2>Screen saver</h2>\n"
     "<div data-lock>\n"
     "<label class=\"check\"><input type=\"checkbox\" id=\"ssOn\"> Turn the screen off when it's not being used</label>\n"
@@ -4575,7 +4582,7 @@ const char PAGE[] PROGMEM =
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-page=\"add\" data-lock>\n"
     "<h2>Add a network</h2>\n"
-    "<p class=\"note\">Add your home, studio or venue WiFi. The meter shows its new address on screen once it joins.</p>\n"
+    "<p class=\"note\">Add your home, studio or venue WiFi. After joining, check your router for the meter’s address.</p>\n"
 
     "<button class=\"btn wide\" id=\"scanBtn\">Find networks</button>\n"
     "<div id=\"scanList\" class=\"list\"></div>\n"
@@ -4639,9 +4646,9 @@ const char PAGE[] PROGMEM =
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
     "<h2>Stage signs</h2>\n"
-"<p>Pair with <b id=\"pairTarget\">this meter</b></p>\n"
+"<p class=\"builtinonly\">The built-in display receives readings by cable. Connect both boards to the same Wi-Fi for updates.</p><div class=\"externalonly\"><p>Pair with <b id=\"pairTarget\">this meter</b></p>\n"
 "<p class=\"note\">With both devices on the same WiFi, tap WIFI on the sign once. Enter its code here within 90 seconds. Tap WIFI again to cancel.</p><div id=\"inviteList\"></div>\n"
-"<details><summary>Manual pairing</summary><p>Meter pairing ID <b id=\"pairId\">--</b></p><p class=\"note\">Hold WIFI for 3 seconds and join the network shown on the sign to enter the ID manually.</p></details>\n"
+"<details><summary>Manual pairing</summary><p>Meter pairing ID <b id=\"pairId\">--</b></p><p class=\"note\">Hold WIFI for 3 seconds and join the network shown on the sign to enter the ID manually.</p></details></div>\n"
     "<div id=\"signList\"><p class=\"note\">No screens are currently displaying this meter.</p></div>\n"
     "<p class=\"note\" id=\"signMsg\" hidden></p>\n"
     "<p class=\"note\">Updating a sign keeps its WiFi and brightness. The screen may go dark during installation. Follow progress here and keep power connected until it restarts. The phone needs internet once to download the update.</p>\n"
@@ -5364,9 +5371,9 @@ const char PAGE[] PROGMEM =
 "  for(const row of old.values())row.remove();\n"
 "}\n"
 "function renderSigns(){ renderInvites(); if(st) $(\"pairId\").textContent=st.lid||\"--\"; if(!st||!Array.isArray(st.signs)) return; if(st.signs.length&&!signInfo) checkSign(false);\n"
-  "const key=JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
+  "const key=st.model+JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
   "const box=$(\"signList\"); box.innerHTML=\"\";\n"
-  "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=\"No screens are currently displaying this meter.\"; box.appendChild(p); return; }\n"
+  "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=st.model===\"PS-1S\"?\"Display update connection offline.\":\"No screens are currently displaying this meter.\"; box.appendChild(p); return; }\n"
   "if(signInfo && signInfo.notes && st.signs.some(g=>verCmp(signInfo.version,g.v)>0)){const note=document.createElement(\"p\");note.className=\"note\";note.textContent=\"Sign v\"+signInfo.version+\" — \"+signInfo.notes;box.appendChild(note);}\n"
   "st.signs.forEach(g=>{ const row=document.createElement(\"div\"); row.className=\"row\";\n"
     "const l=document.createElement(\"label\"); l.textContent=g.sn+(g.ago>20?\" (not seen for \"+Math.round(g.ago/60)+\" min)\":\"\");\n"
@@ -5374,7 +5381,7 @@ const char PAGE[] PROGMEM =
     "const newer=signInfo && verCmp(signInfo.version,g.v)>0;\n"
     "if(newer && g.ago<=20){ const b=document.createElement(\"button\"); b.className=\"btn wide primary\"; b.type=\"button\";\n"
       "b.textContent=signBusy===g.sn?\"Updating…\":\"Update \"+g.sn+\" to v\"+signInfo.version; b.disabled=!!signBusy; b.onclick=()=>updateSign(g); box.appendChild(b); }\n"
-"    const del=document.createElement(\"button\"); del.className=\"btn wide\"; del.type=\"button\";\n"
+"    if(st.model===\"PS-1S\")return; const del=document.createElement(\"button\"); del.className=\"btn wide\"; del.type=\"button\";\n"
 "    del.textContent=\"Remove sign\";del.setAttribute(\"aria-label\",\"Remove sign \"+g.sn);\n"
 "    del.disabled=!!signBusy;del.onclick=()=>removeScreen(g);box.appendChild(del);\n"
 "  }); }\n"
@@ -5390,16 +5397,31 @@ const char PAGE[] PROGMEM =
 "  finally{signBusy=\"\";signKey=\"\";renderSigns();}\n"
 "}\n"
 "function signMsg(t,bad){ const m=$(\"signMsg\"); m.hidden=!t; m.textContent=t||\"\"; m.style.color=bad?\"var(--red,#e33)\":\"\"; }\n"
+"async function approvalQuery(kind,v,n){\n"
+"  if(st.model!==\"PS-1S\")return \"\";\n"
+"  const key=\"ps-approved-\"+kind, id=kind===\"s\"?\"vs\":\"v\";\n"
+"  const matches=a=>a&&a[id]===v&&a[\"s\"+kind]===n&&/^[0-9a-f]{64}$/i.test(a[\"h\"+kind])&&/^[a-zA-Z0-9_-]{86}$/.test(a[\"g\"+kind]);\n"
+"  let a;\n"
+"  try{a=JSON.parse(localStorage.getItem(key));}catch(e){}\n"
+"  if(!matches(a)){\n"
+"    const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);\n"
+"    try{const r=await fetch(\"https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/auto.json\",{cache:\"no-store\",signal:ctl.signal});if(r.ok)a=await r.json();}catch(e){}finally{clearTimeout(timer);}\n"
+"    if(!matches(a))throw Error(\"Workshop approval unavailable for this version. Check internet access or wait for approval.\");\n"
+"    try{localStorage.setItem(key,JSON.stringify(a));}catch(e){}\n"
+"  }\n"
+"  return \"&\"+new URLSearchParams({release:v,digest:a[\"h\"+kind],approval:a[\"g\"+kind]});\n"
+"}\n"
 "async function updateSign(g){ if(signBusy||!signInfo) return; signBusy=g.sn; signKey=\"\"; renderSigns();\n"
   "try{ signMsg(\"Downloading the sign update…\");\n"
     "let blob; try{ blob=await fetchFirmware(Object.assign({},signInfo,{url:new URL(signInfo.url,SIGN_URL).href}),null); }\n"
     "catch(e){ throw new Error(\"Couldn't download it: the phone needs internet (mobile data, or a WiFi with internet).\"); }\n"
+"    const proof=await approvalQuery(\"s\",signInfo.version,blob.size);\n"
     "let kr={}; try{ kr=await (await fetch(\"/api/signkey?sn=\"+encodeURIComponent(g.sn)+\"&ip=\"+encodeURIComponent(g.ip)+pinQ(),{cache:\"no-store\"})).json(); }catch(e){}\n"
     "if(kr.denied) throw new Error(\"Settings are locked. Unlock them in Settings first.\");\n"
     "if(!kr.k && verCmp(g.v,\"1.0.4\")>=0) throw new Error(\"The sign hasn't checked in yet. Wait a few seconds and try again.\");\n"
     "if(verCmp(g.v,\"2.1.8\")>=0){const c=new AbortController(),t=setTimeout(()=>c.abort(),4000);try{const info=await (await fetch(\"http://\"+g.ip+\"/api/info\",{cache:\"no-store\",signal:c.signal})).json();if(info.model!==\"PS-SIGN\"||info.serial!==g.sn||info.v!==g.v)throw 0;}catch(e){throw new Error(\"Cannot confirm this screen. Refresh the list and try again.\");}finally{clearTimeout(t);}}\n"
     "signMsg(\"Sending to \"+g.sn+\"… 0%\");\n"
-    "const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size+(kr.k?\"&k=\"+kr.k:\"\"));\n"
+    "const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size+proof+(kr.k?\"&k=\"+kr.k:\"\"));\n"
       "x.upload.onprogress=e=>{ if(e.lengthComputable) signMsg(\"Sending to \"+g.sn+\"… \"+Math.round(e.loaded/e.total*100)+\"%\"); };\n"
       "x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The sign gave an odd answer.\"}); } };\n"
       "x.onerror=()=>res({ok:false,err:\"Couldn't reach the sign. Check the phone is on the same WiFi as the sign.\"});\n"
@@ -5435,10 +5457,10 @@ const char PAGE[] PROGMEM =
   "$(\"updInstall\").textContent = ready ? \"Install update\" : \"Download and install\";\n"
   "if(v){ $(\"updVer\").textContent=\"Version \"+v+\" is available\";\n"
     "$(\"updNotes\").textContent = (online && upd.info.notes ? upd.info.notes+\"\\n\" : \"\") +\n"
-      "(ready ? \"Downloaded to this phone and ready. No internet needed to install.\"\n"
+      "(ready ? \"Downloaded to this phone and ready to install.\"\n"
        ": upd.fetching ? \"Downloading to this phone…\"\n"
        ": online ? \"\" : \"Your phone needs internet once to download it: mobile data, or join the meter to a WiFi with internet (Settings → WiFi). After that you can install it any time.\"); }\n"
-  "$(\"updCheck\").hidden = upd.busy; $(\"updFileBtn\").hidden = upd.busy;\n"
+  "$(\"updCheck\").hidden = upd.busy; $(\"updFileBtn\").hidden = upd.busy || st.model===\"PS-1S\";\n"
   "if(!upd.busy){\n"
     "$(\"updMsg\").textContent = upd.state===\"checking\" ? \"Checking for updates…\" : upd.note ? upd.note :\n"
       "upd.state===\"offline\" && !v ? \"Couldn't check online: the phone needs internet. Try with mobile data on, or join the meter to a WiFi with internet (Settings → WiFi).\" :\n"
@@ -5450,7 +5472,7 @@ const char PAGE[] PROGMEM =
   "$(\"subSoftware\").classList.toggle(\"hasupd\", !!v && !upd.busy);\n"
 "}\n"
 "const ck=v=>v+(st&&st.board==='4MB'?'-4mb':'');   // the phone keeps each board size's file separately\n"
-"async function refreshCached(){ const v=newestKnown(); upd.cached = v && await fwCache.get(ck(v)) ? v : null; renderUpd(); }\n"
+"async function refreshCached(){ const v=newestKnown(); const b=v&&await fwCache.get(ck(v)); try{if(b)await approvalQuery(\"8\",v,b.size); upd.cached=b?v:null;}catch(e){upd.cached=null;} renderUpd(); }\n"
 "async function fetchFirmware(i, onProg){   // download from the update site, checking the size\n"
   "const url=new URL(i.url, UPDATE_URL).href;\n"
   "const r=await fetch(url,{cache:\"no-store\"}); if(!r.ok) throw 0;\n"
@@ -5465,9 +5487,9 @@ const char PAGE[] PROGMEM =
 "}\n"
 "async function prefetch(){   // get the new version onto the phone in the background, while there's internet\n"
   "const i=upd.info; if(!i || !st || verCmp(i.version, st.fw)<=0 || upd.fetching || upd.cached===i.version) return;\n"
-  "if(await fwCache.get(ck(i.version))){ upd.cached=i.version; renderUpd(); return; }\n"
+  "const cachedBlob=await fwCache.get(ck(i.version)); if(cachedBlob){try{await approvalQuery(\"8\",i.version,cachedBlob.size);upd.cached=i.version;}catch(e){upd.cached=null;}renderUpd();return;}\n"
   "upd.fetching=true; renderUpd();\n"
-  "try{ const b=await fetchFirmware(i,null); await fwCache.put(ck(i.version),b); upd.cached=i.version; }catch(e){}\n"
+  "try{ const b=await fetchFirmware(i,null); await approvalQuery(\"8\",i.version,b.size); await fwCache.put(ck(i.version),b); upd.cached=i.version; }catch(e){}\n"
   "upd.fetching=false; renderUpd();\n"
 "}\n"
 "async function checkUpdate(force){\n"
@@ -5490,10 +5512,12 @@ const char PAGE[] PROGMEM =
   "$(\"updProg\").hidden=false; $(\"updStep\").textContent=text; $(\"updBar\").style.width=w; $(\"updMsg\").hidden=false; $(\"updMsg\").textContent=\"\";\n"
   "const b=$(\"updBanner\"); b.hidden=$(\"updBox\").offsetParent!==null; b.className=\"updbanner\"; clearTimeout(b._t);   // shows on the other pages while updating (the Software page has its own)\n"
   "$(\"updBanText\").textContent=\"Software update: \"+text; $(\"updBanProg\").hidden=false; $(\"updBanBar\").style.width=w; }\n"
-"function sendFirmware(blob, onProg){\n"
+"async function sendFirmware(blob, onProg){\n"
+"  let proof;try{proof=await approvalQuery(\"8\",upd.toVer,blob.size);}catch(e){return {ok:false,err:e.message};}\n"
+
   "if(window.__simUpload) return window.__simUpload(blob,onProg);\n"
   "return new Promise((res)=>{\n"
-    "const x=new XMLHttpRequest(); x.open(\"POST\",\"/api/update?size=\"+blob.size+(upd.toVer?\"&ver=\"+encodeURIComponent(upd.toVer):\"\")+pinQ()); x.setRequestHeader(\"X-PSPL\",\"1\");\n"
+    "const x=new XMLHttpRequest(); x.open(\"POST\",\"/api/update?size=\"+blob.size+proof+(upd.toVer?\"&ver=\"+encodeURIComponent(upd.toVer):\"\")+pinQ()); x.setRequestHeader(\"X-PSPL\",\"1\");\n"
     "x.upload.onprogress=e=>{ if(e.lengthComputable) onProg(e.loaded/e.total); };\n"
     "x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The meter gave an odd answer.\"}); } };\n"
     "x.onerror=()=>res({ok:false,err:\"Lost the connection to the meter. Nothing was changed unless the meter shows UPDATED.\"});\n"
@@ -5518,9 +5542,9 @@ const char PAGE[] PROGMEM =
     "await new Promise(z=>setTimeout(z,2000));\n"
     "const up=await call(\"/api/state\");\n"
     "if(!up) wentAway=true;\n"
-    "else if(st.fw && st.fw!==was){ fwCache.clear(); upd.cached=null; updDone(true,\"Updated to version \"+st.fw+\".\"); return; }\n"
-    "else if(wentAway){ updDone(true,\"The meter restarted. It's on version \"+st.fw+\".\"); return; }\n"
-    "if(Date.now()-t0>90000){ updDone(true,\"Installed. If this page doesn't come back, rejoin the meter's WiFi and reload.\"); return; }\n"
+    "else if(st.fw && st.fw!==was && (!upd.toVer || upd.toVer===st.fw)){ fwCache.clear(); upd.cached=null; updDone(true,\"Updated to version \"+st.fw+\".\"); return; }\n"
+    "else if(wentAway && !upd.toVer){ updDone(true,\"The meter restarted. It's on version \"+st.fw+\".\"); return; }\n"
+    "if(Date.now()-t0>90000){ updDone(false,\"Restart was not confirmed. Reconnect and check the version before retrying.\"); return; }\n"
     "wait();\n"
   "};\n"
   "wait();\n"
@@ -5642,7 +5666,7 @@ const char PAGE[] PROGMEM =
 "}\n"
 "let schShown=null;\n"
 "function renderSchedule(){\n"
-  "document.body.classList.toggle(\"wired\",!!st.wired); $(\"logSaveNote\").textContent = st.wired ? \"Saved in the meter every 5 minutes (up to 24 hours), so a power cut loses at most 5 minutes.\" : \"Saved in the meter every minute (up to 24 hours), so switching off doesn't lose it.\";\n"
+  "document.body.classList.toggle(\"signmeter\",st.model===\"PS-1S\"); document.body.classList.toggle(\"wired\",!!st.wired); $(\"logSaveNote\").textContent = st.wired ? \"Saved in the meter every 5 minutes (up to 24 hours), so a power cut loses at most 5 minutes.\" : \"Saved in the meter every minute (up to 24 hours), so switching off doesn't lose it.\";\n"
   "if(!st.wired) return;\n"
   "const unlocked=!!(st.plg&&st.plg.sched); $(\"schLocked\").hidden=unlocked; $(\"schBody\").hidden=!unlocked;\n"
   "const ss=$(\"sum_sched\"); if(ss) ss.textContent=!unlocked?\"Locked\":st.schon&&st.sch?(st.standby?\"Standby\":\"On\"):\"Off\";\n"
@@ -5676,7 +5700,7 @@ const char PAGE[] PROGMEM =
   "$(\"lockOff\").hidden=locked; $(\"lockOn\").hidden=!locked;\n"
   "$(\"unlockRow\").hidden=open; $(\"unlockedActs\").hidden=!(locked&&pinVerified);\n"
   "$(\"lockState\").textContent = pinVerified ? \"Locked, but unlocked on this phone until you close the page.\" : \"Locked. Enter the PIN to change settings.\";\n"
-  "$(\"snVal\").textContent=st.sn||\"--\"; $(\"modelVal\").textContent=st.model?\"PocketSPL \"+st.model+(st.board?\" · \"+st.board+\" board\":\"\"):\"--\"; $(\"fwVer2\").textContent=st.fw?\"v\"+st.fw:\"--\";\n"
+  "$(\"snVal\").textContent=st.sn||\"--\"; $(\"modelVal\").textContent=st.model?\"PocketSPL \"+st.model+(st.model===\"PS-1S\"?\" Sign Meter\":\"\")+(st.board?\" · \"+st.board+\" board\":\"\"):\"--\"; $(\"fwVer2\").textContent=st.fw?\"v\"+st.fw:\"--\";\n"
   "$(\"chipT\").textContent=st.chipc?st.chipc+\" °C\":\"--\";\n"
   "const fc=st.fcal; $(\"fcalBox\").hidden = fc===null||fc===undefined;\n"
   "if(fc!==null&&fc!==undefined){ $(\"fcalVal\").textContent=(fc>=0?\"+\":\"\")+fc.toFixed(1)+\" dB\"; $(\"fcalBack\").disabled=Math.abs(fc-st.cal)<0.005; }\n"
@@ -6412,7 +6436,7 @@ void sendState() {
   addInvitations(s);
   s += ",\"signs\":[";                                     // stage signs seen in the last 10 minutes
   first = true;
-  for (int i = 0; i < 6; i++) if (signsSeen[i].sn[0] && millis() - signsSeen[i].at < 600000UL) {
+  for (int i = 0; i < 6; i++) if (signsSeen[i].sn[0] && millis() - signsSeen[i].at < (signMeter?20000UL:600000UL)) {
     s += first ? "{" : ",{"; first = false;
     s += "\"sn\":\""; s += signsSeen[i].sn; s += "\",\"v\":\""; s += signsSeen[i].v;
     s += "\",\"ip\":\""; s += IPAddress(signsSeen[i].ip).toString(); s += "\",\"ago\":"; s += (millis() - signsSeen[i].at) / 1000; s += "}";
@@ -8538,7 +8562,7 @@ void handleTouchIcon() {
 // Keeps this unit's factory calibration, serial number, model and plugin licences, then restarts.
 void factoryReset() {
   String sn = prefs.getString("sn", "");
-  bool wired = prefs.getBool("wired", false);
+  bool wired = wiredModel;
   uint32_t lseq = prefs.getUInt("lseq", 0);
   bool fsSeen = prefs.getBool("fsSeen", false) || fsOk;
   String previousFirmware = prefs.getString("fwv", "");
@@ -8549,6 +8573,8 @@ void factoryReset() {
   if (factoryCalSet) { prefs.putFloat("fcal", factoryCal); prefs.putBool("fcalok", true); prefs.putFloat("cal", factoryCal); }
   if (sn.length()) prefs.putString("sn", sn);
   if (wired) prefs.putBool("wired", true);
+  if (signMeter) prefs.putBool("signMeter", true);
+  prefs.putUChar("hwModel",signMeter?2:wired?1:0);
   prefs.putUInt("lseq", lseq);
   if (fsSeen) prefs.putBool("fsSeen", true);
   if (previousFirmware.length()) prefs.putString("fwv", previousFirmware);
@@ -8621,6 +8647,7 @@ bool markRemoved(const String& sn,bool remove) {
   return true;
 }
 void removeSign() {
+  if(signMeter){server.send(403,"text/plain","PS-1S uses a wired display");return;}
   if (rejectCrossSite()) return;
   server.sendHeader("Cache-Control","no-store");
   if (!pinOk()) { server.send(403,"text/plain","Unlock settings first.");return; }
@@ -8636,6 +8663,7 @@ void removeSign() {
   server.send(409,"text/plain","Screen details changed. Refresh and try again.");
 }
 void signInvitation() {
+  if(signMeter){server.send(403,"text/plain","PS-1S uses a wired display");return;}
   if (rejectCrossSite()) return;
   server.sendHeader("Cache-Control","no-store");
   const String sn=server.arg("sn"), ticket=server.arg("ticket");
@@ -8672,6 +8700,7 @@ void signInvitation() {
   server.send(200,"text/plain",reply);
 }
 void submitSignCode() {
+  if(signMeter){server.send(403,"text/plain","PS-1S uses a wired display");return;}
   if (rejectCrossSite()) return;
   server.sendHeader("Cache-Control","no-store");
   if (!pinOk()) {server.send(403,"text/plain","Unlock settings first."); return;}
@@ -8702,6 +8731,9 @@ void handleLive() {
     server.send(409, "text/plain", "Meter ID mismatch"); return;
   }
   if (server.hasArg("sign") && rejectCrossSite()) return;
+  if (signMeter && (server.hasArg("sign") || server.uri()=="/api/signlive" || server.hasArg("screen"))) {
+    server.send(409,"text/plain","PS-1S uses the internal display cable");return;
+  }
   if (server.hasArg("sign") && isRemoved(server.arg("sign"))) {
     server.sendHeader("Cache-Control","no-store");
     server.send(410,"text/plain","removed:"+licenceId());return;
@@ -8842,6 +8874,20 @@ void startServer() {
     server.on("/api/meters", sendMeters);
     server.on("/api/state", sendState);
     server.on("/api/live", handleLive);
+    server.on("/api/builtin",HTTP_POST,[](){
+      if(rejectCrossSite())return;
+      if(!signMeter || !productToken[0] || server.arg("link")!=productToken || server.arg("k").length()!=16){
+        server.send(403,"text/plain","No wired link");return;
+      }
+      const String sn=server.arg("sn"), v=server.arg("v"), key=server.arg("k");
+      if(!tokenOk(sn,15,false) || !validVersion(v) || !tokenOk(key,16,false)){
+        server.send(400,"text/plain","Invalid display details");return;
+      }
+      // Only the cable-connected display is part of this product.
+      memset(signsSeen,0,sizeof(signsSeen));
+      noteSign(sn,v,key,server.client().remoteIP());
+      server.send(200,"text/plain","OK");
+    });
     server.on("/api/signlive", handleLive);
     server.on("/api/signinvite", HTTP_POST, signInvitation);
     server.on("/api/removesign", HTTP_POST, removeSign);
@@ -9181,6 +9227,7 @@ void processAudio() {
   if (rawMax - rawMin < 6e-7f) { if (!micFlatSince) { uint32_t m = millis(); micFlatSince = m ? m : 1; } }   // no signal at all
   else micFlatSince = 0;
   portENTER_CRITICAL(&audioLock);
+  sampleAtMs=millis();
   for (int w = 0; w < 3; w++) { msqF[w] = f[w]; msqS[w] = s[w]; }
   if (warmup > 0) { warmup -= n; portEXIT_CRITICAL(&audioLock); return; }
   if (seedAverages) {
@@ -11368,7 +11415,7 @@ void powerOff(const char* l1, const char* l2, const char* hint) {
   }
   saveCurrentLog(true);                     // keep the last few seconds and any new marker
   pushCanvas(); delay(3000);
-  oled.enableDisplay(false);
+  if (oledReady && !signMeter) oled.enableDisplay(false);
   if (wifiOn) wifiStop();
   esp_deep_sleep_start();   // stays off until the power switch is turned off and on
 }
@@ -11563,10 +11610,13 @@ void productionCheck() {
   Serial.printf("Unit: %s, software %s, serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
   setBrightness(15);
   // 1. Screen: look for clean red, green, blue and white with no dead lines
+  if (signMeter) res[n++] = {"Screen", true, "no local OLED, test sign separately"};
+  else {
   const uint16_t cols[4] = {C_RED, C_GREEN, rgb(0, 0, 255), rgb(255, 255, 255)};
   Serial.println("Screen: watch for red, green, blue, white, with no lines or dead spots.");
   for (int i = 0; i < 4; i++) { canvas.fillScreen(cols[i]); pushCanvas(); delay(800); }
   res[n++] = {"Screen", true, "check by eye"};
+  }
   // 2. Button (the wired model has none)
   bool pressed = false;
   if (wiredModel) res[n++] = {"Button", true, "none, wired model"};
@@ -11636,7 +11686,7 @@ void productionCheck() {
 char adminNonce[17] = ""; uint32_t adminUntil = 0;
 bool adminOk() { return adminUntil && (int32_t)(adminUntil - millis()) > 0; }
 bool needsAdmin(const String& s) {
-  return s.startsWith("sn ") || s == "factory cal" || s.startsWith("cal94") || s.startsWith("cal ") || s == "model wired" || s == "model battery";
+  return s.startsWith("sn ") || s == "factory cal" || s.startsWith("cal94") || s.startsWith("cal ") || s == "model sign" || s == "model wired" || s == "model battery";
 }
 bool adminCmd(const String& s) {             // nonce / auth; true if it was one of them
   if (s == "nonce") {
@@ -11660,7 +11710,7 @@ void handleSerial() {
   if (needsAdmin(s) && !adminOk()) { Serial.println("Locked. Set up meters with the PocketSPL Workshop app."); return; }
   if (s == "help") {
     Serial.printf("PocketSPL  model %s  software v%s  serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
-    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | info | level | lic <plugin> <code> | wifi reset | scan");
+    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | model sign | info | level | lic <plugin> <code> | wifi reset | scan");
     return;
   }
   if (s == "test") { productionCheck(); return; }
@@ -11679,9 +11729,26 @@ void handleSerial() {
     toast("Factory cal", "Saved", 1500);
     return;
   }
-  if (s == "model wired" || s == "model battery") {
-    wiredModel = s == "model wired"; prefs.putBool("wired", wiredModel);
-    Serial.printf("Model set to %s (%s)\n", modelName(), wiredModel ? "wired, no battery" : "battery");
+  if (s == "model sign" || s == "model wired" || s == "model battery") {
+    bool nextSign = s == "model sign";
+    if(nextSign && strcmp(BOARD_FLASH,"8MB")){Serial.println("PS-1S needs an 8MB board");return;}
+    bool nextWired = nextSign || s == "model wired";
+    uint8_t model=nextSign?2:nextWired?1:0;
+    if (prefs.putUChar("hwModel",model)!=1 || prefs.getUChar("hwModel",255)!=model) {
+      Serial.println("Model save failed"); return;
+    }
+    prefs.putBool("wired",nextWired);
+    prefs.putBool("signMeter",nextSign);
+    if (signMeter!=nextSign) {
+      Serial.printf("Model set to %s (restarting)\n",nextSign?"PS-1S":nextWired?"PS-1W":"PS-1");
+      saveCurrentLog(true);
+      delay(500);
+      ESP.restart();
+      return;
+    }
+    signMeter = nextSign;
+    wiredModel = nextWired;
+    Serial.printf("Model set to %s (%s)\n", modelName(), signMeter ? "integrated sign meter" : wiredModel ? "wired, no battery" : "battery");
     toast("Model", modelName(), 1500);
     return;
   }
@@ -11775,7 +11842,7 @@ static uint32_t bandHash(const uint16_t* p) {   // FNV-1a over the band's 1024 w
   for (int i = 0; i < 128 * 8 / 2; i++) { h ^= w[i]; h *= 16777619u; }
   return h;
 }
-void pushCanvasServed() {
+void pushCanvasServed() { if (!oledReady || signMeter) return;
   uint16_t* b = canvas.getBuffer();
   for (int y = 0; y < 128; y += 8) {
     uint16_t* row = b + y * 128;
@@ -11787,7 +11854,7 @@ void pushCanvasServed() {
   lastFrameOk = true;
   if (wifiOn && !inServer) { inServer = true; server.handleClient(); inServer = false; }   // answer the phone between frames
 }
-void pushCanvas() { oled.drawRGBBitmap(0, 0, canvas.getBuffer(), 128, 128); lastFrameOk = false; }   // full frame (other screens)
+void pushCanvas() { if (!oledReady || signMeter) return; oled.drawRGBBitmap(0, 0, canvas.getBuffer(), 128, 128); lastFrameOk = false; }   // full frame (other screens)
 
 void drawFrame(uint32_t now) {             // draw whichever screen is showing and send it to the OLED
   takeSnapshot();
@@ -12050,10 +12117,40 @@ size_t firmwareLength(const String& value) {
   }
   return result;
 }
+// Integrated units require the same signed approval for phone and unattended updates.
+static mbedtls_sha256_context phoneHash;
+static bool phoneHashLive=false;
+static String approvedDigest;
+static void closePhoneHash(){
+  if(phoneHashLive)mbedtls_sha256_free(&phoneHash);
+  phoneHashLive=false;
+}
+static bool beginPhoneHash(){
+  closePhoneHash();
+  String v=server.arg("release"), h=server.arg("digest"), sig=server.arg("approval");
+  if(!validVersion(v) || verCmp(v,FW_VERSION)<=0 || h.length()!=64 || sig.length()!=86)return false;
+  for(char c:h)if(!isxdigit((unsigned char)c))return false;
+  if(!signedBy(String("PocketSPL|FW|")+v+"|"+BOARD_FLASH+"|"+String((unsigned long)updTotal)+"|"+h,sig))return false;
+  approvedDigest=h;
+  mbedtls_sha256_init(&phoneHash);
+  phoneHashLive=true;
+  if(mbedtls_sha256_starts(&phoneHash,0)!=0){closePhoneHash();return false;}
+  return true;
+}
+static bool finishPhoneHash(){
+  uint8_t digest[32];
+  bool ok=phoneHashLive && mbedtls_sha256_finish(&phoneHash,digest)==0;
+  closePhoneHash();
+  if(!ok)return false;
+  char hex[65];
+  for(int i=0;i<32;i++)snprintf(hex+2*i,3,"%02x",digest[i]);
+  return approvedDigest.equalsIgnoreCase(hex);
+}
 void handleUpdateUpload() {
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
     if (updBusy) Update.abort();
+    closePhoneHash();
     updBusy = false; updErr = ""; updOk = false; updDone = 0; updDrawnAt = 0;
     tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
     updTotal = firmwareLength(server.arg("size"));
@@ -12063,10 +12160,14 @@ void handleUpdateUpload() {
     else if (!otaReady()) updErr = "This meter has no room for updates. Load it once by USB with the Partition Scheme from the build guide.";
     else if (updTotal > esp_ota_get_next_update_partition(NULL)->size) updErr = "Firmware is too large for this meter.";
     else if (!updTotal) updErr = "Invalid firmware size.";
+    else if (signMeter && !beginPhoneHash()) updErr="A newer Workshop-approved release is required.";
     else if (!Update.begin(updTotal)) updErr = String("Couldn't start: ") + Update.errorString();
     else { updBusy = true; drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT); }
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!updBusy) return;
+    if (updDone>updTotal || up.currentSize>updTotal-updDone || (signMeter && (!phoneHashLive || mbedtls_sha256_update(&phoneHash,up.buf,up.currentSize)!=0))) {
+      Update.abort();closePhoneHash();updErr="Invalid upload data.";updBusy=false;return;
+    }
     scanUpdTag(up.buf, up.currentSize);
     if (Update.write(up.buf, up.currentSize) != up.currentSize) {
       updErr = String("Writing failed: ") + Update.errorString(); Update.abort(); updBusy = false;
@@ -12092,11 +12193,13 @@ void handleUpdateUpload() {
                            : "That file isn't PocketSPL software. Nothing was changed.";
     }
     else if (updTotal && updDone != updTotal) { Update.abort(); updErr = "Incomplete firmware upload. Nothing was changed."; }
+    else if(signMeter && !finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";}
     else if (!Update.end()) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
     else updOk = true;
     if (!updOk) drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     if (updBusy) Update.abort();
+    closePhoneHash();
     updBusy = false; updOk = false; updErr = "The upload stopped part way. Nothing was changed.";
     drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   }
@@ -12244,6 +12347,7 @@ void autoUpdTick(uint32_t now) {
 }
 
 void handleUpdateDone() {
+  closePhoneHash();
   String s = updOk ? String("{\"ok\":true}")
                    : "{\"ok\":false,\"err\":\"" + jsonEsc(updErr.length() ? updErr : String("No file arrived.")) + "\"}";
   server.sendHeader("Connection", "close");
@@ -12343,6 +12447,9 @@ void setup() {
   factoryCal = prefs.getFloat("fcal", 0.0f);
   serialNo = makeSerial();
   wiredModel = prefs.getBool("wired", false);
+  uint8_t hardware=prefs.getUChar("hwModel",wiredModel ? (prefs.getBool("signMeter",false)?2:1) : 0);
+  signMeter=hardware==2;
+  wiredModel=hardware!=0;
   if (wiredModel) wifiOn = true;           // installed meters have no button: WiFi is always on so they can always be reached
   tzPosix = prefs.getString("tzp", "AEST-10"); if (!validTz(tzPosix)) tzPosix = "AEST-10";
   applyTz();
@@ -12361,20 +12468,25 @@ void setup() {
   if (!fsOk) Serial.println("Storage: not available (check Tools > Partition Scheme)");
   archiveCurrentLog();                     // the log from before switch-off becomes a saved log
 
-  SPI.begin(PIN_OLED_SCK, -1, PIN_OLED_MOSI, PIN_OLED_CS);
-  oled.begin(OLED_SPI_HZ);
-  oled.setRotation(scrRot);
+  if (!signMeter) {
+    SPI.begin(PIN_OLED_SCK, -1, PIN_OLED_MOSI, PIN_OLED_CS);
+    oled.begin(OLED_SPI_HZ);
+    oled.setRotation(scrRot);
+    oledReady = true;
+  }
   pinMode(PIN_BTN_HIGH, OUTPUT); digitalWrite(PIN_BTN_HIGH, HIGH);   // button pins again, after the screen starts
   pinMode(PIN_BTN, INPUT_PULLDOWN);
   setBrightness(brightness);
   canvas.setTextWrap(false);
   canvas.setFont(L.small);
 
-  gaugeInit();
-  readBattery();
+  if (!signMeter) { gaugeInit(); readBattery(); }
   if (!wiredModel && gauge != G_NONE && battPct < BATT_CRIT_PCT && battV < 3.5f && !charging) powerOff("Battery", "flat");
-  if (digitalRead(PIN_BTN) == HIGH) bootHoldWifiReset();   // button held at switch-on
+  if (!signMeter && digitalRead(PIN_BTN) == HIGH) bootHoldWifiReset();   // button held at switch-on
 
+  if (signMeter) {
+    wifiStart();
+  } else {
   // Splash: the logo, a bar that follows the real start-up, then calibration, battery and WiFi details
   char buf[32];
   if (theme == TH_CLEAN) {
@@ -12457,7 +12569,8 @@ void setup() {
     } else { detailRow(108, "To turn on", "hold 3 s", C_DIM); pushCanvas(); }
     delay(1800);
   }
-  showStartLogo();                                   // the custom logo, if one has been uploaded
+  showStartLogo();
+  }
 
   designFilters();
   aFast = 1.0f - expf(-1.0f / (TAU_FAST * FS));
@@ -12474,7 +12587,43 @@ void setup() {
   else if (updateWaiting()) toast("Update ready", ("v" + latestFw + ": see the phone").c_str(), 4000);
 }
 
+// TX to MatrixPortal RXI. WiFi scanning must not block the physical display.
+volatile uint32_t productIP=0;
+void displayFeed(void* arg) {
+
+  for (;;) {
+    portENTER_CRITICAL(&audioLock);
+    const float ms=msqF[wMode];
+    const bool ready=warmup<=0;
+    const uint32_t sampleAt=sampleAtMs;
+    portEXIT_CRITICAL(&audioLock);
+    const float db=toDb(ms);
+    const bool fault=micFaulty() || !isfinite(db) || millis()-sampleAt>=500;
+    const bool idle=standby;
+    char frame[192], value[20]="null";
+    if (ready && !idle && !fault) snprintf(value,sizeof(value),"%.1f",db);
+    int n=snprintf(frame,sizeof(frame),"%s:%08lx:{\"now\":%s,\"amb\":%d,\"red\":%d,\"fault\":%s,\"standby\":%s,\"au\":%s}",
+      productToken,(unsigned long)productIP,value,
+      (int)(limOn?limDb-limGap:amberFrom),(int)(limOn?limDb:redFrom),fault?"true":"false",idle?"true":"false",autoSignOk && ready && !fault && db<75.0f?"true":"false");
+    if(n>0 && n<(int)sizeof(frame)) Serial1.printf("@%s*%08lx\n",frame,(unsigned long)esp_rom_crc32_le(0,(uint8_t*)frame,n));
+    delay(100);
+  }
+}
 void loop() {
+  static bool feedStarted=false;
+  static uint32_t retryFeed=0;
+  if (signMeter && !feedStarted && (!retryFeed || millis()-retryFeed>=5000)) {
+    retryFeed=millis();
+    for(int i=0;i<2;i++) snprintf(productToken+i*8,9,"%08lx",(unsigned long)esp_random());
+    Serial1.begin(115200,SERIAL_8N1,38,39);
+    feedStarted=Serial1 && xTaskCreate(displayFeed,"sign-feed",4096,nullptr,2,nullptr)==pdPASS;
+    if(!feedStarted){Serial1.end();Serial.println("Display link unavailable, retrying in 5 seconds");}
+  }
+  static uint32_t ipAt=0;
+  if(feedStarted && millis()-ipAt>1000){
+    ipAt=millis();
+    productIP=WiFi.status()==WL_CONNECTED ? (uint32_t)WiFi.localIP() : 0;
+  }
   uint32_t now = millis();
   handleSerial();
   ensurePluginTasks();
@@ -12509,7 +12658,7 @@ void loop() {
   autoUpdTick(now);
 
   // ---- Button ----
-  int m = pollButton(btn);
+  int m = signMeter ? 0 : pollButton(btn);
   if (standby) { if (btn.down) wake(now); m = 0; }   // standby: a press just shows when it comes on next
   if (m == 1) {
     if (editUntil && (int32_t)(now - editUntil) < 0) {             // unlocked: tap changes weighting
@@ -12569,7 +12718,7 @@ void loop() {
   }
 
   // ---- Screen saver ----
-  {
+  if (!signMeter) {
     float fdb = snapFastDb();
     bool loud = ((ssWake & 4) && fdb >= amberFrom) || ((ssWake & 1) && fdb >= redFrom) || ((ssWake & 2) && limOn && limState == 2);
     uint32_t tNow = millis();                // fresh clock: a button press may have set lastActivity after "now" was read
@@ -12583,7 +12732,7 @@ void loop() {
     applyScreen(off, dim, tNow, false);
   }
 
-  fastPlugCheck(now);
+  if (!signMeter) fastPlugCheck(now);
   heatTick(now);
   // ---- Battery every 2 s ----
   if (now - lastBatt >= 2000) {
@@ -12604,7 +12753,7 @@ void loop() {
   float fastDb = snapFastDb();
   if (warmup <= 0 && (fastDb >= peakDb || now - peakAt > 2000)) { peakDb = fastDb; peakAt = now; }
 
-  if (!restartAt) { pushServe = true; drawFrame(now); pushServe = false; }   // keep the UPDATED / RESET screen up until the restart
+  if (!signMeter && !restartAt) { pushServe = true; drawFrame(now); pushServe = false; }   // keep the UPDATED / RESET screen up until the restart
 
   if (now - lastLog >= 1000) {
     lastLog = now;

@@ -30,7 +30,7 @@ struct Store {String saved;bool fail=false;
 uint32_t clockMs=UINT32_MAX-3000;
 uint32_t millis(){return clockMs;}
 unsigned long esp_random(){static unsigned long n=42;return n++;}
-bool unlock=true;
+bool signMeter=false;bool unlock=true;
 bool pinOk(){return unlock;}
 bool rejectCrossSite(){return false;}
 String licenceId(){return "0123456789AB";}
@@ -90,6 +90,7 @@ int main(){
  hello(1);enter(invitations[0].handle,"654321");hello(1);hello(1,"wrong");assert(isRemoved("SIGN-1"));
  enter(invitations[0].handle,"123456");hello(1);hello(1,"paired");
  assert(!isRemoved("SIGN-1") && isRemoved("SIGN-10"));
+ signMeter=true;removeSign();assert(server.status==403);signInvitation();assert(server.status==403);submitSignCode();assert(server.status==403);
  puts("Removal, wrong IP, PIN, write failure, persistence, isolation and code re-pair passed");
  puts("Two screens, PIN, code routing, retry, rollover, lockout, pairing and expiry passed");
 }

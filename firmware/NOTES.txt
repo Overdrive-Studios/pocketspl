@@ -1,3 +1,5 @@
+v2.1.7 - PS-1S uses a dedicated display cable, reports stalled audio and checks Workshop approval before installing updates.
+v2.1.6 - Adds PS-1S Sign Meter for a USB-powered meter built into a stage sign, with a dedicated cable for readings and Wi-Fi for updates.
 v2.1.5 - Remove a screen under Settings > Software > Stage signs. Removal is remembered after restart. Use the six-digit pairing code to add it back.
 v2.1.4 - Pair a screen with a six-digit code under Settings > Software > Stage signs. Screen updates now check the selected device and show the latest release summary.
 v2.1.3 - Pair stage signs to this meter using its pairing ID under Settings > Software > Stage signs. Paired signs can find this meter again after an address change.

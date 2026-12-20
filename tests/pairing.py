@@ -41,7 +41,7 @@ bool getLive(IPAddress ip,String& b,int){
  return acceptsMeter(pairedId,b);
 }
 ''' +block('bool findMeter() {','// ---------- reading')+r'''
-''' +block('bool readingExpired(', 'void loop()')+r'''
+''' +block('bool readingExpired(', 'struct DisplayReport ')+r'''
 int main(){
  assert(readingExpired(true, 0));
  assert(!readingExpired(false, 749));

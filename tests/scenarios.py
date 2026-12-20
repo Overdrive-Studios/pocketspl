@@ -286,13 +286,31 @@ for board in ("4MB","8MB"):
     run('#define BOARD_FLASH "'+board+'"\n'+network)
 
 upload = common + r"""
+// Stub crypto primitives here to exercise the activation gates deterministically.
+#define SIGN_VERSION "2.1.11"
+#define FW_VERSION "2.1.6"
+bool signMeter=false,productLocked=false;
+String approvalMode;
+struct mbedtls_sha256_context {};
+void mbedtls_sha256_init(mbedtls_sha256_context*){}
+void mbedtls_sha256_free(mbedtls_sha256_context*){}
+int mbedtls_sha256_starts(mbedtls_sha256_context*,int){return 0;}
+int mbedtls_sha256_update(mbedtls_sha256_context*,uint8_t*,size_t){return approvalMode=="hashError";}
+int mbedtls_sha256_finish(mbedtls_sha256_context*,uint8_t*d){memset(d,approvalMode=="damaged"?1:0,32);return 0;}
+bool signedBy(String msg,String sig){
+ return approvalMode!="invalid" && sig==String(86,'a') && msg.find(productLocked?"PocketSPL|SIGN|3.0.0|":"PocketSPL|FW|3.0.0|8MB|")==0;
+}
+int verCmp(const String& a,const String& b){return a.compare(b);}
 enum Status {UPLOAD_FILE_START,UPLOAD_FILE_WRITE,UPLOAD_FILE_END,UPLOAD_FILE_ABORTED};
 struct HTTPUpload {Status status;uint8_t* buf;size_t currentSize;};
 struct Http {
   HTTPUpload req{};
   String size,key="test";
   HTTPUpload& upload(){return req;}
-  String arg(String k){return k=="k"?key:k=="size"?size:"";}
+  String arg(String k){if(k=="approval") return approvalMode=="missingProof"?"":String(86,'a');
+    if(k=="digest")return String(64,'0');
+    if(k=="release")return approvalMode=="old"?"1.0.0":"3.0.0";
+    return k=="k"?key:k=="size"?size:"";}
 } web,server;
 struct Updater {
   size_t remaining=0;
@@ -310,6 +328,8 @@ struct Updater {
 namespace display {
 String updKey="test";
 void updPaint(){}
+bool validVer(const String&){return true;}
+using ::verCmp;
 """
 upload += part("bool updating = false,", "void cors()",sign)
 upload += part("size_t firmwareLength(", "void updDone() {",sign)
@@ -318,7 +338,7 @@ upload += r"""
 #define MODEL_NO "PS-1"
 #define BOARD_FLASH "8MB"
 String updToVer;
-bool validVersion(String){return false;}
+bool validVersion(String){return true;}
 bool fromOwnPage(){return true;}
 bool pinOk(){return server.key=="test";}
 struct Slot{size_t size=3342336;} slot;
@@ -336,7 +356,11 @@ int main(){
       h.req={st,p,n};
       if(isSign) display::updUpload();else handleUpdateUpload();
     };
-    for(String mode:{"ok","locked","missing","short","over","wrong","abort","write","ok"}){
+    for(bool builtIn:{false,true}){
+    productLocked=isSign&&builtIn; signMeter=!isSign&&builtIn;
+    for(String mode:{"missingProof","old","invalid","hashError","damaged","ok","locked","missing","short","over","wrong","abort","write","ok"}){
+      approvalMode=mode;
+      if(!builtIn && (mode=="missingProof"||mode=="old"||mode=="invalid"||mode=="hashError"||mode=="damaged"))continue;
       int before=Update.commits;
       String image(1,char(0xe9));
       image+=isSign?"POCKETSPL-FW SIGN ":"POCKETSPL-FW PS-1 POCKETSPL-FLASH 8MB;";
@@ -351,9 +375,11 @@ int main(){
       assert(Update.commits==before+(mode=="ok"));
     }
   }
+  }
   puts("Both manual upload handlers passed simulated callback sequences");
 }
 """
+upload=upload.replace("String((unsigned long)updTotal)","std::to_string(updTotal)").replace("approvedDigest.equalsIgnoreCase(hex)","approvedDigest==hex").replace("int verCmp(const String&,const String&);","")
 run(upload)
 
 panel = common.replace("using String=std::string;", r"""
