@@ -1,6 +1,6 @@
 // PocketSPL stage sign
 // Adafruit Matrix Portal S3 + one 64x32 HUB75 LED panel.
-// Joins the venue WiFi, finds the PocketSPL meter on that network by itself, and shows the meter's current level
+// Standalone units follow their paired meter over venue Wi-Fi. Integrated units read the internal cable
 // in big digits: green, amber near the venue limit, steady red at or over it. Same colours as the meter.
 //
 // Buttons (on the side of the case):
@@ -14,7 +14,11 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.13"
+#ifdef POCKETSPL_INTEGRATED
+#define SIGN_VERSION "2.2.0"
+#else
+#define SIGN_VERSION "2.1.15"
+#endif
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -496,17 +500,28 @@ bool productService(const String& cmd) {
   if (ok) ok=signedBy(String("PocketSPL|PRODUCT|")+chipId()+"|"+once+"|"+target,cmd.substring(20));
   if (ok) {
     bool integrated=target=="BUILTIN";
+#ifdef POCKETSPL_INTEGRATED
+    if(!integrated){Serial.println("Product refused");return true;}
+#endif
     ok=prefs.putBool("builtIn",integrated)==1 && prefs.getBool("builtIn",!integrated)==integrated;
   }
   Serial.println(ok?"Product saved":"Product refused");
   if (ok) { delay(350); ESP.restart(); }
   return true;
 }
+#ifdef POCKETSPL_INTEGRATED
+#include "service.h"
+#endif
 String cmdBuf;
 void command(String s) {
   s.trim();
   if (productService(s)) return;
   if (s == "info") {
+#ifdef POCKETSPL_INTEGRATED
+    Serial.println("Firmware family PS-1S");
+#else
+    Serial.println("Firmware family STANDARD");
+#endif
     Serial.println(productLocked?"Display input BUILTIN":"Display input NETWORK");
     Serial.printf("Model PS-SIGN\nSoftware v%s\nSerial %s\nBoard MPS3\nLicence ID %s\n", SIGN_VERSION, serialNo.c_str(), chipId().c_str());
     return;
@@ -576,12 +591,19 @@ void command(String s) {
 void serialIn() {
   while (Serial.available()) {
     char c = Serial.read();
+#ifdef POCKETSPL_INTEGRATED
+    if (c == '\n' || c == '\r') { if (cmdBuf.length()) { if(cmdBuf.startsWith("!!")) Service::usb(cmdBuf,productLocked&&!setupMode&&!testMode);else command(cmdBuf); cmdBuf = ""; } }
+    else if (cmdBuf.length() < (cmdBuf.startsWith("!!")?440:160)) cmdBuf += c;
+#else
     if (c == '\n' || c == '\r') { if (cmdBuf.length()) { command(cmdBuf); cmdBuf = ""; } }
     else if (cmdBuf.length() < 160) cmdBuf += c;
+#endif
   }
 }
 
 // ---------- software updates, sent by the phone from the meter's Software page ----------
+#include "ImageRoute.h"
+static ImageRoute imageRoute;
 bool updating = false, updOk = false, updSawId = false; String updErr; size_t updGot = 0, updTotal = 0; uint32_t updAt = 0;
 // Use a bounded sliding window for arbitrary binary chunk boundaries.
 struct SignTag {
@@ -643,7 +665,7 @@ static bool finishPhoneHash(){
 void updUpload() {
   HTTPUpload& up = web.upload();
   if (up.status == UPLOAD_FILE_START) {
-    updating = true; updOk = false; updSawId = false; updErr = ""; updGot = 0; uploadTag = SignTag{}; updAt = millis();
+    updating = true; updOk = false; updSawId = false; updErr = ""; updGot = 0; imageRoute.reset();uploadTag = SignTag{}; updAt = millis();
     updTotal = firmwareLength(web.arg("size"));
     // Only the meter's Software page knows this sign's key (and only gives it out when its settings are unlocked),
     // so another device on the venue WiFi can't load its own software onto the sign.
@@ -658,6 +680,7 @@ void updUpload() {
     if (updGot>updTotal || up.currentSize>updTotal-updGot || (productLocked && (!phoneHashLive || mbedtls_sha256_update(&phoneHash,up.buf,up.currentSize)!=0))) {
       Update.abort();closePhoneHash();updErr="Invalid upload data.";updating=false;return;
     }
+    imageRoute.feed(up.buf, up.currentSize);
     if (!updSawId) updSawId = uploadTag.feed(up.buf, up.currentSize);
     if (Update.write(up.buf, up.currentSize) != up.currentSize) { updErr = String("Write failed: ") + Update.errorString(); Update.abort(); return; }
     updGot += up.currentSize;
@@ -666,6 +689,7 @@ void updUpload() {
     if (!updating || updErr.length()) return;
     if (updGot != updTotal) { Update.abort(); updErr = "Incomplete upload."; return; }
     if (!updSawId) { updErr = "That isn't stage sign software."; Update.abort(); return; }
+    if(!imageRoute.accepts('S',productLocked)){Update.abort();closePhoneHash();updErr="Wrong display family. Check the product model.";return;}
     if(productLocked && !finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";return;}
     if (Update.end()) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
   } else if (up.status == UPLOAD_FILE_ABORTED) { updating = updOk = false; Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
@@ -894,7 +918,11 @@ uint32_t lastPoll = 0;
 // the sign fetches auto.json from the public repo's "auto" branch, checks the signature for the sign's file, and if
 // it's newer downloads it straight into the spare slot. The file's size and SHA-256 must match the signed ones (and
 // it must be stage sign software) before the sign switches to it. Anything wrong: nothing changes.
+#ifdef POCKETSPL_INTEGRATED
+#define AUTO_BASE "https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/ps1s/"
+#else
 #define AUTO_BASE "https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/"
+#endif
 static const uint8_t LIC_PUB[65] = { 0x04, 0x01, 0x85, 0x62, 0x5e, 0x91, 0x6f, 0x7e, 0x80, 0xed, 0xbb, 0xc3, 0x3c, 0x95, 0x34, 0x99, 0x46, 0xcc, 0x50, 0xcf, 0x6d, 0x45, 0xe1, 0x90, 0xfc, 0x3c, 0x7c, 0xaf, 0xf6, 0xaf, 0xbf, 0x56, 0x10, 0x27, 0x49, 0x95, 0x62, 0x1c, 0x5d, 0x98, 0xfa, 0x0c, 0xee, 0xd0, 0x2e, 0x7a, 0xde, 0xf1, 0x56, 0xa2, 0x5c, 0x65, 0x32, 0xcc, 0x1f, 0xf8, 0x92, 0x6f, 0x30, 0x42, 0x53, 0x48, 0xd8, 0xb9, 0xf5 };
 static const uint8_t LIC_PUB2[65] = { 0x04, 0x4e, 0x0a, 0xa4, 0x7e, 0x74, 0xc5, 0x39, 0x9a, 0xda, 0x64, 0x14, 0xa3, 0x27, 0x0d, 0x73, 0x56, 0xe5, 0xa6, 0x96, 0xb0, 0x42, 0x5f, 0x17, 0xb7, 0x55, 0x74, 0xe2, 0x8a, 0xf6, 0x6b, 0x6e, 0x93, 0xcb, 0x87, 0xb0, 0xca, 0x0e, 0x89, 0xe6, 0x42, 0xe2, 0x36, 0xe5, 0x06, 0xb0, 0x9d, 0x2c, 0xfa, 0x12, 0xe0, 0x5a, 0xfb, 0x8c, 0x4e, 0xf1, 0xcb, 0x4b, 0x6f, 0x84, 0x6e, 0x99, 0x73, 0xfe, 0xaa };   // second licence key (Dec 2026): codes from either key are valid
 int b64urlDecode(const String& in, uint8_t* out, int max) {
@@ -979,13 +1007,14 @@ void installApproved(const AutoRel& r) {
   if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size) || !Update.begin(r.size)) { h.end(); autoLast = String("download refused (") + code + ")"; return; }
   updating = true; updGot = 0; updTotal = r.size; updPaint();
   mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); bool hashOk = mbedtls_sha256_starts(&sc, 0) == 0;
-  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[1024]; bool sawId = false; SignTag tag; uint32_t last = millis();
+  NetworkClient* st = h.getStreamPtr(); static uint8_t buf[1024]; bool sawId = false; SignTag tag; ImageRoute route; uint32_t last = millis();
   while (hashOk && st && (long)updGot < r.size && millis() - last < 20000) {
     int n = st->available(); if (n <= 0) { delay(2); continue; }
     n = st->readBytes(buf, min((size_t)sizeof(buf), min((size_t)n, (size_t)(r.size - updGot))));
     if (n <= 0) continue;
     last = millis();
     if (updGot == 0 && buf[0] != 0xE9) break;
+    route.feed(buf,n);
     if (!sawId) sawId = tag.feed(buf, n);
     if (mbedtls_sha256_update(&sc, buf, n) != 0) { hashOk = false; break; }
     if (Update.write(buf, n) != (size_t)n) break;
@@ -995,7 +1024,7 @@ void installApproved(const AutoRel& r) {
   h.end();
   uint8_t d[32] = {}; hashOk = hashOk && mbedtls_sha256_finish(&sc, d) == 0; mbedtls_sha256_free(&sc);
   char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
-  bool good = hashOk && (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId;
+  bool good = hashOk && (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId && route.accepts('S',productLocked);
   if (!good || !Update.end()) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
   Serial.println("Auto update: installed v" + r.v + ", restarting");
   delay(100);
@@ -1178,7 +1207,12 @@ void displayLink() {
 void loop() {
   uint32_t now = millis();
   matrix.sampleRefresh(now);
+#ifdef POCKETSPL_INTEGRATED
+  if (!updating) { if(!Service::reserved())buttons();serialIn(); }
+  static bool dark=false; if(Service::reserved()){if(!dark)matrix.darkForUpdate();dark=true;delay(1);return;}dark=false;
+#else
   if (!updating) { buttons(); serialIn(); }
+#endif
   if (testMode) { if (now - lastPaint > 100) { lastPaint = now; drawTest(now); } delay(2); return; }
   if (setupMode) {
     if (!apReady) {

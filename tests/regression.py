@@ -12,13 +12,15 @@ def extract(src, start, stop="\n}"):
     a = src.index(start)
     return src[a:src.index(stop, a) + len(stop)]
 
-scripts = re.findall(r"<script>(.*?)</script>", meter, re.S)
-assert len(scripts) == 3
-scripts[0] = "".join(ast.literal_eval(line.strip()) for line in
-                     ('"' + scripts[0] + '"').splitlines() if line.strip())
-for js in scripts:
-    subprocess.run(["node", "--check"], input=js, text=True, check=True)
-print("All three embedded scripts parse")
+for integrated in (False, True):
+    source=re.sub(r"(?m)^#ifdef POCKETSPL_INTEGRATED\n([\s\S]*?)^#endif[ \t]*$",lambda m: m[1].partition("#else\n")[0 if integrated else 2],meter)
+    scripts = re.findall(r"<script>(.*?)</script>", source, re.S)
+    assert len(scripts) == 3
+    scripts[0] = "".join(ast.literal_eval(line.strip()) for line in
+                         ('"' + scripts[0] + '"').splitlines() if line.strip())
+    for js in scripts:
+        subprocess.run(["node", "--check"], input=js, text=True, check=True)
+    print("All three embedded scripts parse")
 
 length = extract(meter, "size_t firmwareLength(")
 assert length == extract(sign, "size_t firmwareLength(")

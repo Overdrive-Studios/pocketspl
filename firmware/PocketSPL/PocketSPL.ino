@@ -2,7 +2,7 @@
   PocketSPL - DIY pocket SPL meter (Feather + phone)
   ---------------------------------------------------------
   Board:    Adafruit ESP32-S3 Feather 8MB Flash No PSRAM (Core ADA5323)      <- production meters
-            Adafruit ESP32-S3 Feather 4MB Flash / 2MB PSRAM (Core ADA5477)  <- also works (e.g. your own)
+            Adafruit ESP32-S3 Feather 4MB Flash / 2MB PSRAM (Core ADA5477)  <- frozen USB recovery only
             Same pins, same code. Pick the matching Board + Partition Scheme below when you load it.
   Display:  1.5" 128x128 colour OLED, SSD1351      (Jaycar XC3726)
   Mic:      Adafruit ICS-43434 I2S MEMS mic          (Core ADA6049)
@@ -14,8 +14,8 @@
                  Tools > Partition Scheme "Default (3MB APP/1.5MB SPIFFS)"   (3 MB for software, 1.5 MB of logs)
     - 4MB board: Board "Adafruit Feather ESP32-S3 2MB PSRAM",
                  Tools > Partition Scheme "Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)"
-    Both leave room for updates from the phone. Each update file is made for one board size:
-    the meter refuses a file for the other size, so a wrong file can't stop it starting.
+    Use models.json and the release guide. The 4 MB configuration is a private capacity check only.
+    PS-1S uses the dedicated integrated build. OLED and battery notes apply to the appropriate standard models.
     - Library Manager: "Adafruit SSD1351 library" (installs Adafruit GFX too)
     Nothing else to install: WiFi, the web server and the battery gauge use built-in code.
 
@@ -102,7 +102,7 @@
   PHONE
     WiFi network "PocketSPL", password "pocketspl", then open http://192.168.4.1
     The name and password can be changed on the phone (Settings > Meter's own WiFi).
-    Forgot them? Switch off, hold the button, switch on and keep holding for 5 seconds:
+    PS-1 battery only: switch off, hold the button, switch on and keep holding for 5 seconds:
     the meter's WiFi goes back to its own name (PocketSPL and its serial number) / pocketspl.
     Better range: in the phone page's Network section, add your own WiFi (home, studio, travel
     router). From then on the meter joins it at switch-on and shows its address, e.g. 192.168.1.47
@@ -167,7 +167,11 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.8"                 // software (firmware) version: change this for every release
+#ifdef POCKETSPL_INTEGRATED
+#define FW_VERSION "2.2.0"                 // software (firmware) version: change this for every release
+#else
+#define FW_VERSION "2.1.10"                 // software (firmware) version: change this for every release
+#endif
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -5510,7 +5514,11 @@ const char PAGE[] PROGMEM =
 "function checkMeters(){ fetch(\"/api/meters\",{cache:\"no-store\"}).then(r=>r.json()).then(ms=>{ const a=$(\"allMeters\"); if(!a) return; a.hidden=!(ms.length>1); $(\"allMetersN\").textContent=\"(\"+ms.length+\")\"; }).catch(()=>{}); }\n"
 "checkMeters(); setInterval(checkMeters,20000);\n"
 "/* ---- stage signs ---- */\n"
+#ifdef POCKETSPL_INTEGRATED
+"const SIGN_URL=\"https://overdrive-studios.github.io/pocketspl/ps1s/sign-latest.json\";\n"
+#else
 "const SIGN_URL=\"https://overdrive-studios.github.io/pocketspl/sign-latest.json\";\n"
+#endif
 "let signInfo=null, signChecked=0, signBusy=\"\", signKey=\"\";\n"
 "async function checkSign(force){ if(!force && Date.now()-signChecked<30*60000) return; signChecked=Date.now();\n"
   "try{ const c=new AbortController(), t=setTimeout(()=>c.abort(),8000); const r=await fetch(SIGN_URL+\"?t=\"+Date.now(),{cache:\"no-store\",signal:c.signal}); clearTimeout(t);\n"
@@ -5581,13 +5589,17 @@ const char PAGE[] PROGMEM =
 "function signMsg(t,bad){ const m=$(\"signMsg\"); m.hidden=!t; m.textContent=t||\"\"; m.style.color=bad?\"var(--red,#e33)\":\"\"; }\n"
 "async function approvalQuery(kind,v,n){\n"
 "  if(st.model!==\"PS-1S\")return \"\";\n"
-"  const key=\"ps-approved-\"+kind, id=kind===\"s\"?\"vs\":\"v\";\n"
+"  const key=\"ps-approved-\"+SIGN_URL+kind, id=kind===\"s\"?\"vs\":\"v\";\n"
 "  const matches=a=>a&&a[id]===v&&a[\"s\"+kind]===n&&/^[0-9a-f]{64}$/i.test(a[\"h\"+kind])&&/^[a-zA-Z0-9_-]{86}$/.test(a[\"g\"+kind]);\n"
 "  let a;\n"
 "  try{a=JSON.parse(localStorage.getItem(key));}catch(e){}\n"
 "  if(!matches(a)){\n"
 "    const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),8000);\n"
+#ifdef POCKETSPL_INTEGRATED
+"    try{const r=await fetch(\"https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/ps1s/auto.json\",{cache:\"no-store\",signal:ctl.signal});if(r.ok)a=await r.json();}catch(e){}finally{clearTimeout(timer);}\n"
+#else
 "    try{const r=await fetch(\"https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/auto.json\",{cache:\"no-store\",signal:ctl.signal});if(r.ok)a=await r.json();}catch(e){}finally{clearTimeout(timer);}\n"
+#endif
 "    if(!matches(a))throw Error(\"Workshop approval unavailable for this version. Check internet access or wait for approval.\");\n"
 "    try{localStorage.setItem(key,JSON.stringify(a));}catch(e){}\n"
 "  }\n"
@@ -5614,7 +5626,11 @@ const char PAGE[] PROGMEM =
   "signBusy=\"\"; signKey=\"\"; renderSigns(); }\n"
 "\n"
 "/* ---- software updates ---- */\n"
+#ifdef POCKETSPL_INTEGRATED
+"const UPDATE_URL=\"https://overdrive-studios.github.io/pocketspl/ps1s/latest.json\";   // where new versions are published\n"
+#else
 "const UPDATE_URL=\"https://overdrive-studios.github.io/pocketspl/latest.json\";   // where new versions are published\n"
+#endif
 "let upd={state:\"idle\", info:null, checkedAt:0, busy:false, note:\"\", cached:null, fetching:false};\n"
 "/* the downloaded update is kept on the phone, so Install works later without internet */\n"
 "const fwCache={ mem:{},\n"
@@ -5653,7 +5669,7 @@ const char PAGE[] PROGMEM =
   "if(v && !upd.busy){ const b=document.createElement(\"i\"); b.className=\"badge\"; document.querySelector('#tabs button[data-t=\"settings\"]').appendChild(b); }\n"
   "$(\"subSoftware\").classList.toggle(\"hasupd\", !!v && !upd.busy);\n"
 "}\n"
-"const ck=v=>v+(st&&st.board==='4MB'?'-4mb':'');   // the phone keeps each board size's file separately\n"
+"const ck=v=>UPDATE_URL+'|'+(st?.model||'unknown')+'|'+(st?.board||'unknown')+'|'+v;   // the phone keeps each board size's file separately\n"
 "async function refreshCached(){ const v=newestKnown(); const b=v&&await fwCache.get(ck(v)); try{if(b)await approvalQuery(\"8\",v,b.size); upd.cached=b?v:null;}catch(e){upd.cached=null;} renderUpd(); }\n"
 "async function fetchFirmware(i, onProg){   // download from the update site, checking the size\n"
   "const url=new URL(i.url, UPDATE_URL).href;\n"
@@ -6331,14 +6347,26 @@ void sendDisplayWiFi(){
     memset(buf,0,sizeof(buf));
   }
 }
+#ifdef POCKETSPL_INTEGRATED
+#define PS_METER
+#include "service.h"
+extern bool updBusy;
+#endif
 void readDisplayReply(){
+#ifdef POCKETSPL_INTEGRATED
+  static char rx[448];static unsigned n=0;static bool in=false;
+#else
   static char rx[64];static unsigned n=0;static bool in=false;
+#endif
   for(int left=Serial1.available();left>0;--left){
     int c=Serial1.read();
     if(c=='@'){n=0;in=true;continue;}
     if(!in)continue;
     if(c!='\n'){if(c<32||c>126||n>=sizeof(rx)-1)in=false;else rx[n++]=c;continue;}
     in=false;rx[n]=0;
+#ifdef POCKETSPL_INTEGRATED
+    if(rx[0]=='!'){Service::incoming(String(rx+1),updBusy);continue;}
+#endif
     if(n<38||n>48||strncmp(rx,productToken,16)||strncmp(rx+16,":R",2)||
        !strchr("CDE",rx[26])||rx[n-9]!='*'||strspn(rx+n-8,"0123456789abcdef")!=8||
        esp_rom_crc32_le(0,(uint8_t*)rx,n-9)!=strtoul(rx+n-8,nullptr,16))continue;
@@ -11997,7 +12025,13 @@ void handleSerial() {
     return;
   }
   if (s == "test") { productionCheck(); return; }
-  if (s == "info") { Serial.printf("Model %s\nSoftware v%s\nSerial %s\nFactory cal %s\nBoard %s\nLicence ID %s\nOffset %+.2f\n", modelName(), FW_VERSION, serialNo.c_str(), factoryCalSet ? String(factoryCal, 2).c_str() : "not saved", BOARD_FLASH, licenceId().c_str(), calOffset); return; }
+  if (s == "info") {
+#ifdef POCKETSPL_INTEGRATED
+    Serial.println("Firmware family PS-1S");
+#else
+    Serial.println("Firmware family STANDARD");
+#endif
+     Serial.printf("Model %s\nSoftware v%s\nSerial %s\nFactory cal %s\nBoard %s\nLicence ID %s\nOffset %+.2f\n", modelName(), FW_VERSION, serialNo.c_str(), factoryCalSet ? String(factoryCal, 2).c_str() : "not saved", BOARD_FLASH, licenceId().c_str(), calOffset); return; }
   if (s == "level") {                       // one reading for the Workshop app: level, mic state
     takeSnapshot();
     Serial.printf("Level %.1f A %.1f Z clip %s mic %s\n", toDb(snap.msqF[W_A]), toDb(snap.msqF[W_Z]), micClipping() ? "yes" : "no", micFaulty() ? "fault" : "ok");
@@ -12014,6 +12048,9 @@ void handleSerial() {
   }
   if (s == "model sign" || s == "model wired" || s == "model battery") {
     bool nextSign = s == "model sign";
+#ifdef POCKETSPL_INTEGRATED
+    if(!nextSign){Serial.println("PS-1S needs standard firmware before conversion");return;}
+#endif
     if(nextSign && strcmp(BOARD_FLASH,"8MB")){Serial.println("PS-1S needs an 8MB board");return;}
     bool nextWired = nextSign || s == "model wired";
     uint8_t model=nextSign?2:nextWired?1:0;
@@ -12331,6 +12368,8 @@ void bootHoldWifiReset() {
 // ---------------- Software update (from the phone) ----------------
 // The phone sends a .bin file (exported from Arduino). It's written to the spare half of the flash,
 // checked, and only then made the one to start from, so a failed or wrong file changes nothing.
+#include "ImageRoute.h"
+static ImageRoute imageRoute;
 bool updBusy = false, updOk = false;
 size_t updDone = 0, updTotal = 0, updDrawnAt = 0;
 String updErr;
@@ -12358,7 +12397,7 @@ void scanTag(TagScan& s, const uint8_t* d, size_t n) {   // finds the tag, also 
     memcpy(s.tail, tmp + (s.tailLen + n - keep), keep); s.tailLen = keep;
   }
 }
-void scanUpdTag(const uint8_t* d, size_t n) { scanTag(tagModel, d, n); scanTag(tagAny, d, n); scanTag(tagFlash, d, n); }
+void scanUpdTag(const uint8_t* d, size_t n) { imageRoute.feed(d,n); scanTag(tagModel, d, n); scanTag(tagAny, d, n); scanTag(tagFlash, d, n); }
 
 String updToVer;                            // version being installed (sent by the phone), for the screen
 void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colour) {
@@ -12435,7 +12474,7 @@ void handleUpdateUpload() {
     if (updBusy) Update.abort();
     closePhoneHash();
     updBusy = false; updErr = ""; updOk = false; updDone = 0; updDrawnAt = 0;
-    tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
+    imageRoute.reset(); tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
     updTotal = firmwareLength(server.arg("size"));
     updToVer = validVersion(server.arg("ver")) ? server.arg("ver") : String("");
     if (!fromOwnPage()) updErr = "Send updates from the meter's own Software page.";
@@ -12476,6 +12515,7 @@ void handleUpdateUpload() {
                            : "That file isn't PocketSPL software. Nothing was changed.";
     }
     else if (updTotal && updDone != updTotal) { Update.abort(); updErr = "Incomplete firmware upload. Nothing was changed."; }
+    else if(!imageRoute.accepts('M',signMeter)){Update.abort();closePhoneHash();updErr="Wrong meter family. Check the product model.";}
     else if(signMeter && !finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";}
     else if (!Update.end()) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
     else updOk = true;
@@ -12495,7 +12535,11 @@ void handleUpdateUpload() {
 // approved version is downloaded straight into the spare update slot; its size and SHA-256 must match the signed ones
 // (and it must carry this model's and board's tags) before the meter switches to it. Anything wrong: nothing changes,
 // and it tries again the next night.
+#ifdef POCKETSPL_INTEGRATED
+#define AUTO_BASE "https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/ps1s/"
+#else
 #define AUTO_BASE "https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/"
+#endif
 uint32_t autoNextTry = 0; long autoDoneDay = -1;
 int jVal(const String& j, const char* key) {             // where the value of "key" starts in a flat JSON object, -1 = none
   String k = String("\"") + key + "\""; int a = j.indexOf(k); if (a < 0) return -1;
@@ -12549,7 +12593,7 @@ bool autoInstall(const AutoRel& r) {        // download, check, switch; false = 
   int code = h.GET();
   if (code != 200 || (h.getSize() >= 0 && h.getSize() != r.size)) { h.end(); autoSay(String("Download refused (") + code + ")"); return false; }   // no size given: the bytes are counted below
   if (!Update.begin(r.size)) { h.end(); autoSay(String("Couldn't start: ") + Update.errorString()); return false; }
-  tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
+  imageRoute.reset(); tagModel.seen = tagAny.seen = tagFlash.seen = false; tagModel.tailLen = tagAny.tailLen = tagFlash.tailLen = 0;
   mbedtls_sha256_context sc; mbedtls_sha256_init(&sc); bool hashOk = mbedtls_sha256_starts(&sc, 0) == 0;
   // Synchronous loop task only. CSV, log saves and history requests refill
   // this disposable snapshot before use. Never borrow the live audio ring.
@@ -12574,7 +12618,7 @@ bool autoInstall(const AutoRel& r) {        // download, check, switch; false = 
   uint8_t d[32] = {}; hashOk = hashOk && mbedtls_sha256_finish(&sc, d) == 0; mbedtls_sha256_free(&sc);
   char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
   const char* why = !hashOk ? "hash calculation failed" : got != r.size ? "the download stopped part way" : !r.sha.equalsIgnoreCase(hex) ? "the file didn't match the approved one"
-             : !(tagModel.seen && tagFlash.seen) ? "the file isn't for this meter" : nullptr;
+             : !(tagModel.seen && tagFlash.seen && imageRoute.accepts('M',signMeter)) ? "the file isn't for this meter" : nullptr;
   if (why || !Update.end()) {
     if (!why) why = Update.errorString();
     Update.abort();
@@ -12899,12 +12943,19 @@ void loop() {
   if (signMeter && !feedStarted && (!retryFeed || millis()-retryFeed>=5000)) {
     retryFeed=millis();
     for(int i=0;i<2;i++) snprintf(productToken+i*8,9,"%08lx",(unsigned long)esp_random());
+#ifdef POCKETSPL_INTEGRATED
+    Serial1.setRxBufferSize(1024);Serial1.begin(115200,SERIAL_8N1,38,39);
+#else
     Serial1.begin(115200,SERIAL_8N1,38,39);
+#endif
     feedStarted=Serial1 && xTaskCreate(displayFeed,"sign-feed",4096,nullptr,2,nullptr)==pdPASS;
     if(!feedStarted){Serial1.end();Serial.println("Display link unavailable, retrying in 5 seconds");}
   }
   static uint32_t ipAt=0;
   if(feedStarted)readDisplayReply();
+#ifdef POCKETSPL_INTEGRATED
+  if(Service::busy()){delay(1);return;}
+#endif
   if(feedStarted && millis()-ipAt>1000){
     ipAt=millis();
     productIP=WiFi.status()==WL_CONNECTED ? (uint32_t)WiFi.localIP() : 0;

@@ -287,7 +287,8 @@ int main(){
 for board in ("4MB","8MB"):
     run('#define BOARD_FLASH "'+board+'"\n'+network)
 
-upload = common + r"""
+route = Path("firmware/PocketSPL/ImageRoute.h").read_text().replace("#pragma once","")+"\nImageRoute imageRoute;\n"
+upload = common + route + r"""
 // Stub crypto primitives here to exercise the activation gates deterministically.
 #define SIGN_VERSION "2.1.11"
 #define FW_VERSION "2.1.6"
@@ -506,6 +507,8 @@ struct Updater {
 } Update;
 struct Hash {bool valid=true;bool equalsIgnoreCase(const char*){return valid;}};
 struct Release {long size=12;Hash sha;String v="test";} r;
+""" + route + r"""
+bool signMeter=false;
 struct Tag {bool seen=true;} tagModel,tagFlash;
 bool lastFrameOk=true;
 int C_RED=0;

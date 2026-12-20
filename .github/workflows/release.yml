@@ -12,7 +12,6 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: read
   contents: write
   pages: write
   id-token: write
@@ -23,30 +22,19 @@ concurrency:
 
 jobs:
   build:
-    env:
-      REUSE_PAGES: ${{ github.event.before == '2130a545db3f161889ce36f50e0977910b4e7e9e' && startsWith(github.event.head_commit.message, 'PS-1S only:') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Preserve exact production files for the initial PS-1S rollout
-        if: env.REUSE_PAGES == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Validate product routes and regression tests
         run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17360389333/zip" > previous.zip
-          echo 'd3df42f1819a1c9cc738ac3c0a0df5a353413dd288e3b10282c9f87b651854f7  previous.zip' | sha256sum -c -
-          mkdir site
-          unzip -p previous.zip artifact.tar | tar -xf - -C site
-          echo '0856d9681782c40960facfd49d52c604a30a08f6425c862da2a6dd7c98929b1b  site/fw/PocketSPL-2.1.8.bin' | sha256sum -c -
-          echo 'e2f53d3c9d96ce3c6c2cc934a477cf9c880650063181947ff43c38dd539fe10e  site/fw/Sign-2.1.13.bin' | sha256sum -c -
+          python3 tools/check_models.py
+          bash tests/audit.sh
+
       - name: Install Arduino CLI
-        if: env.REUSE_PAGES != 'true'
         uses: arduino/setup-arduino-cli@v2
 
       - name: Install ESP32 core and libraries
-        if: env.REUSE_PAGES != 'true'
         run: |
           exec > >(tee setup.log) 2>&1
           arduino-cli config init
@@ -59,7 +47,6 @@ jobs:
       #   8MB Feather: default_8MB  (3MB app x2, 1.5MB logs)
       # Personal 4MB Feather stays at 2.1.2 for USB repair only.
       - name: Build for the 8MB Feather (ADA5323)
-        if: env.REUSE_PAGES != 'true'
         run: |
           set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3_nopsram \
@@ -69,7 +56,6 @@ jobs:
           test -f out8/PocketSPL.ino.bin || { echo "::error::8MB build failed"; grep -E "error|Error" build8.log | head -20 | sed 's/^/::error::/'; exit 1; }
 
       - name: Memory report, 8MB board (biggest RAM users)
-        if: env.REUSE_PAGES != 'true'
         continue-on-error: true
         run: |
           NM=$(ls ~/.arduino15/packages/esp32/tools/esp-x32/*/bin/xtensa-esp32s3-elf-nm 2>/dev/null | head -1)
@@ -78,7 +64,6 @@ jobs:
           "$NM" --size-sort -S -t d -C "$ELF" | awk '$3 ~ /^[bBdD]$/' | tail -45 | sed 's/^/MEMREPORT /'
 
       - name: Build the stage sign (Matrix Portal S3)
-        if: env.REUSE_PAGES != 'true'
         run: |
           set -o pipefail
           arduino-cli compile --fqbn esp32:esp32:adafruit_matrixportal_esp32s3 \
@@ -86,14 +71,14 @@ jobs:
           test -f outS/PocketSPL-Sign.ino.bin || { echo "::error::Sign build failed"; grep -E "error|Error" buildS.log | head -20 | sed 's/^/::error::/'; exit 1; }
 
       - name: Validate active images and frozen USB recovery
-        if: env.REUSE_PAGES != 'true'
-        run: python3 tests/build_check.py out8/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin
+        run: |
+          python3 tests/build_check.py out8/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin
+          python3 tools/check_models.py out8/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin
 
       - name: Make the update site
-        if: env.REUSE_PAGES != 'true'
         run: |
           set -e
-          VER=$(grep -oP '#define FW_VERSION "\K[^"]+' firmware/PocketSPL/PocketSPL.ino)
+          VER=$(python3 tools/check_models.py meter8)
           echo "Version $VER"
           head -1 firmware/NOTES.txt | grep -q "^v$VER " || { echo "::error::NOTES.txt doesn't start with v$VER: bump FW_VERSION and add a note"; exit 1; }
           mkdir -p site/fw
@@ -131,7 +116,7 @@ jobs:
                  {path:$bl, offset:0}, {path:$pt, offset:32768}, {path:"fw/boot_app0.bin", offset:57344}, {path:$app, offset:65536}]}]}' > "site/manifest-${B}mb.json"
           done
           # the stage sign: its own four pieces and its own loader manifest
-          SVER=$(grep -oP '#define SIGN_VERSION "\K[^"]+' firmware/PocketSPL-Sign/PocketSPL-Sign.ino)
+          SVER=$(python3 tools/check_models.py sign)
           grep -q "POCKETSPL-FW SIGN $SVER;" outS/PocketSPL-Sign.ino.bin
           for P in bootloader partitions; do cp "outS/PocketSPL-Sign.ino.$P.bin" "site/fw/Sign-$SVER-$P.bin"; done
           cp outS/PocketSPL-Sign.ino.bin "site/fw/Sign-$SVER.bin"
@@ -184,6 +169,11 @@ jobs:
         run: |
           (cd web/ps1s && sha256sum -c SHA256SUMS)
           cp -R web/ps1s site/ps1s
+          cp -R web/guides site/guides
+          python3 -c "from tools.check_models import *; verify_site(Path('site'),['meter8','sign','integrated-meter','integrated-display'])"
+
+          # Protect published versions from an accidental rebuild under the same name.
+          python3 tools/release_guard.py site
 
       - name: Save the build log (only when something failed)
         if: failure()

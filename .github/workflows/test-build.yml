@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: ["test/**", "fix/prelaunch-wifi-reliability"]
+    branches: ["audit/**", "test/**", "fix/prelaunch-wifi-reliability"]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,12 +17,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check firmware helpers and embedded scripts
         run: |
-          python3 tests/regression.py
-          python3 tests/scenarios.py
-          python3 tests/wired.py
-          python3 tests/pairing.py
-          python3 tests/code-pairing.py
-          python3 tests/remove-screen.py
+          bash tests/audit.sh
+          python3 tools/check_models.py
       - uses: arduino/setup-arduino-cli@v2
       - name: Install ESP32 core and libraries (same as the release build)
         run: |
@@ -54,6 +50,10 @@ jobs:
           meter4=()
           if [ -f out4/PocketSPL.ino.bin ]; then meter4+=(out4/PocketSPL.ino.bin); fi
           python3 tests/build_check.py out8/PocketSPL.ino.bin "${meter4[@]}" outS/PocketSPL-Sign.ino.bin
+      - name: Build and verify PS-1S in isolation
+        run: |
+          bash ps1s/build.sh
+          python3 tools/check_models.py out8/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin build/integrated/build-PocketSPL/PocketSPL.ino.bin build/integrated/build-PocketSPL-Sign/PocketSPL-Sign.ino.bin
       - uses: actions/upload-artifact@v4
         with:
           name: test-firmware

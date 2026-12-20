@@ -50,19 +50,24 @@
   .unsup{color:var(--amber);font-size:14px}
   footer{color:var(--faint);font-size:13px;text-align:center;padding:18px 0 0}
   footer a{color:var(--mute)}
+.models{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:10px}
+.models div{padding:16px;border-radius:14px;background:var(--raised)}
+.models b,.models a{display:block;margin-bottom:6px}
+.models a{padding:6px 0}section{scroll-margin:14px}code{overflow-wrap:anywhere}
+@media(max-width:420px){.row{flex-wrap:wrap;gap:4px}.row span{text-align:left}section{padding:16px}}
 </style>
 </head>
 <body>
 <main>
   <header>
     <h1 class="brand"><span>Pocket</span>SPL</h1>
-    <p class="tag">Help and updates for your PocketSPL meter.</p>
-    <div class="ver">Latest software: v__VERSION__</div>
+    <p class="tag">Choose your product before setup or repair.</p>
+    <div class="ver">Standard 8 MB meter · v__VERSION__</div>
   </header>
 
   <nav>
-    <a href="#start">Getting started</a>
-    <a href="#button">The button</a>
+    <a href="#models">Your model</a>
+    <a href="#button">Battery controls</a>
     <a href="#phone">Phone</a>
     <a href="#cal">Calibration</a>
     <a href="#updates">Updates</a>
@@ -71,10 +76,31 @@
     <a href="#sign">Stage sign</a>
   </nav>
 
+  <section id="models">
+    <h2>Which PocketSPL do you have?</h2>
+    <div class="models">
+      <div><b>PS-1 · Battery</b>Portable, with a switch and button.<a href="#start">Set up PS-1</a><a href="guides/PS-1.pdf">Battery guide (PDF)</a></div>
+      <div><b>PS-1W · Install</b>Permanent USB power and a local screen.<a href="#install">Set up PS-1W</a><a href="guides/PS-1W.pdf">Install guide (PDF)</a></div>
+      <div><b>PS-1S · Integrated LED</b>One sign with a built-in meter.<a href="#integrated">Set up PS-1S</a><a href="guides/PS-1S.pdf">Integrated guide (PDF)</a></div>
+      <div><b>PS-SIGN · Standalone</b>Separate LED accessory for a meter.<a href="#sign">Pair a sign</a><a href="guides/PS-SIGN.pdf">Sign guide (PDF)</a></div>
+    </div>
+  </section>
+  <section id="integrated"><h2>PS-1S · Integrated LED meter</h2>
+    <p>Connect the external USB-C power input. The internal cable carries the readings even when Wi-Fi drops. No pairing code is needed.</p>
+    <ol><li>Join the PocketSPL network matching your serial number. The default password is <code>pocketspl</code>. Stay connected if the phone warns about internet access.</li>
+    <li>Visit <a href="http://192.168.4.1">http://192.168.4.1</a>. Choose <b>Find my Wi-Fi</b> or go to Settings → WiFi → Guided Wi-Fi setup.</li>
+    <li>Choose the venue’s 2.4 GHz network, enter the password and tap <b>Connect to Wi-Fi</b>. Wait for confirmation and save the address shown.</li>
+    <li>Join the venue network on the phone and open the saved address. To skip network setup, select <b>Continue offline</b>.</li></ol>
+    <p>Use Settings → Software for approved updates. For <a href="ps1s/">USB service</a>, both boards must already support the service connection. Earlier units need installer assistance. Avoid the standard USB repair buttons below.</p>
+  </section>
+  <section id="install"><h2>PS-1W · Install meter</h2>
+    <p>Connect USB power. Wi-Fi starts automatically. Open the displayed venue address from the same network or follow the <a href="#phone">phone instructions</a> from step 2. Configure limits and schedules on the phone.</p>
+    <p>The display can sleep while measurements continue. Check the live reading on your phone before cycling power. Ask your installer for access recovery if you lose the address or password.</p>
+  </section>
   <section id="start">
-    <h2>Getting started</h2>
+    <h2>PS-1 · Battery meter</h2>
     <p>Slide the switch on. After the start-up screen the big number is the sound level in dB, and the bar under it moves with the level:</p>
-    <div class="lv"><i class="g">Comfortable</i><i class="a">Getting loud</i><i class="r">Too loud</i></div>
+    <div class="lv"><i class="g">Below amber</i><i class="a">Amber range</i><i class="r">Red range</i></div>
     <p>Where amber and red start is up to you (phone: Settings → General).</p>
     <div class="rows">
       <div class="row"><b>Top left</b><span>Weighting: dB(A), dB(C) or dB(Z)</span></div>
@@ -86,7 +112,7 @@
   </section>
 
   <section id="button">
-    <h2>The button</h2>
+    <h2>PS-1 button controls</h2>
     <div class="rows">
       <div class="row"><b>Hold 1 s, let go</b><span>FAST → SLOW → LEQ → RTA → GIG</span></div>
       <div class="row"><b>Double-click, then tap</b><span>Weighting A → C → Z</span></div>
@@ -103,14 +129,14 @@
   </section>
 
   <section id="phone">
-    <h2>Your phone</h2>
+    <h2>Phone setup · PS-1 and PS-1W</h2>
     <ol>
-      <li>Make sure WiFi is on (hold the button 3 s if the WiFi symbol isn't showing).</li>
+      <li>On the battery model, make sure WiFi is on (hold the button 3 s if the WiFi symbol isn't showing).</li>
       <li>On your phone, join the meter's WiFi: <b>PocketSPL</b> followed by its serial number (e.g. <b>PocketSPL 0007</b>, shown on the meter when it starts), password <code>pocketspl</code>.</li>
       <li>Open <b>192.168.4.1</b> in Safari or Chrome.</li>
     </ol>
     <p>You'll see the live level, a 60-second graph, the RTA, the gig log and every setting.</p>
-    <h3>Better: use your own WiFi</h3>
+    <h3>Use venue Wi-Fi</h3>
     <p>On the phone page, Settings → WiFi, add your home, studio or venue WiFi. The meter joins it at switch-on and shows its address on screen (for example 192.168.1.47). On an iPhone you can also open <b>pocketspl.local</b>. If none of your saved networks is around, it makes its own network again.</p>
     <p class="note">Tip: in Safari, Share → Add to Home Screen makes the page open like an app.</p>
   </section>
@@ -127,18 +153,18 @@
   </section>
 
   <section id="updates">
-    <h2>Software updates</h2>
+    <h2>Standard 8 MB updates · PS-1 and PS-1W</h2>
     <ol>
       <li>Open the phone page while your phone has internet (mobile data, or the meter on your own WiFi).</li>
       <li>Settings → Software. If there's a new version, tap <b>Install update</b>.</li>
-      <li>Keep the page open. The meter installs it and restarts in about 30 seconds.</li>
+      <li>Keep the page open. The meter installs it and restarts when ready.</li>
     </ol>
     <p class="note">Updates keep your settings, calibration, saved networks and saved gigs. Once the phone has downloaded an update it can install it later without internet.</p>
   </section>
 
   <section id="trouble">
     <h2>Troubleshooting</h2>
-    <h3>Forgot the meter's WiFi name or password</h3>
+    <h3>PS-1 only · Forgotten Wi-Fi password</h3>
     <p>Switch off. Hold the button, switch on, and keep holding for 5 seconds. The WiFi goes back to its own name (<b>PocketSPL</b> and its serial number) / <code>pocketspl</code>.</p>
     <h3>The phone page says "Not connected"</h3>
     <p>Check the WiFi symbol on the meter. Grey means your phone has left the meter's network. Phones do this when a network has no internet. Rejoin it, and turn mobile data off while you use the meter, or put the meter on your own WiFi.</p>
@@ -151,7 +177,7 @@
   </section>
 
   <section id="repair">
-    <h2>USB repair</h2>
+    <h2>USB repair · PS-1 and PS-1W only</h2>
     <p>If the meter won't start properly or an update was interrupted, you can reload its software from a computer.</p>
     <ol>
       <li>Use <b>Chrome</b> or <b>Edge</b> on a Mac or Windows computer.</li>
@@ -172,17 +198,18 @@
       </esp-web-install-button>
     </div>
     <p class="note">When it asks whether to erase the meter, <b>don't erase</b>: that keeps its calibration, licences, WiFi and saved logs. Erasing deletes all of them.</p>
-    <p class="note">Not sure which board you have? The 8MB board is the usual one. If you pick the wrong one the meter won't start, and you can simply repair it again with the other button. Or contact us with the serial number from Settings → General.</p>
-  </section>
+    <p class="note">Confirm the board with your installer before proceeding. ADA5323 uses 8 MB. ADA5477 is a legacy 4 MB unit with USB recovery only. Back up your logs and leave erase unchecked.</p>
+    </section>
 
   <section id="sign">
-    <h2>Stage sign</h2>
-    <p>The stage sign shows the meter's current level in big digits for the band: green, amber near the venue limit, flashing red at or over it. It joins the venue WiFi and finds the meter on that network by itself.</p>
+    <h2>PS-SIGN · Standalone stage sign</h2>
+    <p>This accessory follows one paired meter over Wi-Fi. Red stays solid above the red threshold. If you have a built-in meter, use the <a href="#integrated">PS-1S instructions</a>.</p>
+    <p>Already running sign firmware? Skip to <a href="#pair">pairing</a>. USB installation is for a confirmed standalone MatrixPortal S3.</p>
     <h3>Load the sign's software</h3>
     <ol>
       <li>Use <b>Chrome</b> or <b>Edge</b> on a Mac or Windows computer.</li>
       <li>Plug the sign's board (Matrix Portal S3) into the computer with a USB-C data cable.</li>
-      <li>Press the button below, pick the port that appears, and follow the steps. Erasing is fine the first time.</li>
+      <li>Press the button below, pick the port that appears, and follow the steps. Keep existing settings by leaving erase unchecked.</li>
       <li>If no port appears: hold the board's <b>BOOT</b> button, tap <b>RESET</b>, let go of BOOT, and try again. When it's finished, tap RESET once more.</li>
     </ol>
     <div class="flash">
@@ -192,13 +219,12 @@
         <span slot="not-allowed" class="unsup">This needs the page opened over https.</span>
       </esp-web-install-button>
     </div>
-    <h3>Join the venue WiFi</h3>
-    <ol>
-      <li>Plug the sign into power. The first time, it shows <b>WIFI SETUP</b>. (Later: hold <b>WIFI SETUP</b> on the side for 3 seconds.)</li>
-      <li>On your phone, join the WiFi called <b>PSPL-SIGN</b>. The setup page opens by itself (if not, open <b>192.168.4.1</b>).</li>
-      <li>Pick the venue WiFi the meter is on, type its password, and press <b>Save and restart</b>.</li>
-      <li>The sign shows <b>FINDING METER</b>, then the level. Leave the meter address blank unless there's more than one meter on that WiFi.</li>
-    </ol>
+    <h3 id="pair">Pair with one phone</h3>
+    <ol><li>Power the sign. If needed, hold WIFI SETUP for just over three seconds. Join the <code>SPL-XXXXXX</code> network shown on this sign.</li>
+    <li>Open <a href="http://192.168.4.1">http://192.168.4.1</a> if needed. Select the same 2.4 GHz venue Wi-Fi as the meter. Leave the meter ID blank on first setup. Choose <b>Save and restart</b>.</li>
+    <li>Rejoin venue Wi-Fi on the phone. Open the intended meter’s saved address, then Settings → Software → Stage signs.</li>
+    <li>Tap WIFI once on the sign. Match its serial and enter the six digits on your phone. Choose <b>Pair screen</b> within 90 seconds. Wait for PAIRED. After expiry or three failed attempts, request a new code.</li>
+    <li>For two rooms, finish one pair before starting the next. Confirm that changing the sound near one meter affects the correct sign. To move a sign, choose <b>Remove sign</b> on the original meter and repeat pairing.</li></ol>
     <p class="note"><b>BRIGHTNESS</b> steps through 4 levels. <b>RESTART</b> restarts the sign. <b>NO SIGNAL</b> means it can't reach the meter: check the meter is on and on the same WiFi. On guest WiFi that blocks devices from seeing each other, use the venue's staff WiFi instead.</p>
   </section>
 

@@ -1,7 +1,8 @@
 #!/bin/bash
 set -e
+cd "$(dirname "$0")"
+export PS1S_OUT="${PS1S_OUT:-$PWD/../build/integrated}"
 python3 generate.py
-root=$(cd ../../ && pwd)
 for model in PocketSPL-Sign PocketSPL; do
   args=()
   if [ "$model" = PocketSPL ]; then
@@ -10,5 +11,5 @@ for model in PocketSPL-Sign PocketSPL; do
   else
     board=adafruit_matrixportal_esp32s3
   fi
-  "${CLI:-arduino-cli}" compile --jobs 5 --fqbn esp32:esp32:$board "${args[@]}" --build-path "$root/build-usb-$model" "$root/src-usb/$model"
+  "${CLI:-arduino-cli}" compile --jobs 5 --fqbn esp32:esp32:$board "${args[@]}" --build-path "$PS1S_OUT/build-$model" "$PS1S_OUT/$model"
 done
