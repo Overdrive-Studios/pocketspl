@@ -1,0 +1,106 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketSPL Workshop · PS-1S</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f5f7;color:#1d232b;font:16px/1.5 system-ui;margin:0 auto;padding:32px 18px;max-width:600px}header{font-weight:650;color:#435367}h1{font-size:32px;line-height:1.1;letter-spacing:-1px}section{background:white;border-radius:18px;padding:22px;margin-top:18px}button,input{font:inherit;max-width:100%}button{cursor:pointer;border:0;border-radius:12px;background:#193e61;color:white;font-weight:600;padding:14px 18px}button:disabled{opacity:.48;cursor:default}progress{width:100%;accent-color:#138462}p{margin:10px 0 18px}small{color:#526171}output{display:block;white-space:pre-line;margin:12px 0}label{font-weight:600;display:block;margin:0 0 12px}
+</style>
+<header>PocketSPL Workshop &nbsp; / &nbsp; PS-1S only</header><h1>Update over USB</h1>
+<p>Use Chrome or Edge on a computer. Connect the exposed MatrixPortal USB-C port with a data cable. Both boards must already have the PS-1S USB service firmware.</p>
+<section><button id="connect">Connect device</button><output id="info">Waiting for a connection</output></section>
+<section><label for="files">Approved release</label><input id="files" type="file" multiple accept=".json,.bin"><p><small>Select auto.json and both approved PS-1S .bin files together. No internet connection is needed. Keep the device powered throughout. The display will go blank during transfer.</small></p>
+<output id="status" aria-live="polite"></output><progress id="bar" max="1" value="0"></progress><p><button id="go" disabled>Update device</button></p><small>After the final restart, reconnect to verify both versions.</small></section>
+<script>
+const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const names={M:'Feather',S:'MatrixPortal'},enc=new TextEncoder(),dec=new TextDecoder();
+let port,reader,writer,pending,versions={},running=false;
+const hex=b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,'0')).join('');
+const valid=v=>/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){2}$/.test(v);
+const score=v=>v.split('.').reduce((n,x)=>1000*n+Number(x),0);
+function state(t){$('status').textContent=t}
+async function listen(r){
+ let line='';
+ try{while(true){
+ const {done,value}=await r.read(); if(done)break;
+ line+=dec.decode(value,{stream:true});
+ const lines=line.split('\n');line=lines.pop().slice(-512);
+ for(let s of lines)if(pending&&s.startsWith('!'+pending.target+' '))pending.resolve(s.slice(3).trim());
+ }}catch(e){}finally{if(reader===r){pending?.reject(Error('USB disconnected. Reconnect and verify both versions.'));$('go').disabled=true;$('info').textContent='Disconnected'}}
+}
+async function closePort(){
+ try{await reader?.cancel()}catch{}
+ try{reader?.releaseLock();writer?.releaseLock();await port?.close()}catch{}
+ reader=writer=port=null;
+}
+async function ask(target,text){
+ let timer;
+ try{
+ const p=new Promise((resolve,reject)=>{pending={target,resolve,reject};timer=setTimeout(()=>reject(Error('No reply from '+names[target]+'. Check PS-1S service firmware and cabling.')),8500)});
+ return (await Promise.all([p,writer.write(enc.encode('!!'+target+' '+text+'\n'))]))[0]
+ }finally{clearTimeout(timer);pending=null}
+}
+async function identify(t){
+ const r=await ask(t,'INFO'),prefix='PS1S-USB-'+t+'/';
+ const v=r.slice(prefix.length,-1);
+ if(!r.startsWith(prefix)||!r.endsWith(';')||!valid(v))throw Error(names[t]+' unavailable ('+r+'). Check model and firmware.');
+ return v
+}
+function report(){$('info').textContent='PS-1S connected · Meter '+versions.M+' · Display '+versions.S}
+$('connect').onclick=async()=>{
+ if(running)return;
+ $('go').disabled=true;
+ if(!navigator.serial)return state('Web Serial requires desktop Chrome or Edge.');
+ $('connect').disabled=true;
+ try{
+ const next=await navigator.serial.requestPort();
+ await closePort();port=next;await port.open({baudRate:115200});
+ reader=port.readable.getReader();writer=port.writable.getWriter();listen(reader);
+ $('info').textContent='Checking both boards…';await sleep(1800);
+ versions={S:await identify('S'),M:await identify('M')}; report();state('');$('go').disabled=false
+ }catch(e){await closePort();state(e.message)}finally{$('connect').disabled=false}
+};
+async function prepare(files){
+ const index=files.find(f=>f.name==='auto.json');
+ if(!index||index.size>64000)throw Error('Select the approved auto.json manifest.');
+ const a=JSON.parse(await index.text()),plan=[];
+ for(const t of ['M','S']){
+ const k=t==='M'?'8':'s',v=t==='M'?a.v:a.vs;
+ if(!valid(v)||!valid(versions[t]))throw Error('Invalid release version');
+ if(score(v)<score(versions[t]))throw Error('This package would downgrade '+names[t]);
+ if(v===versions[t])continue;
+ const f=files.find(f=>f.name===a['f'+k]),h=a['h'+k],sig=a['g'+k];
+ if(!f||f.size!==a['s'+k]||f.size<100000||f.size>8388608||!/^[A-Za-z0-9_-]{86}$/.test(sig))throw Error('Missing or invalid approved file for '+names[t]);
+ const bytes=new Uint8Array(await f.arrayBuffer());
+ if(bytes[0]!==233||hex(await crypto.subtle.digest('SHA-256',bytes))!==h||!new TextDecoder('latin1').decode(bytes).includes('PS1S-USB-'+t+'/'+v+';'))throw Error('Incorrect PS-1S image or digest for '+names[t]);
+ plan.push({t,v,bytes,begin:['BEGIN',v,f.size,h,sig].join(' ')})
+ }
+ return plan
+}
+async function transfer({t,v,bytes,begin}){
+ const checked=async(q,expected)=>{let r=await ask(t,q);if(r!==expected)throw Error(names[t]+' returned '+r+'. Reconnect and check versions before retrying.')};
+ state('Checking '+names[t]+' approval…');
+ await checked(begin,'NEXT 0');
+ try{
+ for(let i=0;i<bytes.length;i+=192){
+ const chunk=bytes.subarray(i,i+192),end=i+chunk.length;
+ await checked('DATA '+i+' '+hex(chunk),'NEXT '+end);
+ $('bar').value=end/bytes.length;
+ if(i%3072===0)state('Installing '+names[t]+' '+v+' · '+Math.floor(100*end/bytes.length)+'%')
+ }
+ }catch(e){try{await ask(t,'STOP')}catch{}throw e}
+ state('Verifying '+names[t]+'…');await checked('END','INSTALLED');
+ if(t==='M'){
+ state('Checking the restarted Feather…');await sleep(6000);
+ if(await identify('M')!==v)throw Error('Feather restart not confirmed. Reconnect before continuing.');
+ versions.M=v;report()
+ }
+}
+$('go').onclick=async()=>{
+ if(running)return;
+ running=true;$('connect').disabled=$('go').disabled=$('files').disabled=true;
+ try{
+ const plan=await prepare([...$('files').files]);
+ if(!plan.length)return state('Both versions already match.');
+ for(const item of plan)await transfer(item);
+ state(plan.some(x=>x.t==='S')?'Display restarting. Reconnect to confirm both versions.':'Feather restart verified. Both versions match.')
+ }catch(e){state(e.message)}finally{running=false;$('files').disabled=$('connect').disabled=false;await closePort()}
+};
+</script></html>
