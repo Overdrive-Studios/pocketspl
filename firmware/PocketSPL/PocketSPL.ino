@@ -167,7 +167,7 @@
 #define OLED_SPI_HZ  8000000   // screen speed: 8 MHz runs clean on the new screen (drop to 4000000 if it ever scrambles)
 
 // ---------------- Settings ----------------
-#define FW_VERSION "2.1.7"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.8"                 // software (firmware) version: change this for every release
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
 #if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
@@ -4289,6 +4289,62 @@ const char PAGE[] PROGMEM =
     "<button class=\"btn wide\" id=\"tcClose\" type=\"button\" hidden>Close</button>\n"
   "</div>\n"
 "</div>\n"
+"<style>\n"
+"#psGuide{color:var(--ink);background:var(--panel);width:min(440px,94vw);max-height:92dvh;margin:auto;padding:22px;border:1px solid var(--rule);border-radius:22px;overflow:auto;box-shadow:0 20px 80px #0005;font:16px/1.45 system-ui;overflow-wrap:anywhere}\n"
+"#psGuide::backdrop{background:#07131bcc}\n"
+"#psGuide h2:focus{outline:none}\n"
+"#psGuide h2{font:700 25px/1.15 system-ui;letter-spacing:-.7px;text-transform:none;color:inherit;margin:16px 0 10px}\n"
+"#psGuide p{font:15px/1.5 system-ui;margin:10px 0 16px}\n"
+"#psGuide button,#psGuide input,#psStart{font:600 15px/1.35 system-ui;min-height:46px;white-space:normal;overflow-wrap:anywhere}\n"
+"#psGuide .psLine,#psStart{display:flex;align-items:center;justify-content:space-between;gap:12px}\n"
+"#psGuide small{font-size:12px;letter-spacing:1px;font-weight:700}\n"
+"#psGuide .psPlain{border:0;background:none;color:inherit;padding:8px 0;cursor:pointer}\n"
+"#psGuide .psTrack{display:flex;gap:5px}\n"
+"#psGuide .psTrack i{height:4px;border-radius:4px;background:var(--rule);flex:1}\n"
+"#psGuide .psTrack .lit{background:#19ae90}\n"
+"#psGuide .psAction{background:#086451;color:white;border:0;border-radius:12px;width:100%;padding:12px;cursor:pointer}\n"
+"#psGuide button:disabled{opacity:.6}\n"
+"#psGuide summary{cursor:pointer;padding:10px 0}\n"
+"#psGuide .psBox,#psStart{padding:12px;border-radius:12px;background:var(--recess);color:inherit;border:1px solid var(--rule);margin:12px 0}\n"
+"#psStart{width:100%;text-align:left;cursor:pointer}\n"
+"#psGuide input{display:block;color:inherit;width:100%;margin:6px 0 12px;padding:10px;border-radius:9px;background:var(--recess);border:1px solid var(--rule)}\n"
+"#psGuide a{color:inherit;text-decoration:underline}\n"
+"#psGuide #psList button{border:0;border-bottom:1px solid var(--rule);background:none;color:inherit;width:100%;text-align:left;padding:12px 0;cursor:pointer}\n"
+"#psList span{font-weight:400;font-size:13px;flex-shrink:0}\n"
+"#psGuide [role=alert]:not(:empty){border-left:3px solid var(--amber);padding-left:10px;margin:14px 0}\n"
+"body:has(#psGuide[open]){overflow:hidden}\n"
+"</style>\n"
+"<dialog id=\"psGuide\" aria-labelledby=\"psTitle\">\n"
+"<div class=\"psLine\"><small id=\"psSerial\"></small><button id=\"psExit\" class=\"psPlain\">Close</button></div>\n"
+"<div class=\"psTrack\" aria-hidden=\"true\"><i></i><i></i><i></i></div>\n"
+"<h2 tabindex=\"-1\" id=\"psTitle\"></h2>\n"
+"<div id=\"psWelcome\">\n"
+"<p>Connect your PocketSPL to manage it from your phone and get updates.</p>\n"
+"<p>Choose a trusted 2.4 GHz network. You can also use PocketSPL offline.</p>\n"
+"<button class=\"psAction\" id=\"psFind\">Find my Wi-Fi</button>\n"
+"<button class=\"psPlain\" id=\"psSkip\" style=\"width:100%\">Continue offline</button>\n"
+"</div>\n"
+"<div id=\"psChoose\" hidden>\n"
+"<p id=\"psScanMsg\" role=\"status\"></p><div id=\"psList\"></div>\n"
+"<div class=\"psLine\"><button class=\"psPlain\" id=\"psAgain\">Search again</button><button class=\"psPlain\" id=\"psManual\">Enter name manually</button></div>\n"
+"</div>\n"
+"<form id=\"psForm\" hidden>\n"
+"<label>Network name<input id=\"psSSID\" autocapitalize=\"off\" spellcheck=\"false\" autocomplete=\"off\" required></label>\n"
+"<label>Wi-Fi password<input id=\"psPassword\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\"></label>\n"
+"<div class=\"psLine\"><button class=\"psPlain\" type=\"button\" id=\"psBack\">Change network</button><button class=\"psPlain\" type=\"button\" id=\"psReveal\">Show password</button></div>\n"
+"<p>PocketSPL will remember this network. Keep this page open while they connect.</p>\n"
+"<button class=\"psAction\" id=\"psConnect\">Connect to Wi-Fi</button>\n"
+"</form>\n"
+"<div id=\"psCheck\" hidden>\n"
+"<div class=\"psBox\" role=\"status\"><div id=\"psMeter\"></div></div>\n"
+"<p id=\"psHelp\"></p>\n"
+"<div id=\"psAddress\" class=\"psBox\" hidden><b id=\"psSwitch\"></b><p><a id=\"psLink\"></a></p><span id=\"psIP\"></span></div>\n"
+"<button class=\"psAction\" id=\"psRetry\" hidden>Retry connection</button>\n"
+"<button class=\"psAction\" id=\"psDone\" hidden>View live readings</button>\n"
+"<button class=\"psPlain\" id=\"psChange\">Choose another network</button>\n"
+"</div>\n"
+"<div id=\"psAlert\" role=\"alert\"></div>\n"
+"</dialog>\n"
 "<div class=\"wrap\">\n"
   "<a id=\"allMeters\" href=\"/venue\" hidden style=\"display:block;margin:0 0 10px;padding:10px 14px;border-radius:12px;background:var(--panel,#1b1f25);color:inherit;text-decoration:none;font-weight:700\">All meters on this WiFi <span id=\"allMetersN\"></span> &rsaquo;</a>\n"
   "<header>\n"
@@ -4298,6 +4354,7 @@ const char PAGE[] PROGMEM =
   "<div class=\"limbanner\" id=\"limBanner\" hidden></div>\n"
   "<div class=\"updbanner\" id=\"updBanner\" hidden><span id=\"updBanText\"></span><div class=\"progress\" id=\"updBanProg\"><div id=\"updBanBar\"></div></div></div>\n"
 "\n"
+"<div class=\"card builtinonly\" data-tab=\"meter\" style=\"padding:0;background:none;border:0;box-shadow:none;margin:0\" id=\"psSlot\"><button id=\"psStart\" hidden><span id=\"psSummary\"></span><span id=\"psManage\">Set up ›</span></button></div>\n"
   "<div class=\"card hero\" data-tab=\"meter\" id=\"meter\">\n"
     "<div class=\"modes\"><span id=\"wLbl\">dB(A)</span><span class=\"r\" id=\"rLbl\">Fast</span><button class=\"btn small\" id=\"holdBtn\" type=\"button\">Hold</button></div>\n"
     "<div class=\"dial\">\n"
@@ -4552,8 +4609,14 @@ const char PAGE[] PROGMEM =
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"wifi\" data-menu data-lock>\n"
     "<h2>Network</h2>\n"
     "<div class=\"netnow\"><i class=\"dot\" id=\"netDot\"></i><div><b id=\"netName\">--</b><span id=\"netAddr\"></span></div></div>\n"
+"<button type=\"button\" class=\"btn wide builtinonly\" id=\"psLaunch\">Guided Wi-Fi setup</button>\n"
+"<details id=\"displayNetwork\" hidden><summary>Diagnostics</summary>\n"
+"<h3>Internal connection</h3>\n"
+"<p class=\"note\" id=\"displayStatus\"></p>\n"
+"<button type=\"button\" class=\"btn wide\" id=\"syncDisplay\">Retry Wi-Fi setup</button>\n"
+"<p class=\"note\">Retry uses the current Wi-Fi details.</p></details>\n"
     "<p class=\"note\" id=\"netMsg\"></p>\n"
-    "<p class=\"note\">Stage display: open <a id=\"stageAddr\" href=\"/stage\" target=\"_blank\">/stage</a> on a TV, monitor or tablet on the same WiFi. Shows the current level; the whole screen goes green, amber, red (flashing) using the venue limit.</p>\n"
+    "<p class=\"note externalonly\">Stage display: open <a id=\"stageAddr\" href=\"/stage\" target=\"_blank\">/stage</a> on a TV, monitor or tablet on the same WiFi. Shows the current level; the whole screen goes green, amber, red (flashing) using the venue limit.</p>\n"
     "<div class=\"done\" id=\"netDone\" hidden>\n"
       "<b>Joined <span id=\"doneName\"></span>.</b>\n"
       "<ol><li>On your phone, join <b id=\"doneName2\"></b> in WiFi settings.</li>\n"
@@ -4593,6 +4656,7 @@ const char PAGE[] PROGMEM =
       "<div class=\"pw\"><input id=\"pass\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\"><button class=\"btn small\" id=\"showPw\" type=\"button\">Show</button></div>\n"
       "<label>IP address</label>\n"
       "<div class=\"addr\" id=\"jAddr\"></div>\n"
+"\n"
       "<button class=\"btn wide primary\" id=\"joinBtn\">Join this network</button>\n"
       "<p class=\"note\">Your phone may drop off the meter for a few seconds while it joins. It comes back by itself.</p>\n"
     "</div>\n"
@@ -4645,13 +4709,13 @@ const char PAGE[] PROGMEM =
   "</div>\n"
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"software\" data-lock>\n"
-    "<h2>Stage signs</h2>\n"
-"<p class=\"builtinonly\">The built-in display receives readings by cable. Connect both boards to the same Wi-Fi for updates.</p><div class=\"externalonly\"><p>Pair with <b id=\"pairTarget\">this meter</b></p>\n"
+    "<div class=\"externalonly\"><h2>Stage signs</h2></div>\n"
+"<h2 class=\"builtinonly\">System software</h2><div class=\"externalonly\"><p>Pair with <b id=\"pairTarget\">this meter</b></p>\n"
 "<p class=\"note\">With both devices on the same WiFi, tap WIFI on the sign once. Enter its code here within 90 seconds. Tap WIFI again to cancel.</p><div id=\"inviteList\"></div>\n"
 "<details><summary>Manual pairing</summary><p>Meter pairing ID <b id=\"pairId\">--</b></p><p class=\"note\">Hold WIFI for 3 seconds and join the network shown on the sign to enter the ID manually.</p></details></div>\n"
     "<div id=\"signList\"><p class=\"note\">No screens are currently displaying this meter.</p></div>\n"
     "<p class=\"note\" id=\"signMsg\" hidden></p>\n"
-    "<p class=\"note\">Updating a sign keeps its WiFi and brightness. The screen may go dark during installation. Follow progress here and keep power connected until it restarts. The phone needs internet once to download the update.</p>\n"
+    "<p class=\"note builtinonly\">Keep PocketSPL plugged in until the update finishes.</p><p class=\"note externalonly\">Updating a sign keeps its WiFi and brightness. The screen may go dark during installation. Follow progress here and keep power connected until it restarts. The phone needs internet once to download the update.</p>\n"
   "</div>\n"
 "\n"
   "<div class=\"card\" data-tab=\"settings\" data-sub=\"general\" data-page=\"lock\">\n"
@@ -4899,7 +4963,7 @@ const char PAGE[] PROGMEM =
   "$(\"amber\").textContent = st.amber+\" dB\"; $(\"red\").textContent = st.red+\" dB\";\n"
   "$(\"cal\").textContent = typeof st.cal===\"number\" ? (st.cal>=0?\"+\":\"\")+st.cal.toFixed(1) : \"--\";\n"
 
-  "renderNet();\n"
+  "safe(psUpdate); renderNet();\n"
 "}\n"
 "\n"
 "/* ---- gig mode ---- */\n"
@@ -5174,11 +5238,11 @@ const char PAGE[] PROGMEM =
     "histLong=out;\n"
   "}catch(e){}\n"
 "}\n"
-"async function call(path){\n"
+"async function call(path,body){\n"
 
   "try{\n"
     "const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),4000);\n"
-    "const r=await fetch(path,{cache:\"no-store\",signal:ctl.signal}); clearTimeout(t);\n"
+    "const r=await fetch(path,{cache:\"no-store\",signal:ctl.signal,...(body?{method:\"POST\",headers:{\"Content-Type\":\"application/x-www-form-urlencoded\"},body}:{})}); clearTimeout(t);\n"
     "if(!r.ok) throw 0;\n"
     "st=await r.json(); ok=true; if(Date.now()-lastOk>3000) setTimeout(loadMeterHist,300); lastOk=Date.now();   // just connected: fill the graph from the meter\n"
     "addReadings(); const sl=$(\"spanLong\"); if(sl&&sl.hidden===!!st.h10) sl.hidden=!st.h10; if(st.h10) loadLongHist(); else if(gz.span>3600){ gz.span=3600; gz.lo=gz.hi=null; gz.end=null; graphTitle(); }\n"
@@ -5212,6 +5276,108 @@ const char PAGE[] PROGMEM =
 "/* ---- network ---- */\n"
 "let savedKey=\"\";\n"
 "function bars(r){ return r>-55?\"▂▄▆█\":r>-67?\"▂▄▆\":r>-78?\"▂▄\":\"▂\"; }\n"
+"// Integrated product setup. Keep passwords out of local storage and URLs.\n"
+"let psStage=\"\",psOnce=false,psRequest=0,psSending=false,psTarget=\"\";\n"
+"const psDlg=$(\"psGuide\"),psKey=()=>\"ps1s-setup-\"+(st.lid||st.sn||st.net.apname);\n"
+"function psText(id,t){if($(id).textContent!==t)$(id).textContent=t;}\n"
+"function psPage(name,title,step){\n"
+" psStage=name;\n"
+" for(const k of [\"Welcome\",\"Choose\",\"Form\",\"Check\"])$(\"ps\"+k).hidden=k!==name;\n"
+" psText(\"psTitle\",title);psText(\"psAlert\",\"\");\n"
+" psDlg.querySelectorAll(\"i\").forEach((el,i)=>el.classList.toggle(\"lit\",i<step));\n"
+" psDlg.scrollTop=0;$(\"psTitle\").focus({preventScroll:true});\n"
+"}\n"
+"function psClear(){\n"
+" $(\"psPassword\").value=\"\";$(\"psPassword\").type=\"password\";psText(\"psReveal\",\"Show password\");\n"
+"}\n"
+"function psOpen(){\n"
+" if(!st||st.model!==\"PS-1S\"||!st.tc)return;\n"
+" if(st.lock&&!pinVerified){showSub(\"general\");openPage(\"lock\");return;}\n"
+" psTarget=\"\";psText(\"psSerial\",\"PS-1S  /  \"+(st.sn||st.net.apname));\n"
+" psDlg.showModal();\n"
+" if(st.net.mode===\"sta\"||st.net.mode===\"joining\"){psPage(\"Check\",\"Checking connections\",3);psUpdate();}\n"
+" else psPage(\"Welcome\",\"Set up your PocketSPL\",1);\n"
+"}\n"
+"function psUpdate(){\n"
+" const n=st.net,built=st.model===\"PS-1S\";\n"
+" const locked=st.lock&&!pinVerified;\n"
+" $(\"psStart\").hidden=!built||!st.tc||!!locked;\n"
+" if(!built||!st.tc||locked){if(psDlg.open)psDlg.close();return;}\n"
+" const online=n.mode===\"sta\",ready=online&&n.displayReady;\n"
+" psText(\"psManage\",ready?\"Manage ›\":\"Set up ›\");\n"
+" psText(\"psSummary\",!ok?\"Check connection\":ready?\"Wi-Fi connected\":online?\"Finish Wi-Fi setup\":n.mode===\"joining\"?\"Connecting…\":\"Wi-Fi · Offline\");\n"
+" if(!psOnce&&ok&&$(\"tcGate\").hidden){\n"
+"   psOnce=true;let skip=false;try{skip=localStorage.getItem(psKey())===\"later\";}catch(e){}\n"
+"   if(n.mode===\"ap\"&&!(n.saved||[]).length&&!skip)psOpen();\n"
+" }\n"
+" if(!psDlg.open||psSending)return;\n"
+" if(psStage!==\"Check\")return;\n"
+" const waiting=n.mode===\"joining\",failed=!online&&!waiting;\n"
+" const address=n.mdns?\"http://\"+n.mdns+\".local\":\"\";\n"
+" const handoff=online&&n.ap&&location.hostname===\"192.168.4.1\";\n"
+" psText(\"psDone\",handoff?\"I’ve saved the address\":\"View live readings\");\n"
+" psText(\"psTitle\",!ok?\"Reconnect your phone\":failed?\"Let’s try again\":waiting?\"Joining Wi-Fi…\":ready?\"You’re connected\":n.displayWaiting?\"Finishing setup…\":\"Finish Wi-Fi setup\");\n"
+" psText(\"psMeter\",!ok?\"Waiting for PocketSPL\":online?n.ssid:waiting?\"Connecting to \"+n.ssid:\"Venue Wi-Fi offline\");\n"
+" $(\"psAddress\").hidden=!online||!n.ip;\n"
+" if(online){\n"
+"   psText(\"psSwitch\",handoff?\"Switch your phone to \"+n.ssid+\", then open this address\":\"Bookmark your PocketSPL\");\n"
+"   psText(\"psLink\",address||\"http://\"+n.ip);$(\"psLink\").href=address||\"http://\"+n.ip;\n"
+"   psText(\"psIP\",\"Alternate address: http://\"+n.ip);\n"
+" }\n"
+" $(\"psRetry\").hidden=!ok||!online||ready||n.displayWaiting;\n"
+" $(\"psDone\").hidden=!ready||!ok;\n"
+" $(\"psChange\").hidden=waiting&&ok;\n"
+" psText(\"psHelp\",!ok?\"Join \"+(psTarget||(online?n.ssid:n.apname))+\" on your phone and open http://\"+n.mdns+\".local. If that fails, reconnect to \"+n.apname+\" and open http://192.168.4.1.\":failed?\"Check the Wi-Fi password and choose a 2.4 GHz network. Your PocketSPL still works offline.\":waiting?\"If your phone disconnects, join \"+(psTarget||n.ssid)+\" and open http://\"+n.mdns+\".local.\":ready?(handoff?\"Save the address below before the temporary setup network turns off.\":\"Your PocketSPL is ready. You can change Wi-Fi later in Settings.\") :n.displayWaiting?\"Checking your connection. This can take up to 30 seconds.\":\"Retry using your saved Wi-Fi password. If setup still won’t finish, try a private network instead of guest Wi-Fi.\");\n"
+"}\n"
+"$(\"psStart\").onclick=$(\"psLaunch\").onclick=psOpen;\n"
+"$(\"psExit\").onclick=$(\"psSkip\").onclick=()=>{psRemember();psDlg.close();};\n"
+"$(\"psDone\").onclick=()=>{psRemember();psDlg.close();showTab(\"meter\");};\n"
+"function psRemember(){try{localStorage.setItem(psKey(),\"later\");}catch(e){}}\n"
+"psDlg.oncancel=psRemember;\n"
+"psDlg.onclose=()=>{++psRequest;psClear();psStage=\"\";};\n"
+"function psPick(name){\n"
+" ++psRequest;psClear();psPage(\"Form\",\"Enter Wi-Fi details\",2);\n"
+" $(\"psSSID\").value=name;$(name?\"psPassword\":\"psSSID\").focus();\n"
+"}\n"
+"async function psScan(){\n"
+" const id=++psRequest;psClear();psPage(\"Choose\",\"Choose your Wi-Fi\",1);\n"
+" $(\"psList\").replaceChildren();psText(\"psScanMsg\",\"Looking for nearby networks…\");$(\"psAgain\").disabled=true;\n"
+" try{\n"
+"  const j=await scanNetworks(()=>id===psRequest);\n"
+"  if(id!==psRequest)return;\n"
+"  const seen=new Set();\n"
+"  for(const x of j.nets.sort((a,b)=>b.r-a.r)){\n"
+"   if(!x.s||seen.has(x.s))continue;\n"
+"   seen.add(x.s);const row=document.createElement(\"button\"),info=document.createElement(\"span\");\n"
+"   row.className=\"psLine\";row.textContent=x.s;info.textContent=x.l?\"Password\":\"Open\";\n"
+"   row.append(info);row.onclick=()=>psPick(x.s);$(\"psList\").append(row);\n"
+"  }\n"
+"  psText(\"psScanMsg\",seen.size?\"Select your venue’s 2.4 GHz network.\":\"No networks found. Move closer to the router or enter the name.\");\n"
+" }catch(e){if(id===psRequest)psText(\"psScanMsg\",\"Search interrupted. Check your phone is still on your PocketSPL Wi-Fi.\");}\n"
+" finally{if(id===psRequest)$(\"psAgain\").disabled=false;}\n"
+"}\n"
+"$(\"psFind\").onclick=$(\"psAgain\").onclick=$(\"psChange\").onclick=psScan;\n"
+"$(\"psManual\").onclick=()=>psPick(\"\");\n"
+"$(\"psBack\").onclick=()=>{psClear();$(\"psAgain\").disabled=false;psPage(\"Choose\",\"Choose your Wi-Fi\",1);};\n"
+"$(\"psReveal\").onclick=()=>{const p=$(\"psPassword\");p.type=p.type===\"password\"?\"text\":\"password\";psText(\"psReveal\",p.type===\"password\"?\"Show password\":\"Hide password\");};\n"
+"async function psSend(retry){\n"
+" if(psSending||!st||st.model!==\"PS-1S\"||(st.lock&&!pinVerified))return;\n"
+" const ss=$(\"psSSID\").value,pw=$(\"psPassword\").value;\n"
+" if(!retry&&(!ss.trim()||new TextEncoder().encode(ss).length>32||new TextEncoder().encode(pw).length>64)){\n"
+"   psText(\"psAlert\",\"Check the network name and password length.\");return;\n"
+" }\n"
+" const req=++psRequest;\n"
+" psTarget=retry?st.net.ssid:ss;psSending=true;psClear();\n"
+" psPage(\"Check\",\"Connecting…\",3);\n"
+" for(const k of [\"Address\",\"Retry\",\"Done\",\"Change\"])$(\"ps\"+k).hidden=true;\n"
+" psText(\"psMeter\",psTarget);psText(\"psHelp\",\"Keep this page open.\");\n"
+" try{\n"
+"   const good=await call(retry?\"/api/displaywifi\":\"/api/join\",(retry?\"sync=1\":\"ssid=\"+encodeURIComponent(ss)+\"&pass=\"+encodeURIComponent(pw)+\"&display=1\")+pinQ());\n"
+"   if(req===psRequest&&(!good||st.denied))psText(\"psAlert\",good?\"Unlock Settings to continue.\":\"Couldn’t confirm the request. Check the connection before trying again.\");\n"
+" }finally{psSending=false;render();}\n"
+"}\n"
+"$(\"psForm\").onsubmit=e=>{e.preventDefault();psSend(false);};\n"
+"$(\"psRetry\").onclick=()=>psSend(true);\n"
 "function renderNet(){\n"
   "if(!st||!st.net) return; const n=st.net;\n"
   "const sta=n.mode===\"sta\", joining=n.mode===\"joining\";\n"
@@ -5220,6 +5386,12 @@ const char PAGE[] PROGMEM =
   "$(\"netAddr\").textContent = n.ip ? \"http://\"+n.ip+(sta?\" or \"+n.mdns+\".local\":\"\") : \"\";\n"
   "if(n.ip){ $(\"stageAddr\").textContent=\"http://\"+n.ip+\"/stage\"; $(\"stageAddr\").href=\"http://\"+n.ip+\"/stage\"; }\n"
   "$(\"netMsg\").textContent = n.msg||\"\";\n"
+"const built=st.model===\"PS-1S\";\n"
+"$(\"displayNetwork\").hidden=!built;\n"
+"if(built){\n"
+" $(\"syncDisplay\").disabled=!sta||n.displayBusy;\n"
+" $(\"displayStatus\").textContent=(n.displayStatus||\"Update both boards to use display WiFi setup.\")+(n.displayVersion?\" · v\"+n.displayVersion:\"\")+(n.returnWire?\" · Cable confirmed\":\"\")+(sta?\"\":\" Join a venue network first.\");\n"
+"}\n"
   "const showDone = sta && n.ap && n.phone;\n"
   "$(\"netDone\").hidden=!showDone; if(showDone && gpage===\"add\") closePage();\n"
   "if(showDone){ $(\"doneName\").textContent=n.ssid; $(\"doneName2\").textContent=n.ssid; $(\"doneIp\").textContent=\"http://\"+n.ip; $(\"doneMdns\").textContent=n.mdns+\".local\"; $(\"doneAp\").textContent=n.apname; }\n"
@@ -5285,11 +5457,12 @@ const char PAGE[] PROGMEM =
 "const joinAddr=addrForm($(\"jAddr\"),\"j\",{});\n"
 "async function netCall(q,msg){ await call(\"/api/net?\"+q+pinQ()); render(); toast(st&&st.denied?\"Locked: enter the PIN in Settings → General → Lock\":msg); }\n"
 "function pick(name){ $(\"joinForm\").hidden=false; $(\"ssid\").value=name; $(\"pass\").value=\"\"; $(\"pass\").focus(); }\n"
-"$(\"scanBtn\").onclick=async()=>{ const b=$(\"scanBtn\"); b.textContent=\"Looking…\"; b.disabled=true;\n"
-  "try{ let j={scanning:true}, q=\"?start=1\";\n"
-    "for(let i=0;i<20&&j.scanning;i++){ if(i) await new Promise(r=>setTimeout(r,700)); const ctl=new AbortController(), tt=setTimeout(()=>ctl.abort(),4000);\n"
+"async function scanNetworks(active=()=>true){ let j={scanning:true}, q=\"?start=1\";\n"
+    "for(let i=0;i<20&&j.scanning;i++){ if(!active())throw 0; if(i) await new Promise(r=>setTimeout(r,700)); const ctl=new AbortController(), tt=setTimeout(()=>ctl.abort(),4000);\n"
       "const r=await fetch(\"/api/scan\"+q,{cache:\"no-store\",signal:ctl.signal}); clearTimeout(tt); if(!r.ok) throw 0; j=await r.json(); q=\"\"; }\n"
-    "if(!j.nets) throw 0; const L=$(\"scanList\"); L.innerHTML=\"\";\n"
+    "if(!j.nets) throw 0; return j;}\n"
+"$(\"scanBtn\").onclick=async()=>{ const b=$(\"scanBtn\"); b.textContent=\"Looking…\"; b.disabled=true;\n"
+"try{ const j=await scanNetworks(); const L=$(\"scanList\"); L.innerHTML=\"\";\n"
     "if(!j.nets.length) L.innerHTML='<p class=\"note\">Nothing found. Move closer to the router and try again.</p>';\n"
     "j.nets.forEach(x=>{ const it=document.createElement(\"button\"); it.className=\"item\"; const sp=document.createElement(\"span\"); sp.textContent=x.s;\n"
       "const sm=document.createElement(\"small\"); sm.textContent=(x.l?\"🔒 \":\"\")+bars(x.r); it.append(sp,sm); it.onclick=()=>pick(x.s); L.append(it); });\n"
@@ -5297,9 +5470,18 @@ const char PAGE[] PROGMEM =
   "b.textContent=\"Find networks\"; b.disabled=false; };\n"
 "$(\"manual\").onclick=e=>{ e.preventDefault(); pick(\"\"); $(\"ssid\").focus(); };\n"
 "$(\"showPw\").onclick=()=>{ const p=$(\"pass\"); p.type=p.type===\"password\"?\"text\":\"password\"; $(\"showPw\").textContent=p.type===\"password\"?\"Show\":\"Hide\"; };\n"
+"$(\"syncDisplay\").onclick=async()=>{\n"
+" if(!st||st.model!==\"PS-1S\"||st.net.mode!==\"sta\")return;\n"
+" $(\"syncDisplay\").disabled=true;\n"
+" const sent=await call(\"/api/displaywifi\",\"sync=1\"+pinQ());\n"
+" render();if(!sent||st.denied)toast(sent?\"Unlock settings first\":\"Could not send. Check the connection.\");\n"
+"};\n"
 "$(\"joinBtn\").onclick=async()=>{ const s=$(\"ssid\").value.trim(); if(!s){ toast(\"Type the network name\"); return; }\n"
   "const a=joinAddr(); if(a===null) return;\n"
-  "await call(\"/api/join?ssid=\"+encodeURIComponent(s)+\"&pass=\"+encodeURIComponent($(\"pass\").value)+\"&ip=\"+encodeURIComponent(a.ip)+\"&mask=\"+encodeURIComponent(a.mask)+\"&gw=\"+encodeURIComponent(a.gw)+pinQ());\n"
+"const sync=st.model===\"PS-1S\";\n"
+"const joined=await call(\"/api/join\",\"ssid=\"+encodeURIComponent(s)+\"&pass=\"+encodeURIComponent($(\"pass\").value)+\"&ip=\"+encodeURIComponent(a.ip)+\"&mask=\"+encodeURIComponent(a.mask)+\"&gw=\"+encodeURIComponent(a.gw)+\"&display=\"+(sync?1:0)+pinQ());\n"
+"if(!joined||st.denied){toast(joined?\"Unlock settings first\":\"Check the connection and try again.\");return;}\n"
+"$(\"pass\").value=\"\";\n"
   "render(); toast(\"Joining \"+s+(a.ip?\" at \"+a.ip:\"\")+\"…\");\n"
   "$(\"joinForm\").hidden=true; $(\"scanList\").innerHTML=\"\"; };\n"
 "$(\"joinSaved\").onchange=e=>netCall(\"join=\"+(e.target.checked?1:0), e.target.checked?\"Will join saved networks\":\"Will use its own WiFi\");\n"
@@ -5373,14 +5555,14 @@ const char PAGE[] PROGMEM =
 "function renderSigns(){ renderInvites(); if(st) $(\"pairId\").textContent=st.lid||\"--\"; if(!st||!Array.isArray(st.signs)) return; if(st.signs.length&&!signInfo) checkSign(false);\n"
   "const key=st.model+JSON.stringify(st.signs.map(g=>[g.sn,g.v,g.ip,g.ago>20]))+\"|\"+(signInfo&&signInfo.version)+\"|\"+signBusy; if(key===signKey) return; signKey=key;\n"
   "const box=$(\"signList\"); box.innerHTML=\"\";\n"
-  "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=st.model===\"PS-1S\"?\"Display update connection offline.\":\"No screens are currently displaying this meter.\"; box.appendChild(p); return; }\n"
-  "if(signInfo && signInfo.notes && st.signs.some(g=>verCmp(signInfo.version,g.v)>0)){const note=document.createElement(\"p\");note.className=\"note\";note.textContent=\"Sign v\"+signInfo.version+\" — \"+signInfo.notes;box.appendChild(note);}\n"
+  "if(!st.signs.length){ const p=document.createElement(\"p\"); p.className=\"note\"; p.textContent=st.model===\"PS-1S\"?\"Updates unavailable. Check Wi-Fi in Settings.\":\"No screens are currently displaying this meter.\"; box.appendChild(p); return; }\n"
+  "if(signInfo && signInfo.notes && st.signs.some(g=>verCmp(signInfo.version,g.v)>0)){const note=document.createElement(\"p\");note.className=\"note\";note.textContent=(st.model===\"PS-1S\"?\"System v\":\"Sign v\")+signInfo.version+\" — \"+signInfo.notes;box.appendChild(note);}\n"
   "st.signs.forEach(g=>{ const row=document.createElement(\"div\"); row.className=\"row\";\n"
-    "const l=document.createElement(\"label\"); l.textContent=g.sn+(g.ago>20?\" (not seen for \"+Math.round(g.ago/60)+\" min)\":\"\");\n"
+    "const l=document.createElement(\"label\"); l.textContent=st.model===\"PS-1S\"?\"PocketSPL\":g.sn+(g.ago>20?\" (not seen for \"+Math.round(g.ago/60)+\" min)\":\"\");\n"
     "const o=document.createElement(\"output\"); o.textContent=\"v\"+g.v; row.append(l,o); box.appendChild(row);\n"
     "const newer=signInfo && verCmp(signInfo.version,g.v)>0;\n"
     "if(newer && g.ago<=20){ const b=document.createElement(\"button\"); b.className=\"btn wide primary\"; b.type=\"button\";\n"
-      "b.textContent=signBusy===g.sn?\"Updating…\":\"Update \"+g.sn+\" to v\"+signInfo.version; b.disabled=!!signBusy; b.onclick=()=>updateSign(g); box.appendChild(b); }\n"
+      "b.textContent=signBusy===g.sn?\"Updating…\":\"Update \"+(st.model===\"PS-1S\"?\"PocketSPL\":g.sn)+\" to v\"+signInfo.version; b.disabled=!!signBusy; b.onclick=()=>updateSign(g); box.appendChild(b); }\n"
 "    if(st.model===\"PS-1S\")return; const del=document.createElement(\"button\"); del.className=\"btn wide\"; del.type=\"button\";\n"
 "    del.textContent=\"Remove sign\";del.setAttribute(\"aria-label\",\"Remove sign \"+g.sn);\n"
 "    del.disabled=!!signBusy;del.onclick=()=>removeScreen(g);box.appendChild(del);\n"
@@ -5411,23 +5593,23 @@ const char PAGE[] PROGMEM =
 "  }\n"
 "  return \"&\"+new URLSearchParams({release:v,digest:a[\"h\"+kind],approval:a[\"g\"+kind]});\n"
 "}\n"
-"async function updateSign(g){ if(signBusy||!signInfo) return; signBusy=g.sn; signKey=\"\"; renderSigns();\n"
-  "try{ signMsg(\"Downloading the sign update…\");\n"
+"async function updateSign(g){ if(signBusy||!signInfo) return; const target=st.model===\"PS-1S\"?\"PocketSPL\":g.sn; signBusy=g.sn; signKey=\"\"; renderSigns();\n"
+  "try{ signMsg(\"Downloading the update…\");\n"
     "let blob; try{ blob=await fetchFirmware(Object.assign({},signInfo,{url:new URL(signInfo.url,SIGN_URL).href}),null); }\n"
     "catch(e){ throw new Error(\"Couldn't download it: the phone needs internet (mobile data, or a WiFi with internet).\"); }\n"
 "    const proof=await approvalQuery(\"s\",signInfo.version,blob.size);\n"
     "let kr={}; try{ kr=await (await fetch(\"/api/signkey?sn=\"+encodeURIComponent(g.sn)+\"&ip=\"+encodeURIComponent(g.ip)+pinQ(),{cache:\"no-store\"})).json(); }catch(e){}\n"
     "if(kr.denied) throw new Error(\"Settings are locked. Unlock them in Settings first.\");\n"
-    "if(!kr.k && verCmp(g.v,\"1.0.4\")>=0) throw new Error(\"The sign hasn't checked in yet. Wait a few seconds and try again.\");\n"
+    "if(!kr.k && verCmp(g.v,\"1.0.4\")>=0) throw new Error(\"Update not confirmed yet. Wait a few seconds and try again.\");\n"
     "if(verCmp(g.v,\"2.1.8\")>=0){const c=new AbortController(),t=setTimeout(()=>c.abort(),4000);try{const info=await (await fetch(\"http://\"+g.ip+\"/api/info\",{cache:\"no-store\",signal:c.signal})).json();if(info.model!==\"PS-SIGN\"||info.serial!==g.sn||info.v!==g.v)throw 0;}catch(e){throw new Error(\"Cannot confirm this screen. Refresh the list and try again.\");}finally{clearTimeout(t);}}\n"
-    "signMsg(\"Sending to \"+g.sn+\"… 0%\");\n"
+    "signMsg(\"Sending to \"+target+\"… 0%\");\n"
     "const r=await new Promise(res=>{ const x=new XMLHttpRequest(); x.open(\"POST\",\"http://\"+g.ip+\"/api/update?size=\"+blob.size+proof+(kr.k?\"&k=\"+kr.k:\"\"));\n"
-      "x.upload.onprogress=e=>{ if(e.lengthComputable) signMsg(\"Sending to \"+g.sn+\"… \"+Math.round(e.loaded/e.total*100)+\"%\"); };\n"
-      "x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"The sign gave an odd answer.\"}); } };\n"
-      "x.onerror=()=>res({ok:false,err:\"Couldn't reach the sign. Check the phone is on the same WiFi as the sign.\"});\n"
+      "x.upload.onprogress=e=>{ if(e.lengthComputable) signMsg(\"Sending to \"+target+\"… \"+Math.round(e.loaded/e.total*100)+\"%\"); };\n"
+      "x.onload=()=>{ try{ res(JSON.parse(x.responseText)); }catch(e){ res({ok:false,err:\"Unexpected update response.\"}); } };\n"
+      "x.onerror=()=>res({ok:false,err:\"Check that your phone and PocketSPL are on the same Wi-Fi.\"});\n"
       "x.timeout=180000; x.ontimeout=x.onerror; const fd=new FormData(); fd.append(\"firmware\",blob,\"PocketSPL-Sign.bin\"); x.send(fd); });\n"
     "if(!r.ok) throw new Error(r.err||\"Not updated.\");\n"
-    "signMsg(g.sn+\" updated to v\"+signInfo.version+\". It's restarting and will be back in about 20 seconds.\");\n"
+    "signMsg(target+\" updated to v\"+signInfo.version+\". It's restarting and will be back in about 20 seconds.\");\n"
   "}catch(e){ signMsg(e.message||\"Not updated.\",true); }\n"
   "signBusy=\"\"; signKey=\"\"; renderSigns(); }\n"
 "\n"
@@ -6105,6 +6287,84 @@ void copyNet(int to, int from) {
   netSsid[to] = netSsid[from]; netPass[to] = netPass[from];
   netFixIp[to] = netFixIp[from]; netMask[to] = netMask[from]; netGw[to] = netGw[from];
 }
+// PS-1S. Provision only on an explicit phone request, never during routine reconnects.
+// The internal UART is trusted. Hex framing is for binary safety, not encryption.
+bool shareAfterJoin=false;
+char displayJob[9]={},displayReply[9]={},displayVersion[12]={};
+uint32_t displayStart=0,displaySeen=0,displayLanAt=0;
+char displayState='?',lanJob[9]={};
+bool returnLive=false,lanLive=false;
+char wifiFrame[224]={};
+unsigned wifiCopies=0;
+uint32_t wifiDue=0;
+bool displayBusy(){return displayJob[0] && millis()-displayStart<6000;}
+void requestDisplayWiFi(){
+  if(!signMeter || netMode!=NET_STA || WiFi.status()!=WL_CONNECTED || WiFi.SSID()!=joinSsid ||
+     !productToken[0] || !joinSsid.length() || joinSsid.length()>32 || joinPass.length()>64){
+    netMsg="Connect PocketSPL to Wi-Fi first.";return;
+  }
+  snprintf(displayJob,sizeof(displayJob),"%08lx",(unsigned long)esp_random());
+  char buf[224];
+  int n=snprintf(buf,sizeof(buf),"%s:W%s%02x",productToken,displayJob,(unsigned)joinSsid.length());
+  const char hex[]="0123456789abcdef";
+  for(const String* part : {&joinSsid,&joinPass})for(unsigned i=0;i<part->length();++i){
+    uint8_t c=(*part)[i];buf[n++]=hex[c>>4];buf[n++]=hex[c&15];
+  }
+  buf[n]=0;displayStart=millis();
+  portENTER_CRITICAL(&audioLock);
+  memcpy(wifiFrame,buf,n+1);wifiCopies=3;wifiDue=displayStart;
+  portEXIT_CRITICAL(&audioLock);
+  memset(buf,0,sizeof(buf));
+  netMsg="Joined "+joinSsid;
+}
+void sendDisplayWiFi(){
+  char buf[224];bool sendNow=false;uint32_t now=millis();
+  portENTER_CRITICAL(&audioLock);
+  if(wifiCopies && (int32_t)(now-wifiDue)>=0){
+    if(now-wifiDue>4000)wifiCopies=0;
+    else{memcpy(buf,wifiFrame,sizeof(buf));sendNow=true;wifiDue=now+1500;--wifiCopies;}
+    if(!wifiCopies)memset(wifiFrame,0,sizeof(wifiFrame));
+  }
+  portEXIT_CRITICAL(&audioLock);
+  if(sendNow){
+    Serial1.printf("@%s*%08lx\n",buf,(unsigned long)esp_rom_crc32_le(0,(uint8_t*)buf,strlen(buf)));
+    memset(buf,0,sizeof(buf));
+  }
+}
+void readDisplayReply(){
+  static char rx[64];static unsigned n=0;static bool in=false;
+  for(int left=Serial1.available();left>0;--left){
+    int c=Serial1.read();
+    if(c=='@'){n=0;in=true;continue;}
+    if(!in)continue;
+    if(c!='\n'){if(c<32||c>126||n>=sizeof(rx)-1)in=false;else rx[n++]=c;continue;}
+    in=false;rx[n]=0;
+    if(n<38||n>48||strncmp(rx,productToken,16)||strncmp(rx+16,":R",2)||
+       !strchr("CDE",rx[26])||rx[n-9]!='*'||strspn(rx+n-8,"0123456789abcdef")!=8||
+       esp_rom_crc32_le(0,(uint8_t*)rx,n-9)!=strtoul(rx+n-8,nullptr,16))continue;
+    rx[n-9]=0;
+    if(!validVersion(rx+27))continue;
+    strcpy(displayVersion,rx+27);memcpy(displayReply,rx+18,8);displayReply[8]=0;
+    displayState=rx[26];displaySeen=millis();returnLive=true;
+  }
+  if(millis()-displaySeen>4000)returnLive=false;
+  if(millis()-displayLanAt>16000)lanLive=false;
+}
+const char* displayNetworkStatus(){
+  // Once confirmed, subsequent status remains valid even after the sign reboots.
+  if(displayJob[0] && ((returnLive && displayState=='C' && !strcmp(displayReply,displayJob)) ||
+     (!returnLive && lanLive && !strcmp(lanJob,displayJob))))displayJob[0]=0;
+  const bool pending=displayJob[0];
+  if(returnLive && (!pending || !strcmp(displayReply,displayJob))){
+    if(displayState=='E')return "Display could not save WiFi. Try again.";
+    if(displayState=='C')return "Display WiFi connected";
+    return pending && millis()-displayStart<30000?"Display joining WiFi…":"Display WiFi offline";
+  }
+  if(!returnLive && lanLive && (!pending || !strcmp(lanJob,displayJob)))return "Display connected over WiFi";
+  if(pending && millis()-displayStart<30000)return "Waiting for display confirmation…";
+  return pending?"WiFi unconfirmed. Check sign firmware, cable and network, then retry.":"No display report yet. A return wire allows offline status.";
+}
+
 void rememberNet(const String& ss, const String& pw, const String& ip, const String& mask, const String& gw) {   // newest first
   int at = MAX_NETS - 1;
   for (int i = 0; i < MAX_NETS; i++) if (netSsid[i] == ss) { at = i; break; }
@@ -6268,7 +6528,7 @@ bool beginJoinSaved() {                    // scan, then try the saved networks 
   if (!joinCount) {                         // none showed in the scan: it may be a hidden network, so try them anyway
     for (int i = 0; i < MAX_NETS; i++) if (netSsid[i].length()) joinOrder[joinCount++] = i;
   }
-  joinPos = 0; joinFromPhone = false;
+  shareAfterJoin=false; joinPos = 0; joinFromPhone = false;
   tryJoinSaved(joinOrder[0]);
   netMsg = "Joining " + joinSsid + "...";
   return true;
@@ -6422,6 +6682,14 @@ void sendState() {
   s += "\",\"ap\":"; s += apOn ? "true" : "false";
   s += ",\"phone\":"; s += joinFromPhone ? "true" : "false";
   s += ",\"join\":"; s += joinSaved ? "true" : "false";
+  if(signMeter){
+    s+=",\"displayStatus\":\"";s+=displayNetworkStatus();
+    s+="\",\"displayVersion\":\"";s+=displayVersion;s+="\",\"returnWire\":";s+=returnLive?"true":"false";
+    const bool confirmed=!displayJob[0] && (returnLive?displayState=='C':lanLive);
+    s+=",\"displayReady\":";s+=confirmed?"true":"false";
+    s+=",\"displayWaiting\":";s+=(displayJob[0] && millis()-displayStart<30000 && !(returnLive && displayState=='E'))?"true":"false";
+    s+=",\"displayBusy\":";s+=displayBusy()?"true":"false";
+  }
   s += ",\"msg\":\""; s += jsonEsc(netMsg);
   s += "\",\"saved\":[";
   bool first = true;
@@ -6714,6 +6982,7 @@ void handleJoin() {
   if (!ss.length() || ss.length() > 32 || pw.length() > 64) { netMsg = "Invalid network name or password length"; sendState(); return; }
   String bad = checkAddress(ip, mask, gw);
   if (bad.length()) { netMsg = bad; sendState(); return; }
+  shareAfterJoin=signMeter && server.method()==HTTP_POST && server.arg("display")=="1";
   phoneJoin(ss, pw, ip, mask, gw);
   netMsg = "Joining " + ss + "...";
   toast("Joining", ss.c_str(), 2500);
@@ -8885,6 +9154,11 @@ void startServer() {
       }
       // Only the cable-connected display is part of this product.
       memset(signsSeen,0,sizeof(signsSeen));
+      lanLive=true;displayLanAt=millis();
+      String job=server.arg("job");
+      if(job.length()==8 && strspn(job.c_str(),"0123456789abcdef")==8)strlcpy(lanJob,job.c_str(),sizeof(lanJob));
+      else lanJob[0]=0;
+      if(!returnLive)strlcpy(displayVersion,v.c_str(),sizeof(displayVersion));
       noteSign(sn,v,key,server.client().remoteIP());
       server.send(200,"text/plain","OK");
     });
@@ -8897,6 +9171,13 @@ void startServer() {
     server.on("/api/set", handleSet);
     server.on("/api/scan", handleScan);
     server.on("/api/join", handleJoin);
+    server.on("/api/displaywifi", HTTP_POST, [](){
+      if(rejectCrossSite())return;
+      if(!signMeter || server.arg("sync")!="1"){server.send(400,"text/plain","Unavailable");return;}
+      if(!pinOk()){lastDenied=true;sendState();return;}
+      if(!displayBusy())requestDisplayWiFi();
+      sendState();
+    });
     server.on("/api/net", handleNet);
     server.on("/api/time", handleTime);
     server.on("/api/log.json", handleLogJson);
@@ -9019,6 +9300,8 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       else if (apOn) apOffAt = now + AP_LINGER_MS;
       startMdns();
       netMsg = "Joined " + joinSsid;
+      if(joinFromPhone && shareAfterJoin) requestDisplayWiFi();
+      shareAfterJoin=false;
       toast("Joined", WiFi.localIP().toString().c_str(), 5000);
       Serial.printf("Joined %s, open http://%s\n", joinSsid.c_str(), WiFi.localIP().toString().c_str());
     } else if (now - joinT0 > JOIN_TIMEOUT_MS) {
@@ -9037,7 +9320,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
         netMsg = "Couldn't join " + joinSsid + ". " + joinWhy() +
                  (joinIp.length() ? String(" With a fixed address, also check the address and subnet mask.") : String(""));
         Serial.printf("WiFi join failed: reason %u, status %d, internal heap %u, largest %u\n", (unsigned)staReason, (int)WiFi.status(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-        joinFromPhone = false; WiFi.disconnect(); startAP(false); netMode = NET_AP; startMdns();
+        shareAfterJoin=false; joinFromPhone = false; WiFi.disconnect(); startAP(false); netMode = NET_AP; startMdns();
         toast("Not joined", "See WiFi settings", 2500);
       } else if (++joinPos < joinCount) {
         tryJoinSaved(joinOrder[joinPos]);
@@ -12606,6 +12889,7 @@ void displayFeed(void* arg) {
       productToken,(unsigned long)productIP,value,
       (int)(limOn?limDb-limGap:amberFrom),(int)(limOn?limDb:redFrom),fault?"true":"false",idle?"true":"false",autoSignOk && ready && !fault && db<75.0f?"true":"false");
     if(n>0 && n<(int)sizeof(frame)) Serial1.printf("@%s*%08lx\n",frame,(unsigned long)esp_rom_crc32_le(0,(uint8_t*)frame,n));
+    sendDisplayWiFi();
     delay(100);
   }
 }
@@ -12620,6 +12904,7 @@ void loop() {
     if(!feedStarted){Serial1.end();Serial.println("Display link unavailable, retrying in 5 seconds");}
   }
   static uint32_t ipAt=0;
+  if(feedStarted)readDisplayReply();
   if(feedStarted && millis()-ipAt>1000){
     ipAt=millis();
     productIP=WiFi.status()==WL_CONNECTED ? (uint32_t)WiFi.localIP() : 0;

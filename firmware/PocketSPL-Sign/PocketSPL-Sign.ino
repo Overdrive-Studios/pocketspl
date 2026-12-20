@@ -14,7 +14,7 @@
 //   Colours (red, green, blue, white) then the panel in 4 labelled strips. Press BRIGHTNESS to leave.
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
-#define SIGN_VERSION "2.1.12"
+#define SIGN_VERSION "2.1.13"
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
 #include <WiFi.h>
@@ -119,6 +119,10 @@ bool acceptsMeter(const String& id, const String& body) {
 const uint8_t BRI[4] = {60, 110, 170, 255};      // brightness levels (the panel stays well inside the 3 A supply)
 
 Preferences prefs;
+char joinedJob[9]="00000000";
+bool saveError=false;
+struct CableNetwork { char ssid[33],pass[65]; };
+
 String wSsid, wPass, meterSet;                  // meterSet: blank = find the meter automatically, else its address
 int bri = 2;
 bool flipScreen = true;                         // V3 case: the panel is mounted upside down to the panel's own arrows
@@ -428,8 +432,10 @@ void savePage() {
     if (prefs.getString("pair","") != id) { web.send(500,"text/plain","Pairing could not be saved."); return; }
   }
   }
+  if(productLocked && !web.arg("pass").length() && s==wSsid)prefs.putString("pass",wPass);
   prefs.putString("ssid", s);
   if (web.arg("pass").length() || s != wSsid) prefs.putString("pass", web.arg("pass"));
+  if(productLocked)prefs.remove("cableNet");
   String m = web.arg("meter"); m.trim(); prefs.putString("meter", m);
   prefs.putBool("flip", web.arg("flip") == "1");
   web.send(200, "text/html", "<meta name=viewport content='width=device-width'><body style='font-family:Arial;background:#111;color:#eee;padding:20px'>"
@@ -519,7 +525,7 @@ void command(String s) {
     return;
   }
   if (s == "wifi reset") {                        // forget the venue WiFi and the meter address, then start WiFi setup
-    prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("meter"); prefs.putBool("setup", true);
+    prefs.remove("cableNet"); prefs.remove("ssid"); prefs.remove("pass"); prefs.remove("meter"); prefs.putBool("setup", true);
     Serial.println("WiFi reset to setup. Pairing retained. Restarting.");
     delay(300); ESP.restart();
   }
@@ -847,6 +853,13 @@ void setup() {
   snprintf(AP_NAME, sizeof(AP_NAME), "SPL-%06lX", (unsigned long)((ESP.getEfuseMac() >> 24) & 0xFFFFFF));
   signHost = "pocketspl-sign-" + chipId(); signHost.toLowerCase();
   wSsid = prefs.getString("ssid", ""); wPass = prefs.getString("pass", ""); meterSet = prefs.getString("meter", "");
+  if(productLocked){
+    CableNetwork net{};
+    if(prefs.getBytesLength("cableNet")==sizeof(net) && prefs.getBytes("cableNet",&net,sizeof(net))==sizeof(net)
+       && net.ssid[0] && !net.ssid[32] && !net.pass[64]){
+      wSsid=net.ssid;wPass=net.pass;
+    }
+  }
   if (productLocked) {meterSet="";pairedId="";unlinked=false;}
   bri = constrain(prefs.getUChar("bri", 2), 0, 3);
   flipScreen = prefs.getBool("flip", true);
@@ -997,7 +1010,7 @@ bool readingExpired(bool mismatch, uint32_t age) {
 struct DisplayReport {
   uint32_t ip,at;
   bool approved;
-  char token[17],sn[16],key[17];
+  char token[17],sn[16],key[17],job[9];
 };
 struct DisplayRelease {
   uint32_t at;
@@ -1051,6 +1064,7 @@ void reportDisplay(uint32_t ip,const char* token,bool approved) {
     report.ip=ip;report.at=lastReport;report.approved=approved;
     strlcpy(report.sn,serialNo.c_str(),sizeof(report.sn));
     strlcpy(report.token,token,sizeof(report.token));
+    if(!saveError && WiFi.SSID()==wSsid)strlcpy(report.job,joinedJob,sizeof(report.job));
     strlcpy(report.key,updKey,sizeof(report.key));
     xQueueOverwrite(reportQueue,&report);
   }
@@ -1063,6 +1077,46 @@ void reportDisplay(uint32_t ip,const char* token,bool approved) {
   }
 }
 // UART carries all readings. WiFi only reports this display for updates.
+// Only a fresh meter session may provision this display. Never log the payload.
+void receiveCableNetwork(char* line,unsigned n,const char* token){
+  static char previous[25]={};
+  if(n<39||n>229||strncmp(line,token,16)||strncmp(line+16,":W",2)||line[n-9]!='*'||
+     (n-37)%2||strspn(line+18,"0123456789abcdef")!=n-27||
+     strspn(line+n-8,"0123456789abcdef")!=8||
+     esp_rom_crc32_le(0,(uint8_t*)line,n-9)!=strtoul(line+n-8,nullptr,16))return;
+  char id[25]={};memcpy(id,token,16);memcpy(id+16,line+18,8);
+  if(!strcmp(id,previous))return;
+  auto byteAt=[](const char* p){char h[3]={p[0],p[1],0};return (unsigned)strtoul(h,nullptr,16);};
+  unsigned ss=byteAt(line+26),len=(n-37)/2;
+  if(!ss||ss>32||len<ss||len-ss>64)return;
+  CableNetwork net{},check{};
+  for(unsigned i=0;i<len;i++){
+    char c=byteAt(line+28+2*i);
+    if(!c)return;
+    if(i<ss)net.ssid[i]=c;else net.pass[i-ss]=c;
+  }
+  memcpy(joinedJob,id+16,9);
+  bool changed=wSsid!=net.ssid || wPass!=net.pass;
+  saveError=changed && (prefs.putBytes("cableNet",&net,sizeof(net))!=sizeof(net)||
+    prefs.getBytes("cableNet",&check,sizeof(check))!=sizeof(check)||memcmp(&net,&check,sizeof(net)));
+  if(saveError)return;
+  strcpy(previous,id);
+  if(changed || WiFi.status()!=WL_CONNECTED){
+    wSsid=net.ssid;wPass=net.pass;
+    WiFi.disconnect(false,false);
+    WiFi.begin(wSsid.c_str(),wPass.length()?wPass.c_str():nullptr);
+  }
+}
+void sendCableStatus(const char* token){
+  static uint32_t sent=0;
+  if(sent && millis()-sent<1000)return;
+  sent=millis();
+  const bool connected=WiFi.status()==WL_CONNECTED && wSsid.length() && WiFi.SSID()==wSsid && (uint32_t)WiFi.localIP()!=0;
+  char msg[48];
+  int n=snprintf(msg,sizeof(msg),"%s:R%s%c%s",token,joinedJob,saveError?'E':connected?'C':'D',SIGN_VERSION);
+  if(n>0 && n<(int)sizeof(msg))Serial1.printf("@%s*%08lx\n",msg,(unsigned long)esp_rom_crc32_le(0,(uint8_t*)msg,n));
+}
+
 bool parseProductFrame(const char *line,uint32_t& ip) {
   size_t n=strlen(line);
   if(n<41 || n>=192 || line[n-9]!='*' || line[16]!=':' || line[25]!=':' ||
@@ -1076,7 +1130,7 @@ bool parseProductFrame(const char *line,uint32_t& ip) {
 void displayLink() {
   static bool active=false, collecting=false, started=false, approved=false;
   static unsigned pos=0;
-  static char line[192], token[17]={};
+  static char line[232], token[17]={};
   static uint32_t seen=0,ip=0;
   if(!started){
     static uint32_t lastTry=0;
@@ -1100,6 +1154,10 @@ void displayLink() {
     if(!collecting)continue;
     if(c=='\n'){
       collecting=false;line[pos]=0;
+      if(pos>=18 && line[16]==':' && line[17]=='W'){
+        if(active && millis()-seen<750)receiveCableNetwork(line,pos,token);
+        memset(line,0,sizeof(line));continue;
+      }
       if(parseProductFrame(line,ip)){
         line[pos-9]=0;
         if(strncmp(token,line,16)){haveLevel=false;held=-1;}
@@ -1115,7 +1173,7 @@ void displayLink() {
     active=false;show=S_NOSIG;haveLevel=false;held=-1;
   }
   if(millis()-lastPaint>=50){paint();lastPaint=millis();}
-  if(active) reportDisplay(ip,token,approved);
+  if(active){sendCableStatus(token);reportDisplay(ip,token,approved);}
 }
 void loop() {
   uint32_t now = millis();

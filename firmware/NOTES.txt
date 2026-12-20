@@ -1,3 +1,4 @@
+v2.1.8 - Set up Wi-Fi for your PS-1S in one place. The app guides you through connecting and checks the connection.
 v2.1.7 - PS-1S uses a dedicated display cable, reports stalled audio and checks Workshop approval before installing updates.
 v2.1.6 - Adds PS-1S Sign Meter for a USB-powered meter built into a stage sign, with a dedicated cable for readings and Wi-Fi for updates.
 v2.1.5 - Remove a screen under Settings > Software > Stage signs. Removal is remembered after restart. Use the six-digit pairing code to add it back.

@@ -1,3 +1,4 @@
+v2.1.13 - Adds support for guided Wi-Fi setup on PocketSPL PS-1S.
 v2.1.12 - PS-1S keeps readings running during Wi-Fi checks, rejects damaged frames and clears stale values after a cable fault.
 v2.1.11 - PS-1S wired display mode uses the internal cable for readings and Wi-Fi for updates. Standalone signs retain wireless pairing.
 v2.1.10 - When removed by its meter, the screen keeps its WiFi settings and waits for pairing. Tap WIFI to pair it again.

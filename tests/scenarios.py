@@ -233,7 +233,9 @@ network = common.replace("struct Console {", "struct Console { void printf(const
 bool wifiOn=true, allowAP=false;
 uint32_t lastApAttempt;
 String apName="meter",joinIp,joinMask,joinGw;
-int apCalls,remembered,retries;
+int apCalls,remembered,retries,shares;
+bool shareAfterJoin=false;
+void requestDisplayWiFi(){++shares;}
 constexpr int WL_CONNECTED=1,staReason=0,MALLOC_CAP_INTERNAL=0;
 int heap_caps_get_free_size(int){return 1;}
 int heap_caps_get_largest_free_block(int){return 1;}
@@ -265,15 +267,15 @@ int main(){
   advance(4999);assert(!apCalls);
   advance(1);assert(apCalls==1 && !apOn);
   allowAP=true; advance(5000); assert(apOn);
-  netMode=NET_JOINING;joinFromPhone=true;joinT0=nowMs;
+  netMode=NET_JOINING;joinFromPhone=true;shareAfterJoin=true;joinT0=nowMs;
   advance(JOIN_TIMEOUT_MS+1);
   if(!strcmp(BOARD_FLASH,"8MB")){
     assert(retries==1 && !apOn && joinStaFallback);
     advance(JOIN_TIMEOUT_MS+1);
   }
-  assert(netMode==NET_AP && !remembered && apOn);
+  assert(netMode==NET_AP && !remembered && apOn && !shares && !shareAfterJoin);shareAfterJoin=true;
   netMode=NET_JOINING;joinFromPhone=true; WiFi.connected=true;
-  advance(1); assert(netMode==NET_STA && remembered==1);
+  advance(1); assert(netMode==NET_STA && remembered==1 && shares==1 && !shareAfterJoin);
   advance(AP_LINGER_MS-1);assert(apOn);
   advance(1);assert(!apOn);
   WiFi.connected=false;
