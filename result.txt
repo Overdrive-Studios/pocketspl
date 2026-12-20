@@ -1,0 +1,9 @@
+run 50635088358 sha d565a8adabda21ad61ed2e41b9c220a8bf5dac01
+build failure
+deploy skipped
+{
+  "version": "2.1.8",
+  "notes": "Set up Wi-Fi for your PS-1S in one place. The app guides you through connecting and checks the connection.",
+  "url": "fw/PocketSPL-2.1.8.bin",
+  "size": 1943408
+}
