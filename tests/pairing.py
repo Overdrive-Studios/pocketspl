@@ -6,6 +6,7 @@ def block(start,end):return src[src.index(start):src.index(end,src.index(start))
 code=r'''
 #include <string>
 #include <cassert>
+#include <cstdint>
 #include <cctype>
 struct String:std::string {
  using std::string::string;
