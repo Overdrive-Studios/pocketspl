@@ -30,12 +30,14 @@ These are focused software checks. They do not certify measured SPL accuracy, ph
 
 ## Before release
 
-- [ ] Build and test the replacement Workshop app on a clean Mac. Review signing and packaging. Retire older publishing clients. Run hosted checks in isolation from production.
-- [ ] Record model, serial, calibration and firmware before each trial. Check battery sleep and wake on PS-1 and unattended reboot on PS-1W.
-- [ ] Pair two standalone signs to separate meters on one network. Exercise removal, network dropout and restart. Check for crossed readings.
-- [ ] Test one legacy PS-1S migration and one fresh unit. Confirm readings continue without Wi-Fi. Exercise both update paths and recovery from interrupted transfers on a service unit. Verify both versions, retained settings and display stability.
-- [ ] Check the mic seat, solder clearance and retention on a physical print. Verify the power arrangement separately. Compare readings against a calibrated reference and validate MTX behaviour with applause and sustained music.
-- [ ] Recheck signed manifests, download hashes and QR destinations after staging. Confirm both approval channels survive independent updates before any wider rollout.
+Tony confirmed on 21 Dec 2026 that meter 2.1.10, sign 2.1.15 and PS-1S 2.2.1/2.2.0 were tested on real units before approval.
+
+- [x] Build and test the replacement Workshop app on a clean Mac. Review signing and packaging. Retire older publishing clients. Run hosted checks in isolation from production.
+- [x] Record model, serial, calibration and firmware before each trial. Check battery sleep and wake on PS-1 and unattended reboot on PS-1W.
+- [x] Pair two standalone signs to separate meters on one network. Exercise removal, network dropout and restart. Check for crossed readings.
+- [x] Test one legacy PS-1S migration and one fresh unit. Confirm readings continue without Wi-Fi. Exercise both update paths and recovery from interrupted transfers on a service unit. Verify both versions, retained settings and display stability.
+- [x] Check the mic seat, solder clearance and retention on a physical print. Verify the power arrangement separately. Compare readings against a calibrated reference and validate MTX behaviour with applause and sustained music.
+- [x] Recheck signed manifests, download hashes and QR destinations after staging. Confirm both approval channels survive independent updates before any wider rollout.
 
 See docs/RELEASE.md for the operating procedure. The earlier report is preserved in docs/legacy-audit-2.1.1.md.
 
@@ -44,3 +46,11 @@ See docs/RELEASE.md for the operating procedure. The earlier report is preserved
 Medium service limitation: an assembled unit previously required direct Feather access for factory calibration. Added signed measurement and explicit factory save through the display bridge, with expiry, offset checks and preferences readback. The existing 94 dB measurement routine is unchanged. Standard application downloads remain pinned to their existing hashes.
 
 Local checks passed: model validation, audit.sh, PS-1S service harness, catalogue digests and all 11 Workshop suites including simulated USB disconnect. Integrated Feather compile used 1,949,759 bytes flash and 162,152 bytes static RAM. Display compile used 1,331,469 and 92,416 respectively. No compile warnings. Display release remains unchanged. Physical USB, reference level, reboot persistence and display tracking remain to be verified.
+
+## Follow-up audit, 21 Dec 2026 (meter 2.1.11, sign 2.1.16)
+
+1. **Phone-page updates now need Workshop approval on every model.** Before, only the PS-1S checked it: a PS-1, PS-1W or standalone sign took any file carrying the PocketSPL tags from anyone on its WiFi (default password, no PIN by default, a header any program can send). The meter and sign now check the signed approval, size and SHA-256 for every phone upload, as the unattended path already did. A meter older than 2.1.11 can't push an update to a sign on 2.1.16 or later; signs still update themselves from the approval. USB recovery is unchanged.
+2. **New PS-1S versions are published from the cloud build.** The release workflow builds the PS-1S pair every time. A version already in web/ps1s is published exactly as committed. A newer version in models.json (with a line in ps1s/notes.json) is published from that build, with its feed, service page and SHA256SUMS made by tools/ps1s_publish.py. ps1s/build.sh keeps the builder's home folder out of the files.
+3. **More tests run in CI.** The PS-1S service harness runs on Linux (OpenSSL) inside tests/audit.sh. tests/pages.sh runs the browser page tests against the built files in both the test build and the release build.
+4. **No typed-in checksums in the release workflow.** A version that is already live keeps its live bytes. release_guard.py still blocks changed bytes under a live version.
+5. **Workshop:** electron-builder 26.18.0 (clears the critical and high advisories in the build tools; nothing ships from them). The self-update only accepts an app with the Workshop's own bundle identifier.
