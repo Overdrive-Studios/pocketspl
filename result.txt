@@ -1,9 +1,9 @@
-run 50733482944 sha 328a6f94396448d6d735610208ae4c439fe3dfc1
+run 50762774815 sha ef852d1d5e6c8125b567bc4a1021ff90cf2354ac
 build success
 deploy success
 {
-  "version": "2.1.10",
-  "notes": "Checks the meter family before installing firmware.",
-  "url": "fw/PocketSPL-2.1.10.bin",
-  "size": 1943840
+  "version": "2.1.11",
+  "notes": "Phone-page updates install only Workshop-approved software, on every model.",
+  "url": "fw/PocketSPL-2.1.11.bin",
+  "size": 1943808
 }
