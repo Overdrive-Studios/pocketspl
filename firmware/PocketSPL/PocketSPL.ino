@@ -170,7 +170,7 @@
 #ifdef POCKETSPL_INTEGRATED
 #define FW_VERSION "2.2.1"                 // software (firmware) version: change this for every release
 #else
-#define FW_VERSION "2.1.12"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.13"                 // software (firmware) version: change this for every release
 #endif
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
@@ -12069,7 +12069,7 @@ void showUsbUpdating() {
 }
 bool adminOk() { return adminUntil && (int32_t)(adminUntil - millis()) > 0; }
 bool needsAdmin(const String& s) {
-  return s.startsWith("sn ") || s.startsWith("lic revoke ") || s == "factory cal" || s.startsWith("cal94") || s.startsWith("cal ") || s == "model sign" || s == "model wired" || s == "model battery";
+  return s.startsWith("sn ") || s.startsWith("lic revoke ") || s == "factory reset" || s == "factory cal" || s.startsWith("cal94") || s.startsWith("cal ") || s == "model sign" || s == "model wired" || s == "model battery";
 }
 bool adminCmd(const String& s) {             // nonce / auth; true if it was one of them
   if (s == "nonce") {
@@ -12093,7 +12093,7 @@ void handleSerial() {
   if (needsAdmin(s) && !adminOk()) { Serial.println("Locked. Set up meters with the PocketSPL Workshop app."); return; }
   if (s == "help") {
     Serial.printf("PocketSPL  model %s  software v%s  serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
-    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | model sign | info | level | lic <plugin> <code> | lic? | wifi reset | scan | wifi");
+    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | factory reset | sn 0007 | sn auto | model wired | model battery | model sign | info | level | lic <plugin> <code> | lic? | wifi reset | scan | wifi");
     return;
   }
   if (s == "test") { productionCheck(); return; }
@@ -12210,6 +12210,12 @@ void handleSerial() {
     return;
   }
   if (s == "updating") { showUsbUpdating(); Serial.println("Updating screen"); return; }
+  if (s == "factory reset") {                // Workshop only (signed unlock): same as Reset on the phone page.
+    Serial.println("Factory reset: keeping serial, model, calibration and licences. Restarting.");   // Keeps serial, model,
+    Serial.flush();                          // factory calibration and licences; clears WiFi, PIN, settings and logs.
+    factoryReset();
+    return;
+  }
   if (s.startsWith("lic ")) {                // lic <plugin> <code>: unlock a plugin from the Workshop app
     String rest = s.substring(4); rest.trim(); int sp = rest.indexOf(' ');
     String id = sp > 0 ? rest.substring(0, sp) : rest, code = sp > 0 ? rest.substring(sp + 1) : String(""); code.trim();

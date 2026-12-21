@@ -88,3 +88,10 @@ fr = fn("void factoryReset() {")
 assert 'rv[i] = licRevokes(PLUGINS[i].id)' in fr and 'prefs.putUChar((String("rv_") + PLUGINS[i].id).c_str(), rv[i])' in fr
 assert fr.index("prefs.clear()") > fr.index("rv[i] = licRevokes") and fr.index('putUChar((String("rv_")') > fr.index("prefs.clear()")
 print("Factory reset keeps licence revocations")
+
+# USB factory reset: Workshop-only (needs the signed unlock) and runs the same factoryReset() as the phone page
+na = fn("bool needsAdmin(const String& s) {")
+assert 's == "factory reset"' in na
+cmd = part('  if (s == "factory reset") {', '  if (s.startsWith("lic ")) {')
+assert "factoryReset();" in cmd
+print("USB factory reset needs the Workshop unlock and keeps calibration, serial and licences")
