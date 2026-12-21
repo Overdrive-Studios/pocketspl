@@ -1,9 +1,9 @@
-run 50786464165 sha f39b0fa48b80a062dfa9e74c4c8b2dec00283d60
+run 50810969671 sha 8e004ef84f66ab07b53b3158fddd2cdd599a0d65
 build success
 deploy success
 {
-  "version": "2.1.12",
-  "notes": "Joins more Wi-Fi networks and phone hotspots, shows Updating during USB updates, and add-on licences can be revoked in the Workshop.",
-  "url": "fw/PocketSPL-2.1.12.bin",
-  "size": 1947072
+  "version": "2.1.13",
+  "notes": "Factory reset from the Workshop over USB, keeping calibration, serial and licences. Battery meters on venue Wi-Fi let the radio rest between messages again.",
+  "url": "fw/PocketSPL-2.1.13.bin",
+  "size": 1947280
 }
