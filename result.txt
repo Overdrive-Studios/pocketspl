@@ -1,9 +1,9 @@
-run 50762774815 sha ef852d1d5e6c8125b567bc4a1021ff90cf2354ac
+run 50786464165 sha f39b0fa48b80a062dfa9e74c4c8b2dec00283d60
 build success
 deploy success
 {
-  "version": "2.1.11",
-  "notes": "Phone-page updates install only Workshop-approved software, on every model.",
-  "url": "fw/PocketSPL-2.1.11.bin",
-  "size": 1943808
+  "version": "2.1.12",
+  "notes": "Joins more Wi-Fi networks and phone hotspots, shows Updating during USB updates, and add-on licences can be revoked in the Workshop.",
+  "url": "fw/PocketSPL-2.1.12.bin",
+  "size": 1947072
 }
