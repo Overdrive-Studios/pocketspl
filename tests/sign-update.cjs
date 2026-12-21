@@ -18,7 +18,7 @@ const ctx = {
     upload={};open(method,url){this.url=url;}send(){sent.push(this.url);this.responseText='{"ok":true}';this.onload();}
   },
   async fetch(url){
-    if(url==='https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/auto.json')   // every model: Workshop approval
+    if(/^https:\/\/raw\.githubusercontent\.com\/Overdrive-Studios\/pocketspl\/auto\/(ps1s\/)?auto\.json$/.test(url))   // every model: Workshop approval (standard or PS-1S channel)
       return {ok:true,json:async()=>({vs:'2.1.9',ss:123,hs:'a'.repeat(64),gs:'b'.repeat(86)})};
     if(url==='/api/removesign'){
       assert.equal(arguments[1].method,'POST');
