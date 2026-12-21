@@ -170,7 +170,7 @@
 #ifdef POCKETSPL_INTEGRATED
 #define FW_VERSION "2.2.1"                 // software (firmware) version: change this for every release
 #else
-#define FW_VERSION "2.1.10"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.11"                 // software (firmware) version: change this for every release
 #endif
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
@@ -5595,7 +5595,6 @@ const char PAGE[] PROGMEM =
 "}\n"
 "function signMsg(t,bad){ const m=$(\"signMsg\"); m.hidden=!t; m.textContent=t||\"\"; m.style.color=bad?\"var(--red,#e33)\":\"\"; }\n"
 "async function approvalQuery(kind,v,n){\n"
-"  if(st.model!==\"PS-1S\")return \"\";\n"
 "  const key=\"ps-approved-\"+SIGN_URL+kind, id=kind===\"s\"?\"vs\":\"v\";\n"
 "  const matches=a=>a&&a[id]===v&&a[\"s\"+kind]===n&&/^[0-9a-f]{64}$/i.test(a[\"h\"+kind])&&/^[a-zA-Z0-9_-]{86}$/.test(a[\"g\"+kind]);\n"
 "  let a;\n"
@@ -12448,7 +12447,7 @@ size_t firmwareLength(const String& value) {
   }
   return result;
 }
-// Integrated units require the same signed approval for phone and unattended updates.
+// Every model requires the same signed Workshop approval for phone and unattended updates.
 static mbedtls_sha256_context phoneHash;
 static bool phoneHashLive=false;
 static String approvedDigest;
@@ -12491,12 +12490,12 @@ void handleUpdateUpload() {
     else if (!otaReady()) updErr = "This meter has no room for updates. Load it once by USB with the Partition Scheme from the build guide.";
     else if (updTotal > esp_ota_get_next_update_partition(NULL)->size) updErr = "Firmware is too large for this meter.";
     else if (!updTotal) updErr = "Invalid firmware size.";
-    else if (signMeter && !beginPhoneHash()) updErr="A newer Workshop-approved release is required.";
+    else if (!beginPhoneHash()) updErr="A newer Workshop-approved release is required.";
     else if (!Update.begin(updTotal)) updErr = String("Couldn't start: ") + Update.errorString();
     else { updBusy = true; drawUpdateScreen("Updating", "Don't switch off", 0, C_ACCENT); }
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!updBusy) return;
-    if (updDone>updTotal || up.currentSize>updTotal-updDone || (signMeter && (!phoneHashLive || mbedtls_sha256_update(&phoneHash,up.buf,up.currentSize)!=0))) {
+    if (updDone>updTotal || up.currentSize>updTotal-updDone || (!phoneHashLive || mbedtls_sha256_update(&phoneHash,up.buf,up.currentSize)!=0)) {
       Update.abort();closePhoneHash();updErr="Invalid upload data.";updBusy=false;return;
     }
     scanUpdTag(up.buf, up.currentSize);
@@ -12525,7 +12524,7 @@ void handleUpdateUpload() {
     }
     else if (updTotal && updDone != updTotal) { Update.abort(); updErr = "Incomplete firmware upload. Nothing was changed."; }
     else if(!imageRoute.accepts('M',signMeter)){Update.abort();closePhoneHash();updErr="Wrong meter family. Check the product model.";}
-    else if(signMeter && !finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";}
+    else if(!finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";}
     else if (!Update.end()) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
     else updOk = true;
     if (!updOk) drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);

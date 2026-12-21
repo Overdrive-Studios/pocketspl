@@ -17,7 +17,7 @@
 #ifdef POCKETSPL_INTEGRATED
 #define SIGN_VERSION "2.2.0"
 #else
-#define SIGN_VERSION "2.1.15"
+#define SIGN_VERSION "2.1.16"
 #endif
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
@@ -633,7 +633,7 @@ size_t firmwareLength(const String& value) {
 }
 bool validVer(const String&);
 int verCmp(const String&,const String&);
-// Integrated units require the same signed approval for phone and unattended updates.
+// Every sign requires the same signed Workshop approval for phone and unattended updates.
 static mbedtls_sha256_context phoneHash;
 static bool phoneHashLive=false;
 static String approvedDigest;
@@ -671,13 +671,13 @@ void updUpload() {
     // so another device on the venue WiFi can't load its own software onto the sign.
     if (web.arg("k") != updKey) updErr = "Locked. Update the sign from the meter's Software page.";
     else if (!updTotal) updErr = "Invalid firmware size.";
-    else if (productLocked && !beginPhoneHash()) updErr="A newer Workshop-approved release is required.";
+    else if (!beginPhoneHash()) updErr="A newer Workshop-approved release is required.";
     else if (!Update.begin(updTotal)) updErr = String("Couldn't start: ") + Update.errorString();
     if (updErr.length()) updating = false; else updPaint();
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (!updating || updErr.length()) return;
     if (updGot == 0 && up.currentSize && up.buf[0] != 0xE9) { updErr = "That isn't stage sign software."; Update.abort(); return; }
-    if (updGot>updTotal || up.currentSize>updTotal-updGot || (productLocked && (!phoneHashLive || mbedtls_sha256_update(&phoneHash,up.buf,up.currentSize)!=0))) {
+    if (updGot>updTotal || up.currentSize>updTotal-updGot || (!phoneHashLive || mbedtls_sha256_update(&phoneHash,up.buf,up.currentSize)!=0)) {
       Update.abort();closePhoneHash();updErr="Invalid upload data.";updating=false;return;
     }
     imageRoute.feed(up.buf, up.currentSize);
@@ -690,7 +690,7 @@ void updUpload() {
     if (updGot != updTotal) { Update.abort(); updErr = "Incomplete upload."; return; }
     if (!updSawId) { updErr = "That isn't stage sign software."; Update.abort(); return; }
     if(!imageRoute.accepts('S',productLocked)){Update.abort();closePhoneHash();updErr="Wrong display family. Check the product model.";return;}
-    if(productLocked && !finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";return;}
+    if(!finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";return;}
     if (Update.end()) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
   } else if (up.status == UPLOAD_FILE_ABORTED) { updating = updOk = false; Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
 }

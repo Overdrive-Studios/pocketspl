@@ -11,5 +11,7 @@ for model in PocketSPL-Sign PocketSPL; do
   else
     board=adafruit_matrixportal_esp32s3
   fi
+  # Keep this computer's folder names (user name etc.) out of the published files.
+  args+=(--build-property "compiler.c.extra_flags=-ffile-prefix-map=$HOME=~" --build-property "compiler.cpp.extra_flags=-ffile-prefix-map=$HOME=~")
   "${CLI:-arduino-cli}" compile --jobs 5 --fqbn esp32:esp32:$board "${args[@]}" --build-path "$PS1S_OUT/build-$model" "$PS1S_OUT/$model"
 done

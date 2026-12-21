@@ -18,6 +18,8 @@ const ctx = {
     upload={};open(method,url){this.url=url;}send(){sent.push(this.url);this.responseText='{"ok":true}';this.onload();}
   },
   async fetch(url){
+    if(url==='https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/auto.json')   // every model: Workshop approval
+      return {ok:true,json:async()=>({vs:'2.1.9',ss:123,hs:'a'.repeat(64),gs:'b'.repeat(86)})};
     if(url==='/api/removesign'){
       assert.equal(arguments[1].method,'POST');
       assert.equal(arguments[1].body.toString(),'sn=SIGN-1234&ip=192.168.1.55&pin=1234');
@@ -41,7 +43,7 @@ assert.equal(nodes.signList.children[0].textContent,'Sign v2.1.9 — Current not
     assert.match(nodes.signMsg.textContent,/confirm|checked in/);
  }
  mode='match';await ctx.updateSign(g);
- assert.deepEqual(sent,['http://'+g.ip+'/api/update?size=123&k=test']);
+ assert.deepEqual(sent,['http://'+g.ip+'/api/update?size=123&release=2.1.9&digest='+'a'.repeat(64)+'&approval='+'b'.repeat(86)+'&k=test']);
  await ctx.removeScreen(g);assert.equal(ctx.st.signs.length,2);
  mode='remove';await ctx.removeScreen(g);assert.deepEqual(ctx.st.signs,[other]);
  console.log('Cancel removal and remove only selected sign passed');

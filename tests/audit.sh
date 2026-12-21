@@ -10,3 +10,4 @@ for test in regression scenarios wired pairing code-pairing remove-screen; do
  python3 "tests/$test.py"
 done
 python3 tests/release_guard.py
+(cd ps1s && bash test.sh)

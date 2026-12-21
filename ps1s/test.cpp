@@ -1,5 +1,14 @@
 // macOS host harness. Use real SHA-256, mock flash, UART and approval result.
+#ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
+#else
+#include <openssl/sha.h>               // Linux (CI): same SHA-256 calls under OpenSSL's names
+#define CC_SHA256_CTX SHA256_CTX
+#define CC_SHA256_Init SHA256_Init
+static int CC_SHA256_Update(SHA256_CTX* c,const void* d,size_t n){return SHA256_Update(c,d,n);}
+#define CC_SHA256_Final SHA256_Final
+static unsigned char* CC_SHA256(const void* d,size_t n,unsigned char* md){return SHA256((const unsigned char*)d,n,md);}
+#endif
 #include <cassert>
 #include <cmath>
 #include <string>

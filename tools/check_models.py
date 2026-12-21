@@ -51,7 +51,14 @@ def run():
  for line in (recovery/'SHA256SUMS').read_text().splitlines():
   h,p=line.split();check(hashlib.sha256((recovery/p).read_bytes()).hexdigest()==h,'recovery changed')
  validate('recovery4',(recovery/'fw/PocketSPL-2.1.2-4mb.bin').read_bytes())
- verify_site(root/'web',['integrated-meter','integrated-display'])
+ # PS-1S: a committed (already released) version must check out; a newer one is built and published by the release build
+ web=[k for k in ('integrated-meter','integrated-display') if json.loads((root/'web'/targets[k]['feed']).read_text())['version']==targets[k]['version']]
+ for k in ('integrated-meter','integrated-display'):
+  if k not in web:
+   committed=json.loads((root/'web'/targets[k]['feed']).read_text())['version']
+   check(tuple(map(int,targets[k]['version'].split('.')))>tuple(map(int,committed.split('.'))),k+' version must be newer than the released one')
+   check(targets[k]['version'] in json.loads((root/'ps1s'/'notes.json').read_text())['M' if k=='integrated-meter' else 'S'],k+' needs a note in ps1s/notes.json')
+ verify_site(root/'web',web)
  if len(sys.argv)==1:return
  check(len(sys.argv) in (3,5),'supply standard pair and optionally integrated pair')
  imgs=dict(zip(['meter8','sign','integrated-meter','integrated-display'],[Path(s).read_bytes() for s in sys.argv[1:]]))

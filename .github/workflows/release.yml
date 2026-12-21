@@ -70,10 +70,21 @@ jobs:
             --output-dir outS firmware/PocketSPL-Sign 2>&1 | tee buildS.log
           test -f outS/PocketSPL-Sign.ino.bin || { echo "::error::Sign build failed"; grep -E "error|Error" buildS.log | head -20 | sed 's/^/::error::/'; exit 1; }
 
+      - name: Build the PS-1S pair (integrated meter + display) in this cloud build
+        run: |
+          set -o pipefail
+          bash ps1s/build.sh 2>&1 | tee buildP.log
+          test -f build/integrated/build-PocketSPL/PocketSPL.ino.bin && test -f build/integrated/build-PocketSPL-Sign/PocketSPL-Sign.ino.bin
+
       - name: Validate active images and frozen USB recovery
         run: |
           python3 tests/build_check.py out8/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin
-          python3 tools/check_models.py out8/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin
+          python3 tools/check_models.py out8/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin build/integrated/build-PocketSPL/PocketSPL.ino.bin build/integrated/build-PocketSPL-Sign/PocketSPL-Sign.ino.bin
+
+      - name: Browser tests of the phone pages (read out of the built files)
+        run: |
+          npm i --no-save playwright-core@1.66.0 >/dev/null
+          bash tests/pages.sh out8/PocketSPL.ino.bin build/integrated/build-PocketSPL/PocketSPL.ino.bin
 
       - name: Make the update site
         run: |
@@ -82,10 +93,12 @@ jobs:
           echo "Version $VER"
           head -1 firmware/NOTES.txt | grep -q "^v$VER " || { echo "::error::NOTES.txt doesn't start with v$VER: bump FW_VERSION and add a note"; exit 1; }
           mkdir -p site/fw
-          # Keep existing signed application bytes when publishing PS-1S changes.
-          if [ "$VER" = "2.1.10" ]; then
-            curl -fsSL --retry 3 "https://overdrive-studios.github.io/pocketspl/fw/PocketSPL-$VER.bin" -o "site/fw/PocketSPL-$VER.bin"
-            echo "306f0fb99cdd433990247d3c28c3ac5c70b2198bc4a03c8bbf4934ff51d8ef50  site/fw/PocketSPL-$VER.bin" | sha256sum -c -
+          # A version that's already live keeps its live (approved) bytes; only a new version uses this build.
+          # (release_guard.py checks afterwards that a live version's bytes never change.)
+          SITE=https://overdrive-studios.github.io/pocketspl
+          LIVE=$(curl -fsS --retry 3 "$SITE/latest.json?r=$GITHUB_RUN_ID" | jq -r '.version // empty')
+          if [ "$LIVE" = "$VER" ]; then
+            curl -fsSL --retry 3 "$SITE/fw/PocketSPL-$VER.bin" -o "site/fw/PocketSPL-$VER.bin"
           else
             cp out8/PocketSPL.ino.bin "site/fw/PocketSPL-$VER.bin"
           fi
@@ -125,10 +138,9 @@ jobs:
           SVER=$(python3 tools/check_models.py sign)
           grep -q "POCKETSPL-FW SIGN $SVER;" outS/PocketSPL-Sign.ino.bin
           for P in bootloader partitions; do cp "outS/PocketSPL-Sign.ino.$P.bin" "site/fw/Sign-$SVER-$P.bin"; done
-          # Keep existing signed application bytes when publishing PS-1S changes.
-          if [ "$SVER" = "2.1.15" ]; then
-            curl -fsSL --retry 3 "https://overdrive-studios.github.io/pocketspl/fw/Sign-$SVER.bin" -o "site/fw/Sign-$SVER.bin"
-            echo "9d3a53b51cda919f7bbc972721f630247145cb4ce52c30877776d644185a492e  site/fw/Sign-$SVER.bin" | sha256sum -c -
+          SLIVE=$(curl -fsS --retry 3 "$SITE/sign-latest.json?r=$GITHUB_RUN_ID" | jq -r '.version // empty')
+          if [ "$SLIVE" = "$SVER" ]; then
+            curl -fsSL --retry 3 "$SITE/fw/Sign-$SVER.bin" -o "site/fw/Sign-$SVER.bin"
           else
             cp outS/PocketSPL-Sign.ino.bin "site/fw/Sign-$SVER.bin"
           fi
@@ -180,7 +192,7 @@ jobs:
       - name: Include dedicated PS-1S releases
         run: |
           (cd web/ps1s && sha256sum -c SHA256SUMS)
-          cp -R web/ps1s site/ps1s
+          python3 tools/ps1s_publish.py build/integrated/build-PocketSPL/PocketSPL.ino.bin build/integrated/build-PocketSPL-Sign/PocketSPL-Sign.ino.bin site
           cp -R web/guides site/guides
           python3 -c "from tools.check_models import *; verify_site(Path('site'),['meter8','sign','integrated-meter','integrated-display'])"
 

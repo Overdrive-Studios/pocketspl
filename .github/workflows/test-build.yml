@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: ["audit/**", "test/**", "fix/prelaunch-wifi-reliability"]
+    branches: ["audit/**", "test/**", "fix/**"]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -54,6 +54,10 @@ jobs:
         run: |
           bash ps1s/build.sh
           python3 tools/check_models.py out8/PocketSPL.ino.bin outS/PocketSPL-Sign.ino.bin build/integrated/build-PocketSPL/PocketSPL.ino.bin build/integrated/build-PocketSPL-Sign/PocketSPL-Sign.ino.bin
+      - name: Browser tests of the phone pages (read out of the built files)
+        run: |
+          npm i --no-save playwright-core@1.66.0 >/dev/null
+          bash tests/pages.sh out8/PocketSPL.ino.bin build/integrated/build-PocketSPL/PocketSPL.ino.bin
       - uses: actions/upload-artifact@v4
         with:
           name: test-firmware
@@ -61,6 +65,8 @@ jobs:
             out8/
             out4/PocketSPL.ino.bin
             outS/PocketSPL-Sign.ino.bin
+            build/integrated/build-PocketSPL/PocketSPL.ino.bin
+            build/integrated/build-PocketSPL-Sign/PocketSPL-Sign.ino.bin
             build8.log
             build4.log
             buildS.log

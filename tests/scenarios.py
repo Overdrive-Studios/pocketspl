@@ -294,6 +294,7 @@ upload = common + route + r"""
 #define FW_VERSION "2.1.6"
 bool signMeter=false,productLocked=false;
 String approvalMode;
+bool curSign=false;   // which handler is under test: every model now needs a signed approval
 struct mbedtls_sha256_context {};
 void mbedtls_sha256_init(mbedtls_sha256_context*){}
 void mbedtls_sha256_free(mbedtls_sha256_context*){}
@@ -301,7 +302,7 @@ int mbedtls_sha256_starts(mbedtls_sha256_context*,int){return 0;}
 int mbedtls_sha256_update(mbedtls_sha256_context*,uint8_t*,size_t){return approvalMode=="hashError";}
 int mbedtls_sha256_finish(mbedtls_sha256_context*,uint8_t*d){memset(d,approvalMode=="damaged"?1:0,32);return 0;}
 bool signedBy(String msg,String sig){
- return approvalMode!="invalid" && sig==String(86,'a') && msg.find(productLocked?"PocketSPL|SIGN|3.0.0|":"PocketSPL|FW|3.0.0|8MB|")==0;
+ return approvalMode!="invalid" && sig==String(86,'a') && msg.find(curSign?"PocketSPL|SIGN|3.0.0|":"PocketSPL|FW|3.0.0|8MB|")==0;
 }
 int verCmp(const String& a,const String& b){return a.compare(b);}
 enum Status {UPLOAD_FILE_START,UPLOAD_FILE_WRITE,UPLOAD_FILE_END,UPLOAD_FILE_ABORTED};
@@ -360,10 +361,9 @@ int main(){
       if(isSign) display::updUpload();else handleUpdateUpload();
     };
     for(bool builtIn:{false,true}){
-    productLocked=isSign&&builtIn; signMeter=!isSign&&builtIn;
+    productLocked=isSign&&builtIn; signMeter=!isSign&&builtIn; curSign=isSign;
     for(String mode:{"missingProof","old","invalid","hashError","damaged","ok","locked","missing","short","over","wrong","abort","write","ok"}){
       approvalMode=mode;
-      if(!builtIn && (mode=="missingProof"||mode=="old"||mode=="invalid"||mode=="hashError"||mode=="damaged"))continue;
       int before=Update.commits;
       String image(1,char(0xe9));
       image+=isSign?"POCKETSPL-FW SIGN ":"POCKETSPL-FW PS-1 POCKETSPL-FLASH 8MB;";
