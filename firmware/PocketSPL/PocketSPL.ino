@@ -170,7 +170,7 @@
 #ifdef POCKETSPL_INTEGRATED
 #define FW_VERSION "2.2.1"                 // software (firmware) version: change this for every release
 #else
-#define FW_VERSION "2.1.11"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.12"                 // software (firmware) version: change this for every release
 #endif
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
@@ -6505,11 +6505,23 @@ String checkAddress(const String& ip, const String& mask, const String& gw) {
   return "";
 }
 
-volatile uint8_t staReason = 0;            // why the last join attempt dropped (ESP-IDF reason code), 0 = none yet
+volatile uint8_t staReason = 0;            // why the last join attempt failed (ESP-IDF reason code), 0 = none yet
 bool staEvtOn = false;
+// Every disconnect during a join, for fault finding ("wifi" / "scan" over USB): when, and the reason code.
+// The first real one is the answer: later ones are usually the meter's own retry cutting the attempt off
+// (8 = left on purpose, 36 = "station leaving"), which used to overwrite it.
+struct JoinEv { uint16_t ms100; uint8_t r; };
+volatile JoinEv joinEv[8]; volatile uint8_t joinEvN = 0;
+bool joinCompat = false, joinCompatTried = false;   // second try: WPA2 only (some WPA2/WPA3 routers and phone hotspots)
+String joinLog() {
+  String o;
+  for (uint8_t i = 0; i < joinEvN && i < 8; i++) { o += i ? ", " : ""; o += String(joinEv[i].ms100 / 10.0, 1) + "s:" + String(joinEv[i].r); }
+  return o.length() ? o : String("none");
+}
 String joinWhy() {                         // the reason in plain words, for the app and the Serial Monitor
   switch (staReason) {
     case 0:   return "No answer from the router in time.";
+    case 8: case 36: return "The attempt was cut short before the router answered.";
     case 201: return "The meter couldn't find it. It must be a 2.4 GHz network (5 GHz only won't work) and within range.";
     case 2: case 15: case 202: case 204: return "The password was rejected. Check it, including capitals.";
     case 210: case 211: return "Its security isn't supported. Set the router to WPA2, or WPA2/WPA3 mixed (not WPA3 only).";
@@ -6521,11 +6533,16 @@ void tryJoin(const String& ss, const String& pw, const String& ip, const String&
   if (!staEvtOn) {                         // remember why a join fails, once
     WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
       uint8_t r = info.wifi_sta_disconnected.reason;
-      if (r == 8 && millis() - joinT0 < 1500) return;   // "left the network": the meter's own disconnect before this try, not the answer
-      staReason = r; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+      if (netMode != NET_JOINING) return;
+      uint32_t t = millis() - joinT0;
+      if (joinEvN < 8) { joinEv[joinEvN].ms100 = (uint16_t)min<uint32_t>(t / 100, 65535); joinEv[joinEvN].r = r; joinEvN++; }
+      if (r == 8 || r == 36) { if (!staReason && t >= 1500) staReason = r; return; }   // our own leaving: only if nothing better comes
+      if (!staReason || staReason == 8 || staReason == 36) staReason = r; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     staEvtOn = true;
   }
-  joinT0 = millis(); staReason = 0;
+  joinT0 = millis(); staReason = 0; joinEvN = 0;
+  WiFi.setAutoReconnect(false);            // the meter runs its own tries; the WiFi library's automatic re-try cut them off
+  WiFi.setSleep(false);                    // radio awake for the handshake
   WiFi.setTxPower(WIFI_POWER_15dBm);       // reach the router from across the room
   if (ip.length()) {                        // fixed address for networks with no DHCP server
     IPAddress a, m, g((uint32_t)0);
@@ -6537,8 +6554,15 @@ void tryJoin(const String& ss, const String& pw, const String& ip, const String&
   }
   WiFi.scanDelete();
   Serial.printf("WiFi join start: internal heap %u, largest %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-  wl_status_t beginStatus = WiFi.begin(ss.c_str(), pw.length() ? pw.c_str() : nullptr);
-  Serial.printf("WiFi begin status %d\n", (int)beginStatus);
+  wl_status_t beginStatus = WiFi.begin(ss.c_str(), pw.length() ? pw.c_str() : nullptr, 0, nullptr, false);
+  wifi_config_t wc;
+  if (esp_wifi_get_config(WIFI_IF_STA, &wc) == ESP_OK) {
+    wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;  // WPA3 routers and phone hotspots that need the newer handshake
+    if (joinCompat) { wc.sta.pmf_cfg.capable = false; wc.sta.pmf_cfg.required = false; }   // WPA2 only: no WPA3
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+  }
+  esp_err_t ce = esp_wifi_connect();
+  Serial.printf("WiFi begin status %d, connect %d%s\n", (int)beginStatus, (int)ce, joinCompat ? " (WPA2 only)" : "");
   joinSsid = ss; joinPass = pw; joinIp = ip; joinMask = mask; joinGw = gw;
   joinT0 = millis(); netMode = NET_JOINING;
 }
@@ -6564,7 +6588,7 @@ bool beginJoinSaved() {                    // scan, then try the saved networks 
   if (!joinCount) {                         // none showed in the scan: it may be a hidden network, so try them anyway
     for (int i = 0; i < MAX_NETS; i++) if (netSsid[i].length()) joinOrder[joinCount++] = i;
   }
-  shareAfterJoin=false; joinPos = 0; joinFromPhone = false;
+  shareAfterJoin=false; joinPos = 0; joinFromPhone = false; joinCompat = false; joinCompatTried = false;
   tryJoinSaved(joinOrder[0]);
   netMsg = "Joining " + joinSsid + "...";
   return true;
@@ -7005,7 +7029,7 @@ void handleScan() {                        // list nearby networks for the phone
 
 void phoneJoin(const String& ss, const String& pw, const String& ip, const String& mask, const String& gw) {
   if (!apOn) startAP(true); else wifiMode(WIFI_AP_STA);   // keep a way back in while it tries
-  joinFromPhone = true; joinStaFallback = false; apOffAt = 0;
+  joinFromPhone = true; joinStaFallback = false; apOffAt = 0; joinCompat = false; joinCompatTried = false;
   tryJoin(ss, pw, ip, mask, gw);
 }
 
@@ -7086,7 +7110,13 @@ int b64urlDecode(const String& in, uint8_t* out, int max) {
   }
   return n;
 }
-bool licenceValid(const char* plugId, const String& code) { return signedBy(String("PocketSPL|") + licenceId() + "|" + plugId, code); }
+// Revoking a licence (Workshop, over USB, signed) removes its code and counts up "rv_<id>". From then on only a code
+// made for that count is accepted ("PocketSPL|<id>|<plugin>|<count>"), so the old code can't be typed back in.
+uint8_t licRevokes(const char* plugId) { return prefs.getUChar((String("rv_") + plugId).c_str(), 0); }
+bool licenceValid(const char* plugId, const String& code) {
+  uint8_t n = licRevokes(plugId);
+  return signedBy(String("PocketSPL|") + licenceId() + "|" + plugId + (n ? "|" + String(n) : String("")), code);
+}
 bool signedBy(const String& msg, const String& code) {   // a P-256 signature of msg from one of the PocketSPL keys
   uint8_t sig[64];
   if (b64urlDecode(code, sig, 64) != 64) return false;
@@ -8872,9 +8902,13 @@ void factoryReset() {
   bool fsSeen = prefs.getBool("fsSeen", false) || fsOk;
   String previousFirmware = prefs.getString("fwv", "");
   String lic[NUM_PLUGINS];                  // paid plugin licences are kept: they belong to this meter
-  for (int i = 0; i < NUM_PLUGINS; i++) lic[i] = prefs.getString((String("lic_") + PLUGINS[i].id).c_str(), "");
+  uint8_t rv[NUM_PLUGINS];                  // and so are revocations, so a reset can't bring an old code back
+  for (int i = 0; i < NUM_PLUGINS; i++) { lic[i] = prefs.getString((String("lic_") + PLUGINS[i].id).c_str(), ""); rv[i] = licRevokes(PLUGINS[i].id); }
   prefs.clear();
-  for (int i = 0; i < NUM_PLUGINS; i++) if (lic[i].length()) prefs.putString((String("lic_") + PLUGINS[i].id).c_str(), lic[i]);
+  for (int i = 0; i < NUM_PLUGINS; i++) {
+    if (lic[i].length()) prefs.putString((String("lic_") + PLUGINS[i].id).c_str(), lic[i]);
+    if (rv[i]) prefs.putUChar((String("rv_") + PLUGINS[i].id).c_str(), rv[i]);
+  }
   if (factoryCalSet) { prefs.putFloat("fcal", factoryCal); prefs.putBool("fcalok", true); prefs.putFloat("cal", factoryCal); }
   if (sn.length()) prefs.putString("sn", sn);
   if (wired) prefs.putBool("wired", true);
@@ -9332,6 +9366,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
   if (netMode == NET_JOINING) {
     if (up) {
       netMode = NET_STA; staLostAt = 0;
+      WiFi.setAutoReconnect(true);         // joined: let the WiFi library bring it back after a dropout
       if (joinFromPhone) { rememberNet(joinSsid, joinPass, joinIp, joinMask, joinGw); apOffAt = apOn ? now + AP_LINGER_MS : 0; }
       else if (apOn) apOffAt = now + AP_LINGER_MS;
       startMdns();
@@ -9341,6 +9376,15 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       toast("Joined", WiFi.localIP().toString().c_str(), 5000);
       Serial.printf("Joined %s, open http://%s\n", joinSsid.c_str(), WiFi.localIP().toString().c_str());
     } else if (now - joinT0 > JOIN_TIMEOUT_MS) {
+      Serial.printf("WiFi join timed out: reason %u (%s), events %s%s\n", (unsigned)staReason, joinWhy().c_str(), joinLog().c_str(), joinCompat ? ", WPA2 only" : "");
+      if (!joinCompatTried && staReason != 201) {   // WPA2/WPA3 routers and phone hotspots: try again with WPA2 only
+        joinCompatTried = true; joinCompat = true;
+        String ss = joinSsid, pw = joinPass, ip = joinIp, mask = joinMask, gw = joinGw;
+        WiFi.disconnect();
+        netMsg = "Trying " + ss + " again (WPA2)...";
+        tryJoin(ss, pw, ip, mask, gw);
+        return;
+      }
       if (joinFromPhone && apOn && !joinStaFallback && strcmp(BOARD_FLASH, "8MB") == 0) {
         // The HTTP response has already been sent. Retry without AP memory overhead.
         joinStaFallback = true;
@@ -9359,6 +9403,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
         shareAfterJoin=false; joinFromPhone = false; WiFi.disconnect(); startAP(false); netMode = NET_AP; startMdns();
         toast("Not joined", "See WiFi settings", 2500);
       } else if (++joinPos < joinCount) {
+        joinCompat = false; joinCompatTried = false;
         tryJoinSaved(joinOrder[joinPos]);
         netMsg = "Joining " + joinSsid + "...";
       } else {
@@ -12003,9 +12048,28 @@ void productionCheck() {
 // PocketSPL key by signing a one-time challenge from the meter. Anything else (an old copy of the app, a serial
 // terminal) gets "Locked". The challenge changes every time and is used once, so a recorded answer can't be replayed.
 char adminNonce[17] = ""; uint32_t adminUntil = 0;
+// "updating": the Workshop is about to switch the meter to USB update mode. Show a screen that says so; it stays on
+// the display while the meter is in update mode (the chip stops drawing, the screen keeps the picture), instead of
+// a frozen reading. If nothing happens within a minute, the normal screen comes back.
+uint32_t usbUpdateUntil = 0;
+void showUsbUpdating() {
+  uint32_t now = millis();
+  wake(now);
+  usbUpdateUntil = (now + 60000) | 1;
+  if (signMeter || !oledReady) return;
+  canvas.fillScreen(C_BG);
+  canvas.setFont(L.big); canvas.setTextColor(C_ACCENT);
+  textCentered("Updating", 64, 52);
+  canvas.setFont(L.small); canvas.setTextColor(C_TEXT);
+  textCentered("Don't unplug", 64, 78);
+  canvas.setTextColor(C_DIM);
+  textCentered("Restarts by itself", 64, 98);
+  pushCanvas();
+  applyScreen(false, false, now, true); screenAfterPush();
+}
 bool adminOk() { return adminUntil && (int32_t)(adminUntil - millis()) > 0; }
 bool needsAdmin(const String& s) {
-  return s.startsWith("sn ") || s == "factory cal" || s.startsWith("cal94") || s.startsWith("cal ") || s == "model sign" || s == "model wired" || s == "model battery";
+  return s.startsWith("sn ") || s.startsWith("lic revoke ") || s == "factory cal" || s.startsWith("cal94") || s.startsWith("cal ") || s == "model sign" || s == "model wired" || s == "model battery";
 }
 bool adminCmd(const String& s) {             // nonce / auth; true if it was one of them
   if (s == "nonce") {
@@ -12029,7 +12093,7 @@ void handleSerial() {
   if (needsAdmin(s) && !adminOk()) { Serial.println("Locked. Set up meters with the PocketSPL Workshop app."); return; }
   if (s == "help") {
     Serial.printf("PocketSPL  model %s  software v%s  serial %s\n", modelName(), FW_VERSION, serialNo.c_str());
-    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | model sign | info | level | lic <plugin> <code> | wifi reset | scan");
+    Serial.println("test | cal94 | cal 2.5 | cal? | factory cal | sn 0007 | sn auto | model wired | model battery | model sign | info | level | lic <plugin> <code> | lic? | wifi reset | scan | wifi");
     return;
   }
   if (s == "test") { productionCheck(); return; }
@@ -12107,7 +12171,7 @@ void handleSerial() {
       WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "open" : WiFi.encryptionType(i) == WIFI_AUTH_WPA3_PSK ? "WPA3 only" : WiFi.encryptionType(i) == WIFI_AUTH_WPA2_WPA3_PSK ? "WPA2/WPA3" : "WPA2");
     if (n <= 0) Serial.println("No networks found");
     WiFi.scanDelete();
-    Serial.printf("Last join: %s\n", joinWhy().c_str());
+    Serial.printf("Last join: %s (code %u, events %s%s)\n", joinWhy().c_str(), (unsigned)staReason, joinLog().c_str(), joinCompat ? ", WPA2 only" : "");
     return;
   }
   if (s == "wifi") {                        // what the meter's own WiFi really is right now (Workshop: Show WiFi)
@@ -12127,6 +12191,25 @@ void handleSerial() {
     saveCurrentLog(true); restartAt = millis() + 1500;
     return;
   }
+  if (s == "lic?") {                         // licence state for the Workshop: Licence <plugin> on|off <revokes>
+    for (int i = 0; i < NUM_PLUGINS; i++) Serial.printf("Licence %s %s %u\n", PLUGINS[i].id, plugOn[i] ? "on" : "off", (unsigned)licRevokes(PLUGINS[i].id));
+    Serial.println("Licences end");
+    return;
+  }
+  if (s.startsWith("lic revoke ")) {         // lic revoke <plugin>: Workshop only (signed unlock), see licRevokes
+    String id = s.substring(11); id.trim();
+    int i = pluginIndex(id);
+    if (i < 0) { Serial.println("Unknown plugin: " + id); return; }
+    uint8_t n = licRevokes(PLUGINS[i].id);
+    if (n >= 250) { Serial.println("Revoke limit reached"); return; }
+    n++;
+    bool ok = prefs.putUChar((String("rv_") + PLUGINS[i].id).c_str(), n) == 1 && licRevokes(PLUGINS[i].id) == n;
+    prefs.remove((String("lic_") + PLUGINS[i].id).c_str());
+    pluginsLoad();
+    Serial.printf(ok && !plugOn[i] ? "Licence revoked: %s %u\n" : "Revoke failed: %s %u\n", PLUGINS[i].id, (unsigned)n);
+    return;
+  }
+  if (s == "updating") { showUsbUpdating(); Serial.println("Updating screen"); return; }
   if (s.startsWith("lic ")) {                // lic <plugin> <code>: unlock a plugin from the Workshop app
     String rest = s.substring(4); rest.trim(); int sp = rest.indexOf(' ');
     String id = sp > 0 ? rest.substring(0, sp) : rest, code = sp > 0 ? rest.substring(sp + 1) : String(""); code.trim();
@@ -13104,7 +13187,8 @@ void loop() {
   float fastDb = snapFastDb();
   if (warmup <= 0 && (fastDb >= peakDb || now - peakAt > 2000)) { peakDb = fastDb; peakAt = now; }
 
-  if (!signMeter && !restartAt) { pushServe = true; drawFrame(now); pushServe = false; }   // keep the UPDATED / RESET screen up until the restart
+  if (usbUpdateUntil && (int32_t)(now - usbUpdateUntil) > 0) usbUpdateUntil = 0;           // the Workshop never switched over: back to normal
+  if (!signMeter && !restartAt && !usbUpdateUntil) { pushServe = true; drawFrame(now); pushServe = false; }   // keep the UPDATED / RESET / USB update screen up
 
   if (now - lastLog >= 1000) {
     lastLog = now;

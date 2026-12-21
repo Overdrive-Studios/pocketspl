@@ -1,3 +1,4 @@
+v2.1.12 - Joins more Wi-Fi networks and phone hotspots, shows Updating during USB updates, and add-on licences can be revoked in the Workshop.
 v2.1.11 - Phone-page updates install only Workshop-approved software, on every model.
 v2.1.10 - Checks the meter family before installing firmware.
 v2.1.8 - Set up Wi-Fi for your PS-1S in one place. The app guides you through connecting and checks the connection.

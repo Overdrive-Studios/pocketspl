@@ -6,7 +6,7 @@ for variant in STANDARD POCKETSPL_INTEGRATED; do
  c++ -std=c++17 -D"$variant" tests/routes.cpp -o "build/test-$variant"
  "build/test-$variant"
 done
-for test in regression scenarios wired pairing code-pairing remove-screen; do
+for test in regression scenarios wired pairing code-pairing remove-screen licence-revoke; do
  python3 "tests/$test.py"
 done
 python3 tests/release_guard.py

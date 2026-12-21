@@ -236,13 +236,18 @@ String apName="meter",joinIp,joinMask,joinGw;
 int apCalls,remembered,retries,shares;
 bool shareAfterJoin=false;
 void requestDisplayWiFi(){++shares;}
-constexpr int WL_CONNECTED=1,staReason=0,MALLOC_CAP_INTERNAL=0;
+constexpr int WL_CONNECTED=1,MALLOC_CAP_INTERNAL=0;
+int staReason=0;
+bool joinCompat=false,joinCompatTried=false;
+String joinLog(){return "none";}
 int heap_caps_get_free_size(int){return 1;}
 int heap_caps_get_largest_free_block(int){return 1;}
 struct Radio {
   bool connected=false;
   int status(){return connected;}
   void disconnect(){connected=false;}
+  bool autoRe=true;
+  void setAutoReconnect(bool on){autoRe=on;}
   Radio& localIP(){return *this;}
   String toString(){return "192.168.1.2";}
 } WiFi;
@@ -267,21 +272,28 @@ int main(){
   advance(4999);assert(!apCalls);
   advance(1);assert(apCalls==1 && !apOn);
   allowAP=true; advance(5000); assert(apOn);
-  netMode=NET_JOINING;joinFromPhone=true;shareAfterJoin=true;joinT0=nowMs;
+  netMode=NET_JOINING;joinFromPhone=true;shareAfterJoin=true;joinT0=nowMs;staReason=15;
+  advance(JOIN_TIMEOUT_MS+1);
+  assert(retries==1 && joinCompat && joinCompatTried && apOn);      // first: WPA2-only retry, own WiFi kept
   advance(JOIN_TIMEOUT_MS+1);
   if(!strcmp(BOARD_FLASH,"8MB")){
-    assert(retries==1 && !apOn && joinStaFallback);
+    assert(retries==2 && !apOn && joinStaFallback);
     advance(JOIN_TIMEOUT_MS+1);
   }
   assert(netMode==NET_AP && !remembered && apOn && !shares && !shareAfterJoin);shareAfterJoin=true;
-  netMode=NET_JOINING;joinFromPhone=true; WiFi.connected=true;
-  advance(1); assert(netMode==NET_STA && remembered==1 && shares==1 && !shareAfterJoin);
+  {                                                // network not found: no WPA2 retry, straight to the next step
+    int r0=retries; joinCompat=joinCompatTried=false; joinStaFallback=true; staReason=201;
+    netMode=NET_JOINING;joinFromPhone=true;joinT0=nowMs; advance(JOIN_TIMEOUT_MS+1);
+    assert(retries==r0 && !joinCompatTried && netMode==NET_AP && apOn); shareAfterJoin=true;
+  }
+  netMode=NET_JOINING;joinFromPhone=true; WiFi.connected=true; WiFi.autoRe=false;
+  advance(1); assert(netMode==NET_STA && remembered==1 && shares==1 && !shareAfterJoin && WiFi.autoRe);
   advance(AP_LINGER_MS-1);assert(apOn);
   advance(1);assert(!apOn);
   WiFi.connected=false;
   advance(1);advance(NET_LOST_MS+1);assert(apOn);
   WiFi.connected=true;advance(1);advance(AP_LINGER_MS);assert(!apOn);
-  printf("%s AP retry, phone join timeout, reconnect and linger passed\n",BOARD_FLASH);
+  printf("%s AP retry, WPA2-only retry, phone join timeout, not-found, reconnect and linger passed\n",BOARD_FLASH);
 }
 """
 for board in ("4MB","8MB"):
