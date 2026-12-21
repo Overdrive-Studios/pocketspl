@@ -6453,7 +6453,7 @@ void startAP(bool keepSta) {
   WiFi.setSleep(false);                              // radio always awake: no dropped phones
   if (!keepSta) WiFi.setTxPower(WIFI_POWER_15dBm);    // own network: strong enough to hold the phone through the case
 }
-void stopAP() { WiFi.softAPdisconnect(true); wifiMode(WIFI_STA); apOn = false; }
+void stopAP() { WiFi.softAPdisconnect(true); wifiMode(WIFI_STA); apOn = false; if (netMode == NET_STA && !wiredModel) WiFi.setSleep(true); }   // own WiFi off, on a venue network: battery saving
 
 bool validApName(const String& n) {         // 1-32 plain characters
   if (n.length() < 1 || n.length() > 32) return false;
@@ -9367,6 +9367,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
     if (up) {
       netMode = NET_STA; staLostAt = 0;
       WiFi.setAutoReconnect(true);         // joined: let the WiFi library bring it back after a dropout
+      if (!apOn && !wiredModel) WiFi.setSleep(true);   // battery meter joined: radio light-sleeps between messages
       if (joinFromPhone) { rememberNet(joinSsid, joinPass, joinIp, joinMask, joinGw); apOffAt = apOn ? now + AP_LINGER_MS : 0; }
       else if (apOn) apOffAt = now + AP_LINGER_MS;
       startMdns();

@@ -230,7 +230,7 @@ run(control)
 
 network = common.replace("struct Console {", "struct Console { void printf(const char*,...){}") + r"""
 #define substring substr
-bool wifiOn=true, allowAP=false;
+bool wifiOn=true, allowAP=false, wiredModel=false;
 uint32_t lastApAttempt;
 String apName="meter",joinIp,joinMask,joinGw;
 int apCalls,remembered,retries,shares;
@@ -248,6 +248,8 @@ struct Radio {
   void disconnect(){connected=false;}
   bool autoRe=true;
   void setAutoReconnect(bool on){autoRe=on;}
+  bool sleepOn=true;
+  void setSleep(bool on){sleepOn=on;}
   Radio& localIP(){return *this;}
   String toString(){return "192.168.1.2";}
 } WiFi;
@@ -286,8 +288,8 @@ int main(){
     netMode=NET_JOINING;joinFromPhone=true;joinT0=nowMs; advance(JOIN_TIMEOUT_MS+1);
     assert(retries==r0 && !joinCompatTried && netMode==NET_AP && apOn); shareAfterJoin=true;
   }
-  netMode=NET_JOINING;joinFromPhone=true; WiFi.connected=true; WiFi.autoRe=false;
-  advance(1); assert(netMode==NET_STA && remembered==1 && shares==1 && !shareAfterJoin && WiFi.autoRe);
+  netMode=NET_JOINING;joinFromPhone=true; WiFi.connected=true; WiFi.autoRe=false; WiFi.sleepOn=false;
+  advance(1); assert(netMode==NET_STA && remembered==1 && shares==1 && !shareAfterJoin && WiFi.autoRe && (apOn || wiredModel || WiFi.sleepOn));
   advance(AP_LINGER_MS-1);assert(apOn);
   advance(1);assert(!apOn);
   WiFi.connected=false;
