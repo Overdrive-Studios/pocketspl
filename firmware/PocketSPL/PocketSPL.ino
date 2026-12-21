@@ -168,7 +168,7 @@
 
 // ---------------- Settings ----------------
 #ifdef POCKETSPL_INTEGRATED
-#define FW_VERSION "2.2.0"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.2.1"                 // software (firmware) version: change this for every release
 #else
 #define FW_VERSION "2.1.10"                 // software (firmware) version: change this for every release
 #endif
@@ -3760,8 +3760,15 @@ void setResponse(int r) {
   rMode = constrain(r, 0, NUM_R - 1); if (rMode == R_RTA) rMode = R_GIG; savePrefs();
   if (rMode == R_LEQ) resetRequested = true;
 }
+#ifdef POCKETSPL_INTEGRATED
+static bool usbMeasuring, usbReady;
+static float usbOffset;
+#endif
 void startCal94() {
   if (calState != CAL_IDLE) { Serial.println("Calibration failed: one is already running"); return; }
+#ifdef POCKETSPL_INTEGRATED
+  usbReady = usbMeasuring = false;
+#endif
   calT0 = millis(); calState = CAL_SETTLE;
   Serial.println("Calibrating, keep the 94 dB calibrator on...");
 }
@@ -6349,6 +6356,8 @@ void sendDisplayWiFi(){
 }
 #ifdef POCKETSPL_INTEGRATED
 #define PS_METER
+#define PS_CAL
+String licenceId();
 #include "service.h"
 extern bool updBusy;
 #endif
@@ -6365,7 +6374,7 @@ void readDisplayReply(){
     if(c!='\n'){if(c<32||c>126||n>=sizeof(rx)-1)in=false;else rx[n++]=c;continue;}
     in=false;rx[n]=0;
 #ifdef POCKETSPL_INTEGRATED
-    if(rx[0]=='!'){Service::incoming(String(rx+1),updBusy);continue;}
+    if(rx[0]=='!'){Service::incoming(String(rx+1),updBusy || calState != CAL_IDLE);continue;}
 #endif
     if(n<38||n>48||strncmp(rx,productToken,16)||strncmp(rx+16,":R",2)||
        !strchr("CDE",rx[26])||rx[n-9]!='*'||strspn(rx+n-8,"0123456789abcdef")!=8||
@@ -13049,6 +13058,13 @@ void loop() {
     } else {
       toast("Error", "No 94 dB tone found", 2500);
     }
+#ifdef POCKETSPL_INTEGRATED
+    if (usbMeasuring) {
+      usbMeasuring = false;
+      usbOffset = off;
+      usbReady = fabsf(off) <= 20.0f && prefs.getFloat("cal", NAN) == off;
+    }
+#endif
     if (fabsf(off) <= 20.0f) Serial.printf("Calibration offset: %+.2f dB\n", off);
     else Serial.printf("Calibration failed: no 94 dB tone found (it would need %+.2f dB)\n", off);
   }

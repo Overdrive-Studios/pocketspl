@@ -28,8 +28,49 @@ static void stop(){
 }
 static bool busy(){if(active && millis()-at>15000)stop();return active;}
 static String fail(){stop();return "ERROR";}
+#ifdef PS_CAL
+// One short-lived challenge per measurement. Never grant a general admin session.
+static String calibration(const String& q,bool locked){
+ static String token;
+ static uint32_t issued;
+ static bool started;
+ if(active || Update.isRunning())return "BUSY";
+ if(q=="CAL?"){
+   if(locked)return "BUSY";
+   char nonce[17];
+   snprintf(nonce,sizeof nonce,"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());
+   token=licenceId()+" "+nonce;
+   issued=millis();started=false;
+   return "KEY "+token;
+ }
+ if(!token.length() || millis()-issued>120000){token="";return "EXPIRED";}
+ if(q=="CALSTATUS" && started){
+   if(usbMeasuring)return "WAIT";
+   if(!usbReady || usbOffset!=calOffset)return "FAILED";
+   return "OFFSET "+String(usbOffset,2);
+ }
+ if(locked)return "BUSY";
+ String action=started?"CALSAVE":"CAL94";
+ if(!q.startsWith(action+" ") || q.length()!=action.length()+87 ||
+    !signedBy("PocketSPL|PS1S|"+action+"|"+token,q.substring(action.length()+1)))return "REFUSED";
+ if(!started){
+   startCal94();usbMeasuring=started=true;
+   return "STARTED";
+ }
+ token="";
+ if(!usbReady || usbOffset!=calOffset || prefs.getFloat("cal",NAN)!=usbOffset)return "FAILED";
+ usbReady=false;
+ if(prefs.putFloat("fcal",usbOffset)!=sizeof(float) || prefs.getFloat("fcal",NAN)!=usbOffset ||
+    (!factoryCalSet && prefs.putBool("fcalok",true)!=1) || !prefs.getBool("fcalok",false))return "STORAGE";
+ factoryCal=usbOffset;factoryCalSet=true;
+ return "SAVED "+String(factoryCal,2);
+}
+#endif
 static String handle(String q,bool locked){
  busy();
+#ifdef PS_CAL
+ if(q.startsWith("CAL"))return calibration(q,locked);
+#endif
  if(q=="INFO")return String(id);
  if(q=="STOP"){stop();return "STOPPED";}
  if(q.startsWith("BEGIN ")){

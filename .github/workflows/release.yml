@@ -82,7 +82,13 @@ jobs:
           echo "Version $VER"
           head -1 firmware/NOTES.txt | grep -q "^v$VER " || { echo "::error::NOTES.txt doesn't start with v$VER: bump FW_VERSION and add a note"; exit 1; }
           mkdir -p site/fw
-          cp out8/PocketSPL.ino.bin "site/fw/PocketSPL-$VER.bin"
+          # Keep existing signed application bytes when publishing PS-1S changes.
+          if [ "$VER" = "2.1.10" ]; then
+            curl -fsSL --retry 3 "https://overdrive-studios.github.io/pocketspl/fw/PocketSPL-$VER.bin" -o "site/fw/PocketSPL-$VER.bin"
+            echo "306f0fb99cdd433990247d3c28c3ac5c70b2198bc4a03c8bbf4934ff51d8ef50  site/fw/PocketSPL-$VER.bin" | sha256sum -c -
+          else
+            cp out8/PocketSPL.ino.bin "site/fw/PocketSPL-$VER.bin"
+          fi
           (cd recovery/4mb && sha256sum -c SHA256SUMS)
           cp recovery/4mb/manifest-4mb.json site/
           cp recovery/4mb/fw/* site/fw/
@@ -119,7 +125,13 @@ jobs:
           SVER=$(python3 tools/check_models.py sign)
           grep -q "POCKETSPL-FW SIGN $SVER;" outS/PocketSPL-Sign.ino.bin
           for P in bootloader partitions; do cp "outS/PocketSPL-Sign.ino.$P.bin" "site/fw/Sign-$SVER-$P.bin"; done
-          cp outS/PocketSPL-Sign.ino.bin "site/fw/Sign-$SVER.bin"
+          # Keep existing signed application bytes when publishing PS-1S changes.
+          if [ "$SVER" = "2.1.15" ]; then
+            curl -fsSL --retry 3 "https://overdrive-studios.github.io/pocketspl/fw/Sign-$SVER.bin" -o "site/fw/Sign-$SVER.bin"
+            echo "9d3a53b51cda919f7bbc972721f630247145cb4ce52c30877776d644185a492e  site/fw/Sign-$SVER.bin" | sha256sum -c -
+          else
+            cp outS/PocketSPL-Sign.ino.bin "site/fw/Sign-$SVER.bin"
+          fi
           jq -n --arg v "$SVER" --arg bl "fw/Sign-$SVER-bootloader.bin" --arg pt "fw/Sign-$SVER-partitions.bin" --arg app "fw/Sign-$SVER.bin" \
             '{name:"PocketSPL stage sign", version:$v, new_install_prompt_erase:true, builds:[{chipFamily:"ESP32-S3", parts:[
                {path:$bl, offset:0}, {path:$pt, offset:32768}, {path:"fw/boot_app0.bin", offset:57344}, {path:$app, offset:65536}]}]}' > site/manifest-sign.json

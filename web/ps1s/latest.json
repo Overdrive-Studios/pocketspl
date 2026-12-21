@@ -1,1 +1,1 @@
-{"version": "2.2.0", "size": 1947296, "notes": "Improves firmware identification and checks that updates match the integrated model.", "url": "PS1S-M-2.2.0.bin"}
+{"version": "2.2.1", "size": 1950016, "notes": "Calibrate the integrated microphone through the display USB port in Workshop and verify the saved factory offset.", "url": "PS1S-M-2.2.1.bin"}

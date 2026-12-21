@@ -1,6 +1,7 @@
 // macOS host harness. Use real SHA-256, mock flash, UART and approval result.
 #include <CommonCrypto/CommonDigest.h>
 #include <cassert>
+#include <cmath>
 #include <string>
 #include <cstdio>
 #include <iostream>
@@ -8,6 +9,7 @@
 using namespace std;
 struct String: string{
  using string::string;
+ String(float f,int):string(to_string(f).substr(0,to_string(f).find('.')+3)){}
  String(const string& s):string(s){}
  String(unsigned n):string(to_string(n)){}
  String(int n):string(to_string(n)){}
@@ -46,12 +48,48 @@ struct Port{
 #define SIGN_VERSION "2.1.14"
 bool signedBy(const String&,const String& proof){return proof==string(86,'X');}
 int verCmp(const String&a,const String&b){return a.compare(b);}
+#ifdef PS_METER
+#define PS_CAL
+unsigned esp_random(){return ++nowMs;}
+String licenceId(){return "ABCDEF123456";}
+bool usbReady,usbMeasuring,factoryCalSet;
+float calOffset,usbOffset,factoryCal;
+void startCal94(){usbReady=false;}
+struct Settings{
+ float saved=0;bool fail=false,ok=false;
+ float getFloat(const String& k,float){return k=="cal"?calOffset:saved;}
+ unsigned putFloat(const String&,float x){if(fail)return 0;saved=x;return 4;}
+ unsigned putBool(const String&,bool v){ok=v;return 1;}
+ bool getBool(const String&,bool){return ok;}
+}prefs;
+#endif
 #include "service.h"
 String hexOf(const string&s){
  string r;char h[3];for(unsigned char c:s){snprintf(h,3,"%02x",c);r+=h;}return r;
 }
 int main(){
  using namespace Service;
+#ifdef PS_METER
+ const String beginCal="CAL94 "+string(86,'X'),saveCal="CALSAVE "+string(86,'X');
+ assert(handle(saveCal,false)=="EXPIRED");
+ assert(handle("CAL?",true)=="BUSY");
+ for(int scenario=0;scenario<5;scenario++){
+   assert(handle("CAL?",false).startsWith("KEY ABCDEF123456 "));
+   assert(handle("CAL94 "+string(86,'Z'),false)=="REFUSED");
+   assert(handle(beginCal,false)=="STARTED");
+   assert(handle("CALSTATUS",true)=="WAIT");
+   assert(handle(saveCal,true)=="BUSY");
+   usbMeasuring=false;usbReady=scenario!=0;usbOffset=calOffset=1.25f;
+   assert(handle("CALSTATUS",false)==(scenario?"OFFSET 1.25":"FAILED"));
+   if(scenario==1)nowMs+=120001;
+   if(scenario==2)calOffset=2;
+   prefs.fail=scenario==3;
+   assert(handle(saveCal,false)==(scenario==4?"SAVED 1.25":scenario==3?"STORAGE":scenario==1?"EXPIRED":"FAILED"));
+   assert(factoryCalSet==(scenario==4));
+   assert(handle(saveCal,false)=="EXPIRED");
+ }
+ assert(factoryCal==1.25f && prefs.ok);
+#endif
  string payload(100000,'x');payload[0]=0xe9;
  string marker=string(id).substr(0,11)+"2.2.0;";
  payload.replace(188,marker.length(),marker);

@@ -38,3 +38,9 @@ These are focused software checks. They do not certify measured SPL accuracy, ph
 - [ ] Recheck signed manifests, download hashes and QR destinations after staging. Confirm both approval channels survive independent updates before any wider rollout.
 
 See docs/RELEASE.md for the operating procedure. The earlier report is preserved in docs/legacy-audit-2.1.1.md.
+
+## PS-1S Feather 2.2.1 with display 2.2.0
+
+Medium service limitation: an assembled unit previously required direct Feather access for factory calibration. Added signed measurement and explicit factory save through the display bridge, with expiry, offset checks and preferences readback. The existing 94 dB measurement routine is unchanged. Standard application downloads remain pinned to their existing hashes.
+
+Local checks passed: model validation, audit.sh, PS-1S service harness, catalogue digests and all 11 Workshop suites including simulated USB disconnect. Integrated Feather compile used 1,949,759 bytes flash and 162,152 bytes static RAM. Display compile used 1,331,469 and 92,416 respectively. No compile warnings. Display release remains unchanged. Physical USB, reference level, reboot persistence and display tracking remain to be verified.

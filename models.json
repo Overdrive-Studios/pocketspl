@@ -9,7 +9,7 @@
   "targets": {
     "meter8":{"board":"ADA5323","max":3342336,"role":"PS-1","flash":"8MB","feed":"latest.json","version":"2.1.10"},
     "sign":{"board":"MatrixPortal S3","max":2097152,"role":"SIGN","feed":"sign-latest.json","version":"2.1.15"},
-    "integrated-meter":{"board":"ADA5323","max":3342336,"role":"PS-1","flash":"8MB","marker":"M","feed":"ps1s/latest.json","version":"2.2.0"},
+    "integrated-meter":{"board":"ADA5323","max":3342336,"role":"PS-1","flash":"8MB","marker":"M","feed":"ps1s/latest.json","version":"2.2.1"},
     "integrated-display":{"board":"MatrixPortal S3","max":2097152,"role":"SIGN","marker":"S","feed":"ps1s/sign-latest.json","version":"2.2.0"},
     "recovery4":{"board":"ADA5477","max":1966080,"role":"PS-1","flash":"4MB","feed":null,"version":"2.1.2"}
   }
