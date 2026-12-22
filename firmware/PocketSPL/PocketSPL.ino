@@ -12087,6 +12087,87 @@ bool adminCmd(const String& s) {             // nonce / auth; true if it was one
   }
   return false;
 }
+// ---- Restart log: why the meter last restarted, so a fault can be told apart (power dip, crash, freeze) ----
+// RTC memory survives a crash, a watchdog and (usually) a power dip, but not switching off: on each start we can tell how
+// long the meter had been running and what the battery read just before. The last 8 starts are kept in prefs ("rstLog").
+#include "esp_system.h"
+RTC_NOINIT_ATTR uint32_t rstMagic, rstUpSec, rstMv;
+const uint32_t RST_MAGIC = 0x50535231;        // "PSR1"
+struct RstEntry { uint8_t reason; uint8_t pad; uint16_t mv; uint32_t up; };   // up = seconds running before it; 0 = unknown
+RstEntry rstLog[8]; uint8_t rstN = 0; uint32_t rstBad = 0;
+bool rstUnexpected(uint8_t r) {
+  return r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT || r == ESP_RST_BROWNOUT
+#ifdef ESP_RST_PWR_GLITCH
+      || r == ESP_RST_PWR_GLITCH
+#endif
+#ifdef ESP_RST_CPU_LOCKUP
+      || r == ESP_RST_CPU_LOCKUP
+#endif
+      ;
+}
+const char* rstName(uint8_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "switched on";
+    case ESP_RST_SW: return "restarted itself (update or setting)";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "froze (watchdog)";
+    case ESP_RST_BROWNOUT: return "power dip (brownout)";
+    case ESP_RST_DEEPSLEEP: return "woke from sleep";
+    case ESP_RST_EXT: return "reset pin";
+#ifdef ESP_RST_USB
+    case ESP_RST_USB: return "reset over USB";
+#endif
+#ifdef ESP_RST_PWR_GLITCH
+    case ESP_RST_PWR_GLITCH: return "power glitch";
+#endif
+    default: return "other";
+  }
+}
+String rstAgo(uint32_t up) {
+  if (!up) return "";
+  char b[32];
+  if (up < 120) snprintf(b, sizeof(b), " after %lu s", (unsigned long)up);
+  else if (up < 7200) snprintf(b, sizeof(b), " after %lu min", (unsigned long)(up / 60));
+  else snprintf(b, sizeof(b), " after %lu h", (unsigned long)(up / 3600));
+  return b;
+}
+String rstLine(int i) {                       // index into rstLog (no struct in the signature: Arduino's prototypes come first)
+  const RstEntry& e = rstLog[i];
+  String s = rstName(e.reason); s += rstAgo(e.up);
+  if (e.mv) { char b[24]; snprintf(b, sizeof(b), ", battery %.2f V", e.mv / 1000.0f); s += b; }
+  return s;
+}
+void restartLogStart() {                      // once, at the very start of setup (after prefs.begin)
+  RstEntry e = {}; e.reason = (uint8_t)esp_reset_reason();
+  bool known = rstMagic == RST_MAGIC && e.reason != ESP_RST_POWERON;
+  e.up = known ? rstUpSec : 0; e.mv = known && rstMv < 6000 ? (uint16_t)rstMv : 0;
+  rstMagic = RST_MAGIC; rstUpSec = 0; rstMv = 0;
+  size_t got = prefs.getBytesLength("rstLog");
+  if (got && got % sizeof(RstEntry) == 0 && got <= sizeof(rstLog)) { prefs.getBytes("rstLog", rstLog, got); rstN = got / sizeof(RstEntry); }
+  rstBad = prefs.getUInt("rstBad", 0);
+  if (rstN == 8) { memmove(rstLog, rstLog + 1, 7 * sizeof(RstEntry)); rstN = 7; }
+  rstLog[rstN++] = e;
+  prefs.putBytes("rstLog", rstLog, rstN * sizeof(RstEntry));
+  if (rstUnexpected(e.reason)) prefs.putUInt("rstBad", ++rstBad);
+}
+void restartLogTick(uint32_t now) {           // from loop: how long it has been running, and the battery
+  rstUpSec = now / 1000;
+  if (!wiredModel && battV > 2.0f && battV < 6.0f) rstMv = (uint32_t)(battV * 1000 + 0.5f);
+}
+String restartSummary() {                     // one line for "info" and the Workshop
+  if (!rstN) return "none recorded";
+  String s = String(rstBad) + " unexpected; last start: " + rstLine(rstN - 1);
+  for (int i = rstN - 1; i >= 0; i--) if (rstUnexpected(rstLog[i].reason)) {
+    if (i != rstN - 1) { s += "; last fault: "; s += rstLine(i); }
+    break;
+  }
+  return s;
+}
+void restartLogPrint() {
+  Serial.printf("Restarts: %lu unexpected since cleared. Newest last:\n", (unsigned long)rstBad);
+  for (int i = 0; i < rstN; i++) Serial.printf("  %s%s\n", rstLine(i).c_str(), rstUnexpected(rstLog[i].reason) ? "  <- unexpected" : "");
+}
+
 void handleSerial() {
   if (!Serial.available()) return;
   String s = Serial.readStringUntil('\n'); s.trim();
@@ -12819,87 +12900,6 @@ bool storageIsErased() {
   return true;
 }
 
-
-// ---- Restart log: why the meter last restarted, so a fault can be told apart (power dip, crash, freeze) ----
-// RTC memory survives a crash, a watchdog and (usually) a power dip, but not switching off: on each start we can tell how
-// long the meter had been running and what the battery read just before. The last 8 starts are kept in prefs ("rstLog").
-#include "esp_system.h"
-RTC_NOINIT_ATTR uint32_t rstMagic, rstUpSec, rstMv;
-const uint32_t RST_MAGIC = 0x50535231;        // "PSR1"
-struct RstEntry { uint8_t reason; uint8_t pad; uint16_t mv; uint32_t up; };   // up = seconds running before it; 0 = unknown
-RstEntry rstLog[8]; uint8_t rstN = 0; uint32_t rstBad = 0;
-bool rstUnexpected(uint8_t r) {
-  return r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT || r == ESP_RST_BROWNOUT
-#ifdef ESP_RST_PWR_GLITCH
-      || r == ESP_RST_PWR_GLITCH
-#endif
-#ifdef ESP_RST_CPU_LOCKUP
-      || r == ESP_RST_CPU_LOCKUP
-#endif
-      ;
-}
-const char* rstName(uint8_t r) {
-  switch (r) {
-    case ESP_RST_POWERON: return "switched on";
-    case ESP_RST_SW: return "restarted itself (update or setting)";
-    case ESP_RST_PANIC: return "crash";
-    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "froze (watchdog)";
-    case ESP_RST_BROWNOUT: return "power dip (brownout)";
-    case ESP_RST_DEEPSLEEP: return "woke from sleep";
-    case ESP_RST_EXT: return "reset pin";
-#ifdef ESP_RST_USB
-    case ESP_RST_USB: return "reset over USB";
-#endif
-#ifdef ESP_RST_PWR_GLITCH
-    case ESP_RST_PWR_GLITCH: return "power glitch";
-#endif
-    default: return "other";
-  }
-}
-String rstAgo(uint32_t up) {
-  if (!up) return "";
-  char b[32];
-  if (up < 120) snprintf(b, sizeof(b), " after %lu s", (unsigned long)up);
-  else if (up < 7200) snprintf(b, sizeof(b), " after %lu min", (unsigned long)(up / 60));
-  else snprintf(b, sizeof(b), " after %lu h", (unsigned long)(up / 3600));
-  return b;
-}
-String rstLine(int i) {                       // index into rstLog (no struct in the signature: Arduino's prototypes come first)
-  const RstEntry& e = rstLog[i];
-  String s = rstName(e.reason); s += rstAgo(e.up);
-  if (e.mv) { char b[24]; snprintf(b, sizeof(b), ", battery %.2f V", e.mv / 1000.0f); s += b; }
-  return s;
-}
-void restartLogStart() {                      // once, at the very start of setup (after prefs.begin)
-  RstEntry e = {}; e.reason = (uint8_t)esp_reset_reason();
-  bool known = rstMagic == RST_MAGIC && e.reason != ESP_RST_POWERON;
-  e.up = known ? rstUpSec : 0; e.mv = known && rstMv < 6000 ? (uint16_t)rstMv : 0;
-  rstMagic = RST_MAGIC; rstUpSec = 0; rstMv = 0;
-  size_t got = prefs.getBytesLength("rstLog");
-  if (got && got % sizeof(RstEntry) == 0 && got <= sizeof(rstLog)) { prefs.getBytes("rstLog", rstLog, got); rstN = got / sizeof(RstEntry); }
-  rstBad = prefs.getUInt("rstBad", 0);
-  if (rstN == 8) { memmove(rstLog, rstLog + 1, 7 * sizeof(RstEntry)); rstN = 7; }
-  rstLog[rstN++] = e;
-  prefs.putBytes("rstLog", rstLog, rstN * sizeof(RstEntry));
-  if (rstUnexpected(e.reason)) prefs.putUInt("rstBad", ++rstBad);
-}
-void restartLogTick(uint32_t now) {           // from loop: how long it has been running, and the battery
-  rstUpSec = now / 1000;
-  if (!wiredModel && battV > 2.0f && battV < 6.0f) rstMv = (uint32_t)(battV * 1000 + 0.5f);
-}
-String restartSummary() {                     // one line for "info" and the Workshop
-  if (!rstN) return "none recorded";
-  String s = String(rstBad) + " unexpected; last start: " + rstLine(rstN - 1);
-  for (int i = rstN - 1; i >= 0; i--) if (rstUnexpected(rstLog[i].reason)) {
-    if (i != rstN - 1) { s += "; last fault: "; s += rstLine(i); }
-    break;
-  }
-  return s;
-}
-void restartLogPrint() {
-  Serial.printf("Restarts: %lu unexpected since cleared. Newest last:\n", (unsigned long)rstBad);
-  for (int i = 0; i < rstN; i++) Serial.printf("  %s%s\n", rstLine(i).c_str(), rstUnexpected(rstLog[i].reason) ? "  <- unexpected" : "");
-}
 
 void setup() {
   setCpuFrequencyMhz(160);                 // plenty for the meter, and easier on the battery than 240
