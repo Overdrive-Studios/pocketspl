@@ -1,3 +1,4 @@
+v2.1.14 - Keeps a restart log: why the meter last restarted (power dip, crash or freeze), how long it had run and the battery voltage. Shown in the Workshop when plugged in.
 v2.1.13 - Factory reset from the Workshop over USB, keeping calibration, serial and licences. Battery meters on venue Wi-Fi let the radio rest between messages again.
 v2.1.12 - Joins more Wi-Fi networks and phone hotspots, shows Updating during USB updates, and add-on licences can be revoked in the Workshop.
 v2.1.11 - Phone-page updates install only Workshop-approved software, on every model.

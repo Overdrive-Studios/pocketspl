@@ -170,7 +170,7 @@
 #ifdef POCKETSPL_INTEGRATED
 #define FW_VERSION "2.2.1"                 // software (firmware) version: change this for every release
 #else
-#define FW_VERSION "2.1.13"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.1.14"                 // software (firmware) version: change this for every release
 #endif
 #define MODEL_NO   "PS-1"                  // model number: only change it for a new model with different hardware
 const char FW_TAG[] = "POCKETSPL-FW " MODEL_NO " " FW_VERSION;   // marks this file as PocketSPL software for this model
