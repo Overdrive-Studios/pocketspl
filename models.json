@@ -7,7 +7,7 @@
     "legacy4": {"description":"Personal 4 MB recovery","setting":"USB recovery only","targets":["recovery4"]}
   },
   "targets": {
-    "meter8":{"board":"ADA5323","max":3342336,"role":"PS-1","flash":"8MB","feed":"latest.json","version":"2.1.13"},
+    "meter8":{"board":"ADA5323","max":3342336,"role":"PS-1","flash":"8MB","feed":"latest.json","version":"2.1.14"},
     "sign":{"board":"MatrixPortal S3","max":2097152,"role":"SIGN","feed":"sign-latest.json","version":"2.1.16"},
     "integrated-meter":{"board":"ADA5323","max":3342336,"role":"PS-1","flash":"8MB","marker":"M","feed":"ps1s/latest.json","version":"2.2.1"},
     "integrated-display":{"board":"MatrixPortal S3","max":2097152,"role":"SIGN","marker":"S","feed":"ps1s/sign-latest.json","version":"2.2.0"},
