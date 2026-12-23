@@ -315,17 +315,27 @@ static void normalise1k(Biquad* s, int n) {
   s[0].b0 /= g; s[0].b1 /= g; s[0].b2 /= g;
 }
 
+// The treble half of the A and C curves (a double roll-off at 12194 Hz). Turning the textbook formula straight into a
+// digital filter reads up to 0.7 dB high around 8 kHz and 11 dB low at 20 kHz. These numbers were fitted to the curve
+// itself for 48 kHz: within 0.02 dB up to 16 kHz and 0.1 dB at 20 kHz (checked by tests/accuracy.py).
+static_assert(FS == 48000, "trebleRoll() is for 48 kHz only");
+static Biquad trebleRoll() {
+  Biquad q;
+  q.b0 = 0.5008410304f; q.b1 = 0.008259391384f; q.b2 = -0.06264586537f; q.a1 = -0.6733750817f; q.a2 = 0.1198991121f;
+  return q;
+}
+
 Biquad filtA[3], filtC[2], micEq[2];
 
 void designFilters() {
   double w1 = prewarp(20.598997), w2 = prewarp(107.65265);
-  double w3 = prewarp(737.86223), w4 = prewarp(12194.217);
+  double w3 = prewarp(737.86223);
   filtA[0] = bilinear(1, 0, 0, 1, 2 * w1, w1 * w1);
   filtA[1] = bilinear(1, 0, 0, 1, w2 + w3, w2 * w3);
-  filtA[2] = bilinear(0, 0, 1, 1, 2 * w4, w4 * w4);
+  filtA[2] = trebleRoll();
   normalise1k(filtA, 3);
   filtC[0] = bilinear(1, 0, 0, 1, 2 * w1, w1 * w1);
-  filtC[1] = bilinear(0, 0, 1, 1, 2 * w4, w4 * w4);
+  filtC[1] = trebleRoll();
   normalise1k(filtC, 2);
   // ICS-43434 response correction at 48 kHz (from the esp32-i2s-slm project)
   micEq[0].b0 = 1; micEq[0].b1 = 0.96986791463971267f; micEq[0].b2 = 0.23515976355743193f;
@@ -3773,7 +3783,21 @@ void startCal94() {
   Serial.println("Calibrating, keep the 94 dB calibrator on...");
 }
 
-WebServer server(80);
+#include "esp_app_desc.h"
+// Phones often open a spare connection and send nothing on it. The library serves one connection at a time and waits up
+// to 5 seconds for each, so one spare connection froze the readings. Now a silent one is dropped after 0.4 s, but only
+// when somebody else is waiting (browsers simply open another when they need it).
+class MeterServer : public WebServer {
+ public:
+  using WebServer::WebServer;
+  void handleClient() override {
+    if (_currentStatus == HC_WAIT_READ && millis() - _statusChange > 400 && !client().available() && _server.hasClient()) {
+      closeClient(); _currentStatus = HC_NONE;
+    }
+    WebServer::handleClient();
+  }
+};
+MeterServer server(80);
 bool serverStarted = false;
 uint32_t wifiOffAt = 0;
 uint32_t apRestartAt = 0;                 // apply a new WiFi name / password shortly after replying
@@ -5104,6 +5128,10 @@ const char PAGE[] PROGMEM =
 "function graphLive(){ gz.end=null; graphTitle(); }\n"
 "function spanSeg(){ document.querySelectorAll(\"#segSpan button\").forEach(b=>b.classList.toggle(\"on\",Math.abs(+b.dataset.v-gz.span)<1)); }\n"
 
+"// Redraw only when it would look different: as often as the trace moves a third of a pixel (an hour on screen creeps,\n"
+"// 10 seconds rushes), and straight away for a touch, a zoom or a new size. Saves most of the phone's work and battery.\n"
+"function graphDue(c){ const w=c.clientWidth||300, k=[gz.span,gz.end,gz.lo,gz.hi,w,c.clientHeight].join();\n"
+  "if(k===gz.key && Date.now()-(gz.drawnAt||0)<Math.min(250,Math.max(30,gz.span*1000/w/3))) return false; gz.key=k; return true; }\n"
 "function drawGraph(){\n"
   "const c=$(\"graph\"), dpr=window.devicePixelRatio||1, w=c.clientWidth||300, h=c.clientHeight||100, now=Date.now();\n"
   "const bw=Math.round(w*dpr), bh=Math.round(h*dpr); if(c.width!==bw||c.height!==bh){ c.width=bw; c.height=bh; }   // drawn at the real screen size: sharp and never squashed\n"
@@ -5119,7 +5147,8 @@ const char PAGE[] PROGMEM =
   "if(pts.length){ let mn=Infinity,mx=-Infinity; for(const p of pts){ if(p.t<L) continue; if(p.v<mn)mn=p.v; if(p.v>mx)mx=p.v; }\n"
     "if(mn<=mx){ let tl=Math.floor((mn-4)/5)*5, th=Math.ceil((mx+4)/5)*5; if(th-tl<20){ const m=(tl+th)/2; tl=Math.floor((m-10)/5)*5; th=tl+20; }\n"
       "tl=Math.max(10,tl); th=Math.min(140,Math.max(th,tl+20));\n"
-      "gz.autoLo+=(tl-gz.autoLo)*0.1; gz.autoHi+=(th-gz.autoHi)*0.1; } }\n"
+      "const gl=1-Math.exp(-Math.min(1000,now-(gz.drawnAt||0))/160); gz.autoLo+=(tl-gz.autoLo)*gl; gz.autoHi+=(th-gz.autoHi)*gl; } }\n"
+  "gz.drawnAt=now;\n"
   "const lo=gz.lo??gz.autoLo, hi=gz.hi??gz.autoHi, gh=h-pb, y=v=>gh-(Math.max(lo,Math.min(hi,v))-lo)/(hi-lo)*gh;\n"
   "const x=t=>w-(R-t)/span*w;\n"
   "g.font=\"500 12px \"+cvFont(); g.lineWidth=1;\n"
@@ -5144,19 +5173,22 @@ const char PAGE[] PROGMEM =
     "const cols=new Map();\n"
     "for(const p of pts){ const k=Math.floor(p.t/pxMs); const e=cols.get(k); if(!e) cols.set(k,[p.v,p.v,p.v,p.t]); else { if(p.v<e[0])e[0]=p.v; if(p.v>e[1])e[1]=p.v; e[2]=p.v; e[3]=p.t; } }\n"
     "g.lineWidth=1.6; g.lineCap=\"butt\";\n"
-    "let prev=null, prevT=0;\n"
+    "let prev=null, prevT=0, pen=null;   // one stroke per run of the same colour\n"
     "for(const [k,e] of cols){ const xx=x((k+0.5)*pxMs);\n"
       "let a=e[0], b=e[1]; if(prev!==null && e[3]-prevT<2000+pxMs){ if(prev<a)a=prev; if(prev>b)b=prev; }   // join to the column before: one unbroken trace\n"
       "prev=e[2]; prevT=e[3]; if(xx<-2||xx>w+2) continue; const ya=y(a), yb=y(b);\n"
-      "g.strokeStyle=colr(b); g.beginPath(); g.moveTo(xx,Math.max(ya,yb+1.5)); g.lineTo(xx,yb); g.stroke(); }\n"
+      "const cl=colr(b); if(cl!==pen){ if(pen) g.stroke(); pen=cl; g.strokeStyle=cl; g.beginPath(); } g.moveTo(xx,Math.max(ya,yb+1.5)); g.lineTo(xx,yb); }\n"
+    "if(pen) g.stroke();\n"
     "return;\n"
   "}\n"
   "g.lineWidth=2; g.lineJoin=\"round\"; g.lineCap=\"round\";\n"
+  "let pen=null, joined=false;                              // one stroke per run of the same colour\n"
   "for(let i=1;i<pts.length;i++){\n"
-    "const a=pts[i-1], b=pts[i]; if(b.t-a.t>2000) continue;\n"
-    "g.strokeStyle=colr(Math.max(a.v,b.v));\n"
-    "g.beginPath(); g.moveTo(x(a.t), y(a.v)); g.lineTo(x(b.t), y(b.v)); g.stroke();\n"
+    "const a=pts[i-1], b=pts[i]; if(b.t-a.t>2000){ joined=false; continue; }\n"
+    "const cl=colr(Math.max(a.v,b.v)); if(cl!==pen){ if(pen) g.stroke(); pen=cl; g.strokeStyle=cl; g.beginPath(); joined=false; }\n"
+    "if(!joined) g.moveTo(x(a.t), y(a.v)); g.lineTo(x(b.t), y(b.v)); joined=true;\n"
   "}\n"
+  "if(pen) g.stroke();\n"
   "if(gz.span<=10){ g.fillStyle=cv(\"--ink\"); for(const p of pts){ const xx=x(p.t); if(xx<0) continue; g.beginPath(); g.arc(xx,y(p.v),1.8,0,7); g.fill(); } }   // close in: show each reading\n"
 "}\n"
 "(function(){\n"
@@ -5197,7 +5229,7 @@ const char PAGE[] PROGMEM =
   "if(!st || st.warm || st.calst || st.over) return;\n"
   "const now=Date.now();\n"
   "if(Array.isArray(st.fr) && typeof st.fseq===\"number\"){\n"
-    "let n = frSeq ? st.fseq-frSeq : 4; if(n<0||n>st.fr.length) n=Math.min(4,st.fr.length);\n"
+    "let n = frSeq ? st.fseq-frSeq : 4; if(n<0) n=Math.min(4,st.fr.length); else if(n>st.fr.length) n=st.fr.length;   // a slow reply: use the whole second it brought\n"
     "const k=st.fr.length; for(let i=k-n;i<k;i++) hist.push({t:now-(k-1-i)*50, v:st.fr[i]});\n"
     "frSeq=st.fseq;\n"
   "} else hist.push({t:now, v:st.fast});\n"
@@ -5215,7 +5247,7 @@ const char PAGE[] PROGMEM =
   "else { vis.fast+=(st.fast-vis.fast)*k; vis.db+=(st.db-vis.db)*k; vis.peak = st.peak>vis.peak ? st.peak : vis.peak+(st.peak-vis.peak)*k; }\n"
   "drawRing(); drawLadder();\n"
   "if(live && now-vis.numAt>=100){ vis.numAt=now; const big=$(\"db\"), t=f1(vis.db); if(big.textContent!==t) big.textContent=t; big.style.color=col(vis.db); }\n"
-  "const gr=$(\"graph\"); if(gr.offsetParent!==null) drawGraph();\n"
+  "const gr=$(\"graph\"); if(gr.offsetParent!==null && graphDue(gr)) drawGraph();\n"
 "}\n"
 "requestAnimationFrame(frame);\n"
 "\n"
@@ -6627,7 +6659,7 @@ void sendState() {
   bool warm = warmup > 0;
   float fast = snapFastDb();
   String s = "{";
-  s.reserve(2048); // reduce repeated reallocations while constructing state
+  s.reserve(6144);                         // room for the whole reply: past this every added piece copies it all again
   jnum(s, "db", !warm, snapDb());
   jnum(s, "fast", !warm, fast);
   jnum(s, "peak", !warm, peakDb);
@@ -9239,11 +9271,17 @@ void handleStage() { server.sendHeader("Cache-Control", "no-store"); server.send
 
 void startServer() {
   if (!serverStarted) {
-    static const char* hdrs[] = { "X-PSPL", "Sec-Fetch-Site", "Origin", "Referer" }; server.collectHeaders(hdrs, 4);
+    static const char* hdrs[] = { "X-PSPL", "Sec-Fetch-Site", "Origin", "Referer", "If-None-Match" }; server.collectHeaders(hdrs, 5);
     server.on("/", []() {
       String h = server.hostHeader(); h.toLowerCase();
       if (peerN > 0 && (h == "pocketspl.local" || h.startsWith("pocketspl.local:")) && !server.hasArg("meter")) {
         server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html", VENUE); return; }
+      // The phone keeps the page and only asks "still the same?": 0.1 KB instead of 290 KB each time it's opened.
+      // The tag is this build's own fingerprint, so any update brings the new page straight away.
+      static char tag[20] = "";
+      if (!tag[0]) { char sha[17]; esp_app_get_elf_sha256(sha, sizeof(sha)); snprintf(tag, sizeof(tag), "\"%s\"", sha); }
+      server.sendHeader("ETag", tag); server.sendHeader("Cache-Control", "no-cache");
+      if (server.header("If-None-Match").indexOf(tag) >= 0) { server.send(304); return; }
       server.send_P(200, "text/html", PAGE); });
     server.on("/venue", []() { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html", VENUE); });
     server.on("/api/meters", sendMeters);
@@ -9476,7 +9514,7 @@ bool i2sInit() {
   cfg.channel_format = MIC_CHANNEL_FMT;
   cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-  cfg.dma_buf_count = 8;
+  cfg.dma_buf_count = 16;                    // 85 ms of sound: saving the log can hold the chip up for 45 ms or more, and nothing may be missed
   cfg.dma_buf_len = BUF_LEN;
   cfg.use_apll = false;
 
@@ -12130,7 +12168,6 @@ bool adminCmd(const String& s) {             // nonce / auth; true if it was one
 // long the meter had been running and what the battery read just before. The last 8 starts are kept in prefs ("rstLog").
 #include "esp_system.h"
 #include "esp_core_dump.h"
-#include "esp_app_desc.h"
 RTC_NOINIT_ATTR uint32_t rstMagic, rstUpSec, rstMv;
 const uint32_t RST_MAGIC = 0x50535231;        // "PSR1"
 struct RstEntry { uint8_t reason; uint8_t pad; uint16_t mv; uint32_t up; };   // up = seconds running before it; 0 = unknown

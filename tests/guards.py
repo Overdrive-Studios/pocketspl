@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined,address", "-x", "c++", "-", "-o", exe], input=code, text=True, check=True)
     subprocess.run([exe], check=True)
 # every state-changing address uses the check, and the headers it needs are collected
-assert '"Origin", "Referer" }; server.collectHeaders(hdrs, 4);' in m
+assert '"Origin", "Referer", "If-None-Match" }; server.collectHeaders(hdrs, 5);' in m
 for name in ("handleSet", "handleJoin", "handleNet", "handleTime", "handleScan", "handleLogName", "handleLogoDel", "removeSign", "submitSignCode", "handleSignKey"):
     assert "rejectCrossSite()" in fn("void %s() {" % name), name
 for src in (m, Path("firmware/PocketSPL-Sign/PocketSPL-Sign.ino").read_text()):
