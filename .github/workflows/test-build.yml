@@ -40,6 +40,8 @@ jobs:
           arduino-cli compile --fqbn esp32:esp32:adafruit_feather_esp32s3 --build-property build.partitions=min_spiffs \
             --build-property upload.maximum_size=1966080 --output-dir out4 firmware/PocketSPL 2>&1 | tee build4.log
           test -f out4/PocketSPL.ino.bin
+      - name: Run the whole meter program in the simulator
+        run: bash tests/sim/run.sh 80
       - name: Build the stage sign
         run: |
           set -o pipefail

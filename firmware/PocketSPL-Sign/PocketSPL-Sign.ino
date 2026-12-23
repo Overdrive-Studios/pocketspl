@@ -1061,7 +1061,7 @@ void reportWorker(void*) {
     h.setReuse(false);h.setConnectTimeout(500);h.setTimeout(800);
     if(!h.begin(client,IPAddress(report.ip).toString(),80,"/api/builtin"))continue;
     h.addHeader("Content-Type","application/x-www-form-urlencoded");
-    const int code=h.POST(String("link=")+report.token+"&sn="+report.sn+"&v=" SIGN_VERSION "&k="+report.key);
+    const int code=h.POST(String("link=")+report.token+"&sn="+report.sn+"&v=" SIGN_VERSION "&k="+report.key+"&job="+report.job);   // job: which WiFi details it joined with, so the meter can confirm them without a return wire
     h.end();
     if(code!=200 || !report.approved || millis()-checked<backoff)continue;
     checked=millis();backoff=300000;
@@ -1218,6 +1218,9 @@ void loop() {
 #else
   if (!updating) { buttons(); serialIn(); }
 #endif
+  if (testMode && now - testFrom > 600000) {                   // left on, or a stuck button at start: back to work after 10 min
+    testMode = testUsb = false; upSince = 0; downWas = digitalRead(BTN_DOWN) == LOW; Serial.println("Test picture off.");
+  }
   if (testMode) { if (now - lastPaint > 100) { lastPaint = now; drawTest(now); } delay(2); return; }
   if (setupMode) {
     if (!apReady) {
@@ -1226,12 +1229,20 @@ void loop() {
       delay(2); return;
     }
     dns.processNextRequest(); web.handleClient();
+    static uint32_t alone = 0;                    // setup opened by accident: nobody joined for 10 min, so back to the saved WiFi
+    if (!alone || WiFi.softAPgetStationNum() > 0) alone = now ? now : 1;
+    if ((wSsid.length() || productLocked) && now - alone > 600000) ESP.restart();
     if (now - lastPaint > 500) { lastPaint = now; matrix.fillScreen(0); textLines("WIFI SETUP", "JOIN WIFI", AP_NAME, cWhite()); matrix.show(); }
     delay(2); return;
   }
   if(pairOpen){servicePair();delay(2);return;}
   web.handleClient();
   if (updating) { if (millis() - updAt > 30000) { Update.abort(); closePhoneHash(); updating = updOk = false; } delay(1); return; }   // no polling while an update comes in
+  {                                              // the WiFi library gives up for good after some refusals: start over every 2 min
+    static uint32_t offAt = 0;
+    if (WiFi.status() == WL_CONNECTED || !wSsid.length()) offAt = now;
+    else if (now - offAt >= 120000) { offAt = now; WiFi.disconnect(false, false); WiFi.begin(wSsid.c_str(), wPass.length() ? wPass.c_str() : nullptr); }
+  }
   if (productLocked) { displayLink();delay(2);return; }
   if (WiFi.status() != WL_CONNECTED) {
     if (show != S_WIFI) { show = S_WIFI; held = -1; }

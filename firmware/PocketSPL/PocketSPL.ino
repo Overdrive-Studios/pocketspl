@@ -3555,6 +3555,7 @@ uint32_t lastActivity = 0, ssAssertAt = 0;
 extern bool lastFrameOk;
 // puts the display in the state wanted; sends the commands again every few seconds so a missed one can't stick
 uint32_t screenOnAt = 0;                   // screen coming back: switched on once a fresh picture is in
+void showNow();                              // the picture just sent must be seen: wakes a sleeping screen
 void screenAfterPush() { if (!oledReady || signMeter) return; if (screenOnAt) { oled.sendCommand(0xAF); screenOnAt = 0; } }
 void applyScreen(bool off, bool dim, uint32_t now, bool force) { if (!oledReady || signMeter) return;
   bool resend = force || (int32_t)(now - ssAssertAt) > 3000;
@@ -3572,6 +3573,11 @@ void wake(uint32_t now) {
   lastActivity = now;
   if (standby) standbyShowUntil = now + 8000;     // standby: show when it comes on next
   if (dimmed || screenOff || screenDim) { dimmed = false; applyScreen(false, false, now, true); }
+}
+
+void showNow() {
+  lastActivity = millis(); dimmed = false;
+  applyScreen(false, false, lastActivity, true); screenAfterPush();
 }
 
 int pollButton(Button& b) {
@@ -9535,6 +9541,11 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       }
     }
   } else if (netMode == NET_STA) {
+    static uint32_t againAt = 0;
+    if (up || !staLostAt) againAt = now;
+    else if (now - againAt >= 300000 && WiFi.softAPgetStationNum() == 0) {   // the WiFi library gives up for good after some refusals: ask again every 5 min
+      againAt = now; WiFi.reconnect();
+    }
     if (!up) {
       if (!staLostAt) staLostAt = now;
       if (!apOn && now - staLostAt > NET_LOST_MS && now - lastApAttempt >= 5000) {    // network gone: open the meter's own as well
@@ -11739,8 +11750,10 @@ void clGig(uint32_t now) {
   clHeader(now);
   if (limOn && !limOverride && venAct >= 0 && venAct < venCount && venues[venAct].db == limDb && venues[venAct].win == limWin
       && venues[venAct].w == limW && venues[venAct].gap == limGap) {   // a venue is in use as saved: its name, cut to fit
-    char vn[12]; strlcpy(vn, venues[venAct].name, sizeof(vn));
+    char vn[VEN_NAME]; strlcpy(vn, venues[venAct].name, sizeof(vn));
     for (char* c = vn; *c; c++) *c = toupper((unsigned char)*c);
+    const int room = have && !rollFull(k) ? 100 - textW(FT9, "so far") : 104;
+    while (vn[0] && textW(FT9, vn) > room) vn[strlen(vn) - 1] = 0;
     textAA(FT9, vn, 12, 34, CL_TEXT2);
   } else {
     snprintf(buf, sizeof(buf), "L%ceq  %s", w == W_A ? 'A' : w == W_C ? 'C' : 'Z', LIM_WIN_NAME[k]);
@@ -11748,8 +11761,11 @@ void clGig(uint32_t now) {
   }
   if (have && !rollFull(k)) textAAr(FT9, "so far", 116, 34, CL_TEXT3);
 
+  if (micFaulty()) textAAc(FT17, "Mic fault", 64, 64, CL_OVER);   // the averages stand still without a mic: don't show an old one as if it were now
+  else {
   if (have) snprintf(buf, sizeof(buf), "%.1f", v); else strcpy(buf, "---");
   textAAc(FT46, buf, 64, 73, have ? (limOn && limState == 2 ? CL_OVER : CL_TEXT) : CL_TEXT3);
+  }
 
   if (limOn) {                               // bar from limit-20 to limit+5, white tick at the limit
     float lo = limDb - 20, hi = limDb + 5;
@@ -11904,7 +11920,7 @@ void powerOff(const char* l1, const char* l2, const char* hint) {
     textCentered(hint, 64, 100);
   }
   saveCurrentLog(true);                     // keep the last few seconds and any new marker
-  pushCanvas(); delay(3000);
+  pushCanvas(); showNow(); delay(3000);
   if (oledReady && !signMeter) oled.enableDisplay(false);
   if (wifiOn) wifiStop();
   esp_deep_sleep_start();   // stays off until the power switch is turned off and on
@@ -12191,8 +12207,7 @@ void showUsbUpdating() {
   textCentered("Don't unplug", 64, 78);
   canvas.setTextColor(C_DIM);
   textCentered("Restarts by itself", 64, 98);
-  pushCanvas();
-  applyScreen(false, false, now, true); screenAfterPush();
+  pushCanvas(); showNow();
 }
 bool adminOk() { return adminUntil && (int32_t)(adminUntil - millis()) > 0; }
 bool needsAdmin(const String& s) {
@@ -12556,7 +12571,7 @@ void drawGig(uint32_t now) {
   snprintf(buf, sizeof(buf), "L%ceq %s", w == W_A ? 'A' : w == W_C ? 'C' : 'Z', LIM_WIN_NAME[k]);
   canvas.setCursor(4, 25); canvas.print(buf);
   if (have && !rollFull(k)) textRight("so far", 124, 25);
-  if (have) snprintf(buf, sizeof(buf), "%.1f", v); else strcpy(buf, "---");
+  if (have && !micFaulty()) snprintf(buf, sizeof(buf), "%.1f", v); else strcpy(buf, "---");
   if (theme == TH_CLEAN) drawReadout(buf, have ? col : C_DIM, 64, 68, true);
   else drawReadout(buf, colourBg ? C_TEXT : col, 124, theme == TH_BOLD ? 74 : 70, false);
   if (colourBg) col = C_TEXT;                    // the limit bar draws white on the colour
@@ -12755,7 +12770,7 @@ String updToVer;                            // version being installed (sent by 
 void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colour) {
   if (theme == TH_CLEAN) {
     clUpdateScreen(big, small, pct, colour, updToVer.c_str());
-    pushCanvas();
+    pushCanvas(); showNow();
     setBrightness(brightness);
     return;
   }
@@ -12776,7 +12791,7 @@ void drawUpdateScreen(const char* big, const char* small, int pct, uint16_t colo
     canvas.setFont(L.label); canvas.setTextColor(C_TEXT); textCentered(b, 64, 92);
   }
   canvas.setFont(L.small); canvas.setTextColor(C_DIM); textCentered(small, 64, 106);
-  pushCanvas();
+  pushCanvas(); showNow();
   setBrightness(brightness);
 }
 
@@ -13322,7 +13337,7 @@ void loop() {
   uint32_t now = millis();
   handleSerial();
   ensurePluginTasks();
-  if (logoShowReq) { logoShowReq = false; showStartLogo(); lastFrameOk = false; }   // phone asked to see the logo
+  if (logoShowReq) { logoShowReq = false; if (!signMeter) showNow(); showStartLogo(); lastFrameOk = false; }   // phone asked to see the logo
   if (wifiOn) { inServer = true; server.handleClient(); inServer = false; netService(millis()); peerScan(millis()); }
   if (wifiOn && wifiAutoMin && !wiredModel && netMode == NET_AP && (int32_t)(millis() - lastAppAt) > (int32_t)(wifiAutoMin * 60000UL)) {   // millis(), not now: a request in this loop can be newer than now   // no app for a while: save battery
     wifiStop(); toast("WiFi off", "Hold 3 s to turn on", 3000);   // not saved: WiFi is back on after a restart
