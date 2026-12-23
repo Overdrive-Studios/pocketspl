@@ -247,6 +247,7 @@ struct Radio {
   bool connected=false;
   int status(){return connected;}
   void disconnect(){connected=false;}
+  int again=0,phones=0; void reconnect(){++again;} int softAPgetStationNum(){return phones;}
   bool autoRe=true;
   void setAutoReconnect(bool on){autoRe=on;}
   bool sleepOn=true;
@@ -295,6 +296,9 @@ int main(){
   advance(1);assert(!apOn);
   WiFi.connected=false;
   advance(1);advance(NET_LOST_MS+1);assert(apOn);
+  WiFi.connected=true;advance(1);advance(AP_LINGER_MS);assert(!apOn);
+  WiFi.connected=false; for(int i=0;i<1000;i++)advance(1000); assert(WiFi.again==3);              // gone for good: asked again every 5 min
+  WiFi.phones=1; for(int i=0;i<1000;i++)advance(1000); assert(WiFi.again==3); WiFi.phones=0;     // not while a phone is on its own WiFi
   WiFi.connected=true;advance(1);advance(AP_LINGER_MS);assert(!apOn);
   printf("%s AP retry, WPA2-only retry, phone join timeout, not-found, reconnect and linger passed\n",BOARD_FLASH);
 }
