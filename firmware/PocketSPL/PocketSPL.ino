@@ -12091,6 +12091,8 @@ bool adminCmd(const String& s) {             // nonce / auth; true if it was one
 // RTC memory survives a crash, a watchdog and (usually) a power dip, but not switching off: on each start we can tell how
 // long the meter had been running and what the battery read just before. The last 8 starts are kept in prefs ("rstLog").
 #include "esp_system.h"
+#include "esp_core_dump.h"
+#include "esp_app_desc.h"
 RTC_NOINIT_ATTR uint32_t rstMagic, rstUpSec, rstMv;
 const uint32_t RST_MAGIC = 0x50535231;        // "PSR1"
 struct RstEntry { uint8_t reason; uint8_t pad; uint16_t mv; uint32_t up; };   // up = seconds running before it; 0 = unknown
@@ -12137,6 +12139,34 @@ String rstLine(int i) {                       // index into rstLog (no struct in
   if (e.mv) { char b[24]; snprintf(b, sizeof(b), ", battery %.2f V", e.mv / 1000.0f); s += b; }
   return s;
 }
+// A crash or freeze is also saved by the chip itself, in its own part of the memory (64 KB, "coredump"). That area survives
+// switching off and updates, so it can hold a crash from an older version too. A power dip leaves nothing there.
+String crashShort = "", crashFull = "";
+void crashRead() {                            // once at start: reads what was saved, never changes it
+  crashShort = "none saved"; crashFull = "Saved crash: none";
+  const esp_partition_t* p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+  if (!p) { crashShort = "no crash area on this board"; crashFull = "Saved crash: this board has no crash area"; return; }
+  uint32_t head = 0xFFFFFFFF;
+  if (esp_partition_read(p, 0, &head, sizeof(head)) != ESP_OK) { crashShort = "could not be read"; crashFull = "Saved crash: could not be read"; return; }
+  if (head == 0xFFFFFFFF || head == 0) return;   // blank: nothing was ever saved (or it was cleared)
+  esp_core_dump_summary_t* c = (esp_core_dump_summary_t*)calloc(1, sizeof(esp_core_dump_summary_t));
+  if (!c || esp_core_dump_image_check() != ESP_OK || esp_core_dump_get_summary(c) != ESP_OK) {
+    free(c); crashShort = "damaged"; crashFull = "Saved crash: there is one, but it is damaged"; return;
+  }
+  char why[120] = "", b[80]; esp_core_dump_get_panic_reason(why, sizeof(why));
+  char task[17]; memcpy(task, c->exc_task, 16); task[16] = 0;
+  char sha[17]; strlcpy(sha, (const char*)c->app_elf_sha256, sizeof(sha));
+  char mine[17]; esp_app_get_elf_sha256(mine, sizeof(mine));
+  size_t cmp = min(strlen(sha), strlen(mine)); bool same = cmp && !strncmp(sha, mine, cmp);
+  snprintf(b, sizeof(b), "in \"%s\" at %08lx cause %lu", task, (unsigned long)c->exc_pc, (unsigned long)c->ex_info.exc_cause);
+  crashShort = b; crashShort += same ? " (this version)" : " (another version)";
+  crashFull = "Saved crash: "; crashFull += b; crashFull += same ? ", this version" : ", another version"; crashFull += ", build "; crashFull += sha;
+  if (why[0]) { crashFull += "\n  Reason: "; crashFull += why; }
+  crashFull += "\n  Trace:";
+  for (uint32_t i = 0; i < c->exc_bt_info.depth && i < 16; i++) { snprintf(b, sizeof(b), " %08lx", (unsigned long)c->exc_bt_info.bt[i]); crashFull += b; }
+  if (c->exc_bt_info.corrupted) crashFull += " (incomplete)";
+  free(c);
+}
 void restartLogStart() {                      // once, at the very start of setup (after prefs.begin)
   RstEntry e = {}; e.reason = (uint8_t)esp_reset_reason();
   bool known = rstMagic == RST_MAGIC && e.reason != ESP_RST_POWERON;
@@ -12149,6 +12179,7 @@ void restartLogStart() {                      // once, at the very start of setu
   rstLog[rstN++] = e;
   prefs.putBytes("rstLog", rstLog, rstN * sizeof(RstEntry));
   if (rstUnexpected(e.reason)) prefs.putUInt("rstBad", ++rstBad);
+  crashRead();
 }
 void restartLogTick(uint32_t now) {           // from loop: how long it has been running, and the battery
   rstUpSec = now / 1000;
@@ -12161,11 +12192,13 @@ String restartSummary() {                     // one line for "info" and the Wor
     if (i != rstN - 1) { s += "; last fault: "; s += rstLine(i); }
     break;
   }
+  s += "; saved crash: "; s += crashShort;
   return s;
 }
 void restartLogPrint() {
   Serial.printf("Restarts: %lu unexpected since cleared. Newest last:\n", (unsigned long)rstBad);
   for (int i = 0; i < rstN; i++) Serial.printf("  %s%s\n", rstLine(i).c_str(), rstUnexpected(rstLog[i].reason) ? "  <- unexpected" : "");
+  Serial.println(crashFull);
 }
 
 void handleSerial() {
@@ -12180,7 +12213,8 @@ void handleSerial() {
   }
   if (s == "test") { productionCheck(); return; }
   if (s == "restarts") { restartLogPrint(); return; }
-  if (s == "restarts clear") { rstN = 0; rstBad = 0; prefs.remove("rstLog"); prefs.putUInt("rstBad", 0); Serial.println("Restart log cleared"); return; }
+  if (s == "restarts clear") { rstN = 0; rstBad = 0; prefs.remove("rstLog"); prefs.putUInt("rstBad", 0);
+    esp_core_dump_image_erase(); crashRead(); Serial.println("Restart log cleared"); return; }
   if (s == "info") {
 #ifdef POCKETSPL_INTEGRATED
     Serial.println("Firmware family PS-1S");
