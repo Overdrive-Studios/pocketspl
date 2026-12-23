@@ -14,9 +14,9 @@ assert docs, 'no page found'
 open(sys.argv[2],'wb').write(max(docs,key=len))
 PY
 }
-for t in mobile code-ui sign-update; do echo "== $t (standard)"; node "tests/$t.cjs" "$std"; done
+for t in mobile code-ui sign-update phone-truth; do echo "== $t (standard)"; node "tests/$t.cjs" "$std"; done
 if [ -n "$int" ]; then
   page "$int" "$d/int.html"
-  for t in mobile code-ui sign-update; do echo "== $t (PS-1S)"; node "tests/$t.cjs" "$int"; done
+  for t in mobile code-ui sign-update phone-truth; do echo "== $t (PS-1S)"; node "tests/$t.cjs" "$int"; done
   for t in display-wifi guided-setup; do echo "== $t (PS-1S only)"; node "tests/$t.cjs" "$d/int.html"; done
 fi

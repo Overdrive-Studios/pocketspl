@@ -45,8 +45,7 @@
     - Rolling LAeq over the last 1, 5 and 15 minutes (also in dB C)
     - Limit alarm: default 100 dB(A) LAeq over 15 min (WHO safe listening venues). Amber border when within 3 dB, red when over.
     - Gig log: every minute LAeq, LCeq, LAFmax and LCpeak, up to 24 hours, with markers.
-      Download it from the phone as a spreadsheet (CSV). The log lives in memory: download it
-      before you switch the meter off.
+      It's saved in the meter every minute and kept after switching off. Download it from the phone as a spreadsheet (CSV).
     - Hearing dose: % of the Australian workplace daily limit (85 dB(A) over 8 hours).
     - Screen saver: turns the screen off (or dims it) after a while with no button press. Any press
       brings it back (that press does nothing else). Phone: Settings > General > Screen saver.
@@ -235,7 +234,7 @@ bool autoUpd = false; String autoLast;      // automatic updates (see "Automatic
 volatile bool autoSignOk = false; uint32_t autoSignAt = 0;   // the stage signs may update now (told to them in /api/live)
 String alTopic, alLast;                     // ntfy topic, result of the last send
 int alHold = 5, alRep = 30;                 // minutes over before the first alert / minutes between repeats
-uint32_t alOverSince = 0, alLastAt = 0; bool alAlerted = false;
+uint32_t alUnderSince = 0, alOverSince = 0, alLastAt = 0; bool alAlerted = false;
 volatile int alResult = 0;                  // set by the sending task: HTTP status, or <0 = failed
 std::atomic<bool> alBusy{false};  // publishes alResult from the alert task
 bool netOnline();
@@ -3320,6 +3319,7 @@ float calOffset = DEFAULT_CAL_OFFSET;
 int amberFrom = DEFAULT_AMBER, redFrom = DEFAULT_RED;
 uint8_t brightness = DEFAULT_BRIGHTNESS;
 bool wifiOn = true;
+bool wifiKeep = true;            // what the owner chose (saved). Turning itself off to save the battery doesn't change it
 uint8_t wifiAutoMin = 10;       // WiFi turns itself off after this many minutes with no phone app open (0 = never)
 uint32_t lastAppAt = 0;         // when the phone app last asked the meter for anything (or WiFi came on)
 // gig mode settings
@@ -3417,7 +3417,7 @@ bool micFaulty() { uint32_t c = micFlatSince; return audioInitFailed || audioStr
 enum CalState { CAL_IDLE, CAL_SETTLE, CAL_MEASURE };
 volatile int calState = CAL_IDLE;
 uint32_t calT0 = 0;
-double calSum = 0; uint64_t calN = 0;
+double calSum = 0, calA = 0, calZ = 0; uint64_t calN = 0; float calLo = 0, calHi = 0;
 int32_t i2sBuf[BUF_LEN];
 
 // Snapshot the UI and the phone read (copied under the lock)
@@ -3757,7 +3757,7 @@ void venueUse(int i) {                         // the alarm takes this venue's s
 void savePrefs() {
   prefs.putUChar("w", wMode); prefs.putUChar("r", rMode); prefs.putFloat("cal", calOffset);
   prefs.putUChar("amb", amberFrom); prefs.putUChar("red", redFrom);
-  prefs.putUChar("bri", brightness); prefs.putBool("wifi", wifiOn); prefs.putUChar("wofm", wifiAutoMin);
+  prefs.putUChar("bri", brightness); prefs.putBool("wifi", wifiKeep); prefs.putUChar("wofm", wifiAutoMin);
   prefs.putBool("limOn", limOverride ? baseLimOn : limOn); prefs.putUChar("limDb", limOverride ? baseLimDb : limDb); prefs.putUChar("limWin", limWin); prefs.putUChar("limW", limW); prefs.putUChar("limGap", limGap);
   prefs.putBool("ssOn", ssOn); prefs.putUShort("ssSecs", ssSecs); prefs.putUChar("ssMode", ssMode); prefs.putUChar("ssWk", ssWake);
   prefs.putUChar("theme", theme);
@@ -3774,6 +3774,13 @@ void setResponse(int r) {
 static bool usbMeasuring, usbReady;
 static float usbOffset;
 #endif
+// Is this a calibrator (one steady 1 kHz tone at about 94 dB) or just the room? A and Z read the same at 1 kHz and differ for
+// almost anything else, and a tone doesn't move. Without this, a loud room was accepted as "94 dB" and spoiled the calibration.
+const float CAL_MAX_OFF = 10;                // the mic is within 1 dB from the factory: more than this isn't a 94 dB tone
+bool calToneOk(float off, double a, double z, float lo, float hi) {
+  if (!(fabsf(off) <= CAL_MAX_OFF) || !(a > 0) || !(z > 0) || !(lo > 0)) return false;
+  return fabs(10 * log10(a / z)) <= 1.0 && 10 * log10(hi / lo) <= 2.0;
+}
 void startCal94() {
   if (calState != CAL_IDLE) { Serial.println("Calibration failed: one is already running"); return; }
 #ifdef POCKETSPL_INTEGRATED
@@ -5042,7 +5049,7 @@ const char PAGE[] PROGMEM =
   "if(st&&st.lim&&st.lim.on){ g.setLineDash([8,8]); g.strokeStyle=cv(\"--red\"); g.beginPath(); g.moveTo(X0,y(st.lim.db)); g.lineTo(w,y(st.lim.db)); g.stroke(); g.setLineDash([]); }\n"
   "g.lineWidth=4; g.lineJoin=\"round\";\n"
   "for(let i=1;i<n;i++){ if(pts[i-1]==null||pts[i]==null) continue; const a=pts[i-1]/10, b=pts[i]/10;   // no reading: a gap\n"
-    "g.strokeStyle=st&&st.lim&&st.lim.on?(b>=st.lim.db?cv(\"--red\"):b>=st.lim.db-3?cv(\"--amber\"):cv(\"--green\")):(b>=st.red?cv(\"--red\"):b>=st.amber?cv(\"--amber\"):cv(\"--green\"));\n"
+    "g.strokeStyle=st&&st.lim&&st.lim.on?(b>=st.lim.db?cv(\"--red\"):b>=st.lim.db-(st.lim.gap||3)?cv(\"--amber\"):cv(\"--green\")):(b>=st.red?cv(\"--red\"):b>=st.amber?cv(\"--amber\"):cv(\"--green\"));\n"
     "g.beginPath(); g.moveTo(x(i-1),y(a)); g.lineTo(x(i),y(b)); g.stroke(); }\n"
   "if(live){ const v=pts[n-1]/10; g.fillStyle=cv(\"--ink\"); g.beginPath(); g.arc(x(n-1),y(v),7,0,7); g.fill(); }\n"
   "g.fillStyle=cv(\"--ink\"); g.font=\"500 28px \"+cvFont();\n"
@@ -5285,9 +5292,9 @@ const char PAGE[] PROGMEM =
 
   "try{\n"
     "const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),4000);\n"
-    "const r=await fetch(path,{cache:\"no-store\",signal:ctl.signal,...(body?{method:\"POST\",headers:{\"Content-Type\":\"application/x-www-form-urlencoded\"},body}:{})}); clearTimeout(t);\n"
-    "if(!r.ok) throw 0;\n"
-    "st=await r.json(); ok=true; if(Date.now()-lastOk>3000) setTimeout(loadMeterHist,300); lastOk=Date.now();   // just connected: fill the graph from the meter\n"
+    "const r=await fetch(path,{cache:\"no-store\",signal:ctl.signal,...(body?{method:\"POST\",headers:{\"Content-Type\":\"application/x-www-form-urlencoded\"},body}:{})});\n"
+    "let j; try{ if(!r.ok) throw 0; j=await r.json(); }finally{ clearTimeout(t); }   // the 4 s covers the whole reply: half a reply used to leave an old reading up as Live\n"
+    "st=j; ok=true; if(Date.now()-lastOk>3000) setTimeout(loadMeterHist,300); lastOk=Date.now();   // just connected: fill the graph from the meter\n"
     "addReadings(); const sl=$(\"spanLong\"); if(sl&&sl.hidden===!!st.h10) sl.hidden=!st.h10; if(st.h10) loadLongHist(); else if(gz.span>3600){ gz.span=3600; gz.lo=gz.hi=null; gz.end=null; graphTitle(); }\n"
     "const cut=Date.now()-3601000; let k=0; while(k<hist.length && hist[k].t<cut) k++; if(k) hist.splice(0,k);   // an hour for the zoomable graph\n"
     "return true;\n"
@@ -5313,7 +5320,7 @@ const char PAGE[] PROGMEM =
 "document.querySelectorAll(\"#segScr button\").forEach(b=>b.onclick=()=>{ const v=b.dataset.v===\"lvl\"?lastResp:+b.dataset.v; set(\"r=\"+v, v===3?\"Meter shows the RTA\":v===4?\"Meter shows the Gig screen\":\"Meter shows the level\"); });\n"
 "$(\"reset\").onclick=()=>{ hist=[]; set(\"reset=1\",\"MAX and Leq reset\"); };\n"
 "$(\"bright\").onchange=e=>set(\"bright=\"+e.target.value,e.target.value==16?\"Brightness: Outdoor\":\"Brightness \"+e.target.value);\n"
-"document.querySelectorAll(\"[data-k]\").forEach(b=>b.onclick=()=>{ if(!st) return; const k=b.dataset.k; const v=stepVal(k,st[k],+b.dataset.d,40,130); set(k+\"=\"+v, (k===\"amber\"?\"Amber\":\"Red\")+\" from \"+v+\" dB\"); });\n"
+"document.querySelectorAll(\"[data-k]\").forEach(b=>b.onclick=()=>{ if(!st) return; const k=b.dataset.k; const v=stepVal(k,st[k],+b.dataset.d,k===\"amber\"?50:51,k===\"amber\"?120:125); set(k+\"=\"+v, (k===\"amber\"?\"Amber\":\"Red\")+\" from \"+v+\" dB\"); });\n"
 "document.querySelectorAll(\"[data-c]\").forEach(b=>b.onclick=()=>{ if(!st||typeof st.cal!==\"number\") return; const v=stepVal(\"cal\",st.cal,+b.dataset.c,-20,20); set(\"cal=\"+v,\"Offset \"+(v>=0?\"+\":\"\")+v.toFixed(1)+\" dB\"); });\n"
 "$(\"cal94\").onclick=()=>{ if(confirm(\"Fit the 94 dB / 1 kHz calibrator over the mic grille, switch it on, then press OK. Takes 7 seconds.\")) set(\"cal94=1\",\"Calibrating…\"); };\n"
 "/* ---- network ---- */\n"
@@ -5628,7 +5635,7 @@ const char PAGE[] PROGMEM =
 "function signMsg(t,bad){ const m=$(\"signMsg\"); m.hidden=!t; m.textContent=t||\"\"; m.style.color=bad?\"var(--red,#e33)\":\"\"; }\n"
 "async function approvalQuery(kind,v,n){\n"
 "  const key=\"ps-approved-\"+SIGN_URL+kind, id=kind===\"s\"?\"vs\":\"v\";\n"
-"  const matches=a=>a&&a[id]===v&&a[\"s\"+kind]===n&&/^[0-9a-f]{64}$/i.test(a[\"h\"+kind])&&/^[a-zA-Z0-9_-]{86}$/.test(a[\"g\"+kind]);\n"
+"  const matches=a=>a&&/^[0-9.]+$/.test(a[id]||\"\")&&(!v||a[id]===v)&&a[\"s\"+kind]===n&&/^[0-9a-f]{64}$/i.test(a[\"h\"+kind])&&/^[a-zA-Z0-9_-]{86}$/.test(a[\"g\"+kind]);\n"
 "  let a;\n"
 "  try{a=JSON.parse(localStorage.getItem(key));}catch(e){}\n"
 "  if(!matches(a)){\n"
@@ -5638,10 +5645,10 @@ const char PAGE[] PROGMEM =
 #else
 "    try{const r=await fetch(\"https://raw.githubusercontent.com/Overdrive-Studios/pocketspl/auto/auto.json\",{cache:\"no-store\",signal:ctl.signal});if(r.ok)a=await r.json();}catch(e){}finally{clearTimeout(timer);}\n"
 #endif
-"    if(!matches(a))throw Error(\"Workshop approval unavailable for this version. Check internet access or wait for approval.\");\n"
+"    if(!matches(a))throw Error(v?\"Workshop approval unavailable for this version. Check internet access or wait for approval.\":\"That file isn't the approved PocketSPL update, or the phone has no internet to check it.\");\n"
 "    try{localStorage.setItem(key,JSON.stringify(a));}catch(e){}\n"
 "  }\n"
-"  return \"&\"+new URLSearchParams({release:v,digest:a[\"h\"+kind],approval:a[\"g\"+kind]});\n"
+"  return \"&\"+new URLSearchParams({release:v||a[id],digest:a[\"h\"+kind],approval:a[\"g\"+kind]});\n"
 "}\n"
 "async function updateSign(g){ if(signBusy||!signInfo) return; const target=st.model===\"PS-1S\"?\"PocketSPL\":g.sn; signBusy=g.sn; signKey=\"\"; renderSigns();\n"
   "try{ signMsg(\"Downloading the update…\");\n"
@@ -5854,7 +5861,7 @@ const char PAGE[] PROGMEM =
 "const dayYmd=dn=>{ const d=new Date(dn*86400000); return d.getUTCFullYear()*10000+(d.getUTCMonth()+1)*100+d.getUTCDate(); };\n"
 "const ymdIso=v=>{ const s=String(v); return s.slice(0,4)+\"-\"+s.slice(4,6)+\"-\"+s.slice(6,8); };\n"
 "const phoneToday=()=>Math.floor((Date.now()-new Date().getTimezoneOffset()*60000)/86400000);\n"
-"const cleanName=t=>(t||\"\").replace(/[;,\"\\\\\\u0000-\\u001f]/g,\"\").slice(0,20);\n"
+"const cleanName=t=>cut20((t||\"\").replace(/[;,\"\\\\\\u0000-\\u001f]/g,\"\"));\n"
 "function schParse(str){ return (str||\"\").split(\";\").filter(Boolean).map(x=>{ const v=x.split(\",\"), d=+v[0];\n"
   "return {d:d>6?-1:d, date:d>6?d:0, on:+v[1], off:+v[2], lim:v.length>3?+v[3]:255, name:v.slice(4).join(\",\")}; }); }\n"
 "function limOpts(sel,cur){ const L=[[255,\"Normal limit\"],[0,\"No limit alarm\"]]; for(let v=75;v<=110;v++) L.push([v,\"Limit \"+v+\" dB\"]);\n"
@@ -5924,8 +5931,9 @@ const char PAGE[] PROGMEM =
   "for(const r of schRows){ if(r.on<0||r.off<0){ toast(\"Fill in every time\"); return; } if(r.on===r.off){ toast(\"On and off can't be the same time\"); return; } if(r.date<0){ toast(\"Pick a date for every dated event\"); return; } }\n"
   "const today=phoneToday(); schRows=schRows.filter(r=>!r.date||ymdDay(r.date)>=today-1);\n"
   "const q=schRows.map(r=>(r.date||r.d)+\",\"+r.on+\",\"+r.off+\",\"+r.lim+\",\"+cleanName(r.name)).join(\";\");\n"
-  "schDirty=false;\n"
-  "await set(\"sch=\"+encodeURIComponent(q)+\"&schon=\"+($(\"schOn\").checked?1:0), \"Schedule saved\"); schShown=null;\n"
+  "if(!await set(\"sch=\"+encodeURIComponent(q)+\"&schon=\"+($(\"schOn\").checked?1:0), null)) return;\n"
+  "if((st.sch||\"\")!==q){ toast(\"The meter didn't accept that schedule. Check the times and names\"); return; }\n"
+  "schDirty=false; schShown=null; toast(\"Schedule saved\"); render();\n"
 "};\n"
 "$(\"schOn\").onchange=()=>set(\"schon=\"+($(\"schOn\").checked?1:0), $(\"schOn\").checked?\"Schedule on\":\"Schedule off\");\n"
 "function renderLock(){\n"
@@ -6008,7 +6016,7 @@ const char PAGE[] PROGMEM =
     "meta.append(b,sm);\n"
     "const acts=document.createElement(\"div\"); acts.className=\"acts\";\n"
     "const dl=document.createElement(\"a\"); dl.className=\"btn small\"; dl.textContent=\"View\"; dl.href=\"/api/oldlog.csv?id=\"+g.id; dl.download=\"PocketSPL-log-\"+g.id+\".csv\";\n"
-    "dl.onclick=e=>{ e.preventDefault(); const P=window.parent!==window&&window.parent.PocketSim; if(P){ toast(\"Simulator: downloads on the real meter\"); return; } gigView(dl.href, csvName(g.t0,g.id,g.name), b.textContent, dl, {id:g.id, when, name:g.name||\"\"}); };\n"
+    "dl.onclick=e=>{ e.preventDefault(); const P=window.parent!==window&&window.parent.PocketSim; if(P){ toast(\"Simulator: downloads on the real meter\"); return; } gigView(dl.href, csvName(g.t0,g.id,g.name), b.textContent, dl, {id:g.id, t0:g.t0, when, name:g.name||\"\"}); };\n"
     "const del=document.createElement(\"button\"); del.className=\"btn small\"; del.textContent=\"Delete\"; del.setAttribute(\"data-lock\",\"\");\n"
     "del.onclick=async()=>{ if(!confirm(\"Delete this saved gig?\")) return;\n"
       "if(window.parent!==window && window.parent.PocketSim){ window.parent.PocketSim.delLog(g.id); }\n"
@@ -6063,7 +6071,7 @@ const char PAGE[] PROGMEM =
   "function chart(cv,mins,amb,red){\n"
     "const dpr=window.devicePixelRatio||1, W=cv.clientWidth, H=cv.clientHeight;\n"
     "cv.width=W*dpr; cv.height=H*dpr; const g=cv.getContext(\"2d\"); g.scale(dpr,dpr);\n"
-    "const cs=getComputedStyle(document.documentElement), col=n=>cs.getPropertyValue(n).trim();\n"
+    "const cs=getComputedStyle(document.body), col=n=>cs.getPropertyValue(n).trim();\n"
     "const v=mins.map(m=>m.la).filter(x=>x!=null); if(!v.length) return;\n"
     "let lo=Math.floor((Math.min(...v)-5)/10)*10, hi=Math.ceil((Math.max(...v,red)+3)/10)*10;\n"
     "const pl=34,pr=8,pt=10,pb=18, y=d=>pt+(hi-d)/(hi-lo)*(H-pt-pb);\n"
@@ -6119,7 +6127,7 @@ const char PAGE[] PROGMEM =
     "if(opts){                                  // tap the title to name the gig\n"
       "const inp=document.createElement(\"input\"); inp.className=\"gname\"; inp.maxLength=40; inp.placeholder=opts.when; inp.value=opts.name; inp.setAttribute(\"enterkeyhint\",\"done\");\n"
       "inp.onkeydown=e=>{ if(e.key===\"Enter\") inp.blur(); };\n"
-      "inp.onchange=async()=>{ if(await nameGig(opts.id, inp.value.trim())) name=csvName(0,opts.id,inp.value.trim()); };\n"
+      "inp.onchange=async()=>{ if(await nameGig(opts.id, inp.value.trim())) name=csvName(opts.t0,opts.id,inp.value.trim()); };\n"
       "v.querySelector(\"h2\").replaceWith(inp);\n"
     "}\n"
 
@@ -7756,13 +7764,14 @@ void alertTick(uint32_t now) {              // once a second
            : alResult == 429 ? String("Not sent: too many alerts today (ntfy limit)") : String("Not sent: no answer from ntfy.sh (") + String(alResult) + ")";
     alResult = 0;
   }
-  if (!alOn || !limOn) { alOverSince = 0; alAlerted = false; return; }
+  if (!alOn || !limOn) { alOverSince = alUnderSince = 0; alAlerted = false; return; }
   if (micFaulty()) return;                  // the reading is frozen while the mic is out: no alerts from it
   static const char* WN[] = {"LAeq", "LCeq"};
   static const char* WINS[] = {"1 min", "5 min", "15 min"};
   char title[64], body[200], w[32];
   if (limReady && limState == 2) {
-    if (!alOverSince) alOverSince = now;
+    alUnderSince = 0;
+    if (!alOverSince) alOverSince = now ? now : 1;
     bool due = now - alOverSince >= (uint32_t)alHold * 60000UL && (!alAlerted || now - alLastAt >= (uint32_t)alRep * 60000UL);
     if (due) {
       alertWhen(w, sizeof(w));
@@ -7773,13 +7782,19 @@ void alertTick(uint32_t now) {              // once a second
       alAlerted = true; alLastAt = now;
     }
   } else {
+    // Hovering at the limit crosses it many times a minute. Only a full minute under counts as back under: before, each dip
+    // started the "over for 5 minutes" count again, and could send an over / back under pair every time.
+    if (alOverSince && limReady) {
+      if (!alUnderSince) alUnderSince = now ? now : 1;
+      if (now - alUnderSince < 60000UL) return;
+    }
     if (alAlerted && alBack && limReady) {
       alertWhen(w, sizeof(w));
       snprintf(title, sizeof(title), "%s: back under the limit", apName.c_str());
       snprintf(body, sizeof(body), "%.1f dB %s (%s), limit %d dB%s.", limVal, WN[limW == W_C ? 1 : 0], WINS[constrain(limWin, 0, 2)], limDb, w);
       sendAlert(title, body, "default");
     }
-    alOverSince = 0; alAlerted = false;
+    alOverSince = alUnderSince = 0; alAlerted = false;
   }
 }
 
@@ -8099,8 +8114,8 @@ void sendLogCsv(const char* filename, int64_t t0, uint32_t first, int kept, int 
   for (int i = 0; i < kept; i++) {
     uint32_t m = first + i;                  // minute number since the log started (0 = first)
     if (t0) {
-      time_t t = (time_t)((t0 + (int64_t)(m + 1) * 60000 + (int64_t)tzOffsetMin * 60000) / 1000);
-      struct tm tmv; gmtime_r(&t, &tmv);
+      time_t t = (time_t)((t0 + (int64_t)(m + 1) * 60000) / 1000);
+      struct tm tmv; localtime_r(&t, &tmv);   // the saved time zone, daylight saving included: right after a restart and on a locked meter too
       strftime(b, sizeof(b), "%Y-%m-%d %H:%M", &tmv);
       o += b;
     }
@@ -8119,8 +8134,8 @@ void sendLogCsv(const char* filename, int64_t t0, uint32_t first, int kept, int 
     if (m < first + kept) continue;
     if (!liveMarks && kept) continue;
     if (t0) {
-      time_t t = (time_t)((t0 + (int64_t)markCopy[k].sec * 1000 + (int64_t)tzOffsetMin * 60000) / 1000);
-      struct tm tmv; gmtime_r(&t, &tmv);
+      time_t t = (time_t)((t0 + (int64_t)markCopy[k].sec * 1000) / 1000);
+      struct tm tmv; localtime_r(&t, &tmv);
       strftime(b, sizeof(b), "%Y-%m-%d %H:%M", &tmv);
       o += b;
     }
@@ -9366,7 +9381,7 @@ void peerScan(uint32_t now) {
       if (k < 0) { if (peerN >= 16) continue; k = peerN++; }
       strlcpy(peers[k].host, r->hostname, sizeof(peers[k].host));
       strlcpy(peers[k].name, r->instance_name ? r->instance_name : r->hostname, sizeof(peers[k].name));
-      peers[k].ip = ip; peers[k].at = now | 1;
+      peers[k].ip = ip; peers[k].at = now;
     }
     if (res) mdns_query_results_free(res);
     mdns_query_async_delete(peerQ); peerQ = nullptr;
@@ -9430,12 +9445,43 @@ void wifiStop() {
   wifiOn = false; apOn = false; netMode = NET_OFF;
 }
 
+// Installed meters: after a power cut the router takes longer to start than the meter, which then ended up on its own WiFi
+// until somebody restarted it. So while it's on its own WiFi with nobody connected, it looks for its saved networks once a
+// minute and joins when one shows up. If joining keeps failing (a changed password) it waits longer each time, up to 30 min.
+bool netSavedSeen(int n) {
+  for (int k = 0; k < n; k++) for (int i = 0; i < MAX_NETS; i++) if (netSsid[i].length() && WiFi.SSID(k) == netSsid[i]) return true;
+  return false;
+}
+void homeTick(uint32_t now) {
+  static uint32_t at = 0, wait = 60000; static bool looking = false;
+  if (netMode == NET_STA) wait = 60000;
+  if (!wiredModel || !joinSaved || netMode != NET_AP || !apOn || calState != CAL_IDLE || WiFi.softAPgetStationNum() > 0) { at = now; looking = false; return; }
+  if (looking) {
+    int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING) return;
+    looking = false; at = now;
+    bool seen = netSavedSeen(n);
+    WiFi.scanDelete();
+    if (!seen) { wifiMode(WIFI_AP); return; }
+    wait = min(wait * 2, (uint32_t)1800000);
+    stopAP();
+    if (!beginJoinSaved()) startAP(false);
+    return;
+  }
+  if (now - at < wait) return;
+  at = now;
+  bool any = false; for (int i = 0; i < MAX_NETS; i++) if (netSsid[i].length()) any = true;
+  if (!any) return;
+  wifiMode(WIFI_AP_STA); WiFi.scanDelete();
+  looking = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING;
+}
 void netService(uint32_t now) {            // runs every loop: joining, losing and getting back the network
   if (!wifiOn) return;
   if (netMode == NET_AP && !apOn && now - lastApAttempt >= 5000) {
     startAP(false);
     if (apOn) startMdns();
   }
+  homeTick(now);
   bool up = WiFi.status() == WL_CONNECTED;
   if (netMode == NET_JOINING) {
     if (up) {
@@ -9499,6 +9545,7 @@ void netService(uint32_t now) {            // runs every loop: joining, losing a
       }
     } else {
       if (staLostAt && apOn) apOffAt = now + AP_LINGER_MS;   // back again: close our own network later
+      if (staLostAt) startMdns();            // the router may have given a new address: the .local names follow it
       staLostAt = 0;
       if (apOffAt && (int32_t)(now - apOffAt) >= 0) { apOffAt = 0; joinFromPhone = false; stopAP(); netMsg = "Joined " + joinSsid; }
     }
@@ -9711,7 +9758,11 @@ void processAudio() {
 #endif
     }
   }
-  if (calState == CAL_MEASURE) { calSum += blockRaw; calN += n; }
+  if (calState == CAL_MEASURE) {
+    calSum += blockRaw; calA += blockSum[W_A]; calZ += blockSum[W_Z]; calN += n;
+    if (calLo == 0 || msqF[W_A] < calLo) calLo = msqF[W_A];
+    if (msqF[W_A] > calHi) calHi = msqF[W_A];
+  }
   gigBlock(blockSum, n, blockPeakC);
   portEXIT_CRITICAL(&audioLock);
 }
@@ -11773,7 +11824,7 @@ void clCalibration(uint32_t now) {
   textAAc(FT9, "CALIBRATE", 64, 18, CL_TEXT2);
   textAAc(FT54, "94.0", 64, 72, CL_TEXT);
   textAAc(FT9, calState == CAL_SETTLE ? "Fit the calibrator" : "Measuring", 64, 88, CL_TEXT2);
-  uint32_t el = now - calT0 + (calState == CAL_MEASURE ? 2000 : 0);
+  uint32_t el = max((int32_t)0, (int32_t)(now - calT0)) + (calState == CAL_MEASURE ? 2000 : 0);
   int w = constrain((int)(el * 104 / 7000), 0, 104);
   fillRRAA(12, 100, 104, 6, 3, CL_SURFACE);
   if (w > 0) fillRRAA(12, 100, w < 6 ? 6 : w, 6, 3, CL_SELECT);
@@ -12026,7 +12077,7 @@ void drawCalibration(uint32_t now) {
   canvas.setFont(L.small); canvas.setTextColor(C_DIM);
   canvas.setCursor(4, 57); canvas.print("dB");
   textCentered(calState == CAL_SETTLE ? "Fit the calibrator" : "Measuring", 64, 80);
-  uint32_t el = now - calT0 + (calState == CAL_MEASURE ? 2000 : 0);
+  uint32_t el = max((int32_t)0, (int32_t)(now - calT0)) + (calState == CAL_MEASURE ? 2000 : 0);
   int w = constrain((int)(el * 120 / 7000), 0, 120);
   canvas.fillRect(4, 98, 120, 4, C_FAINT);
   canvas.fillRect(4, 98, w, 4, C_TEXT);
@@ -12388,7 +12439,7 @@ void handleSerial() {                        // one line at a time, never waitin
   }
   if (s == "wifi reset") {                  // same as holding the button at switch-on (wired meters have no button)
     apName = defaultApName(); apPass = DEFAULT_WIFI_PASS; saveApWifi();
-    wifiOn = true; prefs.putBool("wifi", true);
+    wifiOn = wifiKeep = true; prefs.putBool("wifi", true);
     lockPin = ""; prefs.putString("pin", "");
     Serial.println("WiFi reset to " + apName + " / " + DEFAULT_WIFI_PASS + ", lock removed. Restarting...");
     saveCurrentLog(true); restartAt = millis() + 1500;
@@ -12636,9 +12687,10 @@ void bootHoldWifiReset() {
     uint32_t held = millis() - t0;
     canvas.fillScreen(C_BG);
     canvas.setFont(L.small); canvas.setTextSize(1);
+    if (held >= 20000) break;                // nobody holds it this long: a stuck button mustn't stop the meter starting
     if (!done && held >= HOLD_MS) {
       apName = defaultApName(); apPass = DEFAULT_WIFI_PASS; saveApWifi();
-      wifiOn = true; prefs.putBool("wifi", true);
+      wifiOn = wifiKeep = true; prefs.putBool("wifi", true);
       lockPin = ""; prefs.putString("pin", "");      // the settings lock comes off too
       done = true;
     }
@@ -12649,7 +12701,7 @@ void bootHoldWifiReset() {
     if (done) {
       canvas.setFont(L.big); canvas.setTextColor(C_GREEN); textCentered("Done", 64, 52);
       canvas.setFont(L.small);
-      canvas.setTextColor(C_DIM);  canvas.setCursor(4, 64); canvas.print("Name");     canvas.setTextColor(C_TEXT); textRight("PocketSPL", 124, 64);
+      canvas.setTextColor(C_DIM);  canvas.setCursor(4, 64); canvas.print("Name");     canvas.setTextColor(C_TEXT); textRight(apName.substring(0, 16).c_str(), 124, 64);
       canvas.setTextColor(C_DIM);  canvas.setCursor(4, 78); canvas.print("Password"); canvas.setTextColor(C_TEXT); textRight("pocketspl", 124, 78);
       canvas.setTextColor(C_DIM);  textCentered("Lock removed. Let go.", 64, 106);
     } else {
@@ -13039,7 +13091,7 @@ void setup() {
   redFrom = prefs.getUChar("red", DEFAULT_RED);
   if (redFrom <= amberFrom) { amberFrom = DEFAULT_AMBER; redFrom = DEFAULT_RED; }
   brightness = constrain(prefs.getUChar("bri", DEFAULT_BRIGHTNESS), 1, 16);
-  wifiOn = prefs.getBool("wifi", true);
+  wifiOn = wifiKeep = prefs.getBool("wifi", true);
   wifiAutoMin = prefs.getUChar("wofm", 10);
   limOn = prefs.getBool("limOn", false);
   limDb = constrain(prefs.getUChar("limDb", 100), 60, 125);
@@ -13080,7 +13132,7 @@ void setup() {
   uint8_t hardware=prefs.getUChar("hwModel",wiredModel ? (prefs.getBool("signMeter",false)?2:1) : 0);
   signMeter=hardware==2;
   wiredModel=hardware!=0;
-  if (wiredModel) wifiOn = true;           // installed meters have no button: WiFi is always on so they can always be reached
+  if (wiredModel) wifiOn = wifiKeep = true;           // installed meters have no button: WiFi is always on so they can always be reached
   tzPosix = prefs.getString("tzp", "AEST-10"); if (!validTz(tzPosix)) tzPosix = "AEST-10";
   applyTz();
   if (!parseSchedule(prefs.getString("sch", ""))) schN = 0;
@@ -13275,7 +13327,7 @@ void loop() {
   if (wifiOn && wifiAutoMin && !wiredModel && netMode == NET_AP && (int32_t)(millis() - lastAppAt) > (int32_t)(wifiAutoMin * 60000UL)) {   // millis(), not now: a request in this loop can be newer than now   // no app for a while: save battery
     wifiStop(); toast("WiFi off", "Hold 3 s to turn on", 3000);   // not saved: WiFi is back on after a restart
   }
-  if (wifiOffAt && (int32_t)(now - wifiOffAt) >= 0) { wifiOffAt = 0; wifiStop(); savePrefs(); toast("WiFi off", "Hold 3 s to turn on", 1500); }
+  if (wifiOffAt && (int32_t)(now - wifiOffAt) >= 0) { wifiOffAt = 0; wifiStop(); wifiKeep = false; savePrefs(); toast("WiFi off", "Hold 3 s to turn on", 1500); }
   if (apRestartAt && (int32_t)(now - apRestartAt) >= 0) {           // new name / password for the meter's own WiFi
     apRestartAt = 0;
     if (wifiOn && apOn) startAP(netMode == NET_STA || netMode == NET_JOINING);
@@ -13328,7 +13380,7 @@ void loop() {
       if (netMode == NET_AP) toast("WiFi on", apName.substring(0, 21).c_str(), 3000);
       else toast("WiFi on", ("Joining " + joinSsid).substring(0, 23).c_str(), 4000);
     }
-    savePrefs();
+    wifiKeep = wifiOn; savePrefs();
   }
   if (btn.down && !btn.longDone) {                                 // show what letting go will do
     int32_t held = (int32_t)(millis() - btn.downAt);   // millis(), not the loop's 'now': the press can be stamped after 'now'
@@ -13341,15 +13393,16 @@ void loop() {
   if (editUntil && (int32_t)(now - editUntil) >= 0) { editUntil = 0; toastUntil = 0; if (wDirty) { wDirty = false; savePrefs(); } }
 
   // ---- Calibration: 2 s settle, then 5 s measure at 94 dB (flat, before weighting) ----
-  if (calState == CAL_SETTLE && now - calT0 > 2000) {
-    portENTER_CRITICAL(&audioLock); calSum = 0; calN = 0; calState = CAL_MEASURE; portEXIT_CRITICAL(&audioLock);
+  if (calState == CAL_SETTLE && (int32_t)(now - calT0) > 2000) {   // signed: a start from the phone can be newer than "now"
+    portENTER_CRITICAL(&audioLock); calSum = calA = calZ = 0; calLo = calHi = 0; calN = 0; calState = CAL_MEASURE; portEXIT_CRITICAL(&audioLock);
     calT0 = now;
   } else if (calState == CAL_MEASURE && now - calT0 > 5000) {
-    portENTER_CRITICAL(&audioLock); double sum = calSum; uint64_t cnt = calN; calState = CAL_IDLE; portEXIT_CRITICAL(&audioLock);
+    portENTER_CRITICAL(&audioLock); double sum = calSum, ta = calA, tz = calZ; float lo = calLo, hi = calHi; uint64_t cnt = calN; calState = CAL_IDLE; portEXIT_CRITICAL(&audioLock);
     float measured = 10.0f * log10f((float)(sum / (double)(cnt ? cnt : 1))) + MIC_REF_DB;
     float off = 94.0f - measured;
+    const bool tone = calToneOk(off, ta, tz, lo, hi);
     char small[24];
-    if (fabsf(off) <= 20.0f) {
+    if (tone) {
       calOffset = off; savePrefs();
       snprintf(small, sizeof(small), "Offset %+.1f dB", off);
       toast("Done", small, 2500);
@@ -13360,11 +13413,11 @@ void loop() {
     if (usbMeasuring) {
       usbMeasuring = false;
       usbOffset = off;
-      usbReady = fabsf(off) <= 20.0f && prefs.getFloat("cal", NAN) == off;
+      usbReady = tone && prefs.getFloat("cal", NAN) == off;
     }
 #endif
-    if (fabsf(off) <= 20.0f) Serial.printf("Calibration offset: %+.2f dB\n", off);
-    else Serial.printf("Calibration failed: no 94 dB tone found (it would need %+.2f dB)\n", off);
+    if (tone) Serial.printf("Calibration offset: %+.2f dB\n", off);
+    else Serial.printf("Calibration failed: no steady 94 dB, 1 kHz tone found (it would need %+.2f dB)\n", off);
   }
 
   // ---- Screen saver ----
@@ -13399,6 +13452,7 @@ void loop() {
   lastUi = now;
 
   takeSnapshot();
+  if (signMeter) evalLimit(now);            // no screen of its own to draw, but the limit, alerts and desk control still need it
   float db = snapDb();
   float fastDb = snapFastDb();
   if (warmup <= 0 && (fastDb >= peakDb || now - peakAt > 2000)) { peakDb = fastDb; peakAt = now; }

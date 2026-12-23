@@ -266,7 +266,7 @@ void tryJoin(String,String,String,String,String){++retries;joinT0=millis();}
 void tryJoinSaved(int){++retries;joinT0=millis();}
 String joinWhy(){return "timeout";}
 """
-network += fn("void netService(uint32_t now) {")
+network += "void homeTick(uint32_t){}\n" + fn("void netService(uint32_t now) {")
 network += r"""
 void advance(uint32_t dt){nowMs+=dt;netService(nowMs);}
 int main(){
