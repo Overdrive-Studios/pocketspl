@@ -123,6 +123,7 @@ bool acceptsMeter(const String& id, const String& body) {
 const uint8_t BRI[4] = {60, 110, 170, 255};      // brightness levels (the panel stays well inside the 3 A supply)
 
 Preferences prefs;
+#include "UpdateTrial.h"                       // an update that doesn't start undoes itself
 char joinedJob[9]="00000000";
 bool saveError=false;
 struct CableNetwork { char ssid[33],pass[65]; };
@@ -716,8 +717,6 @@ void startWeb() {                                 // normal running: details + u
   web.begin();
 }
 
-// ---------- a new version on trial ----------
-#include "UpdateTrial.h"                       // an update that doesn't start undoes itself
 // ---------- buttons ----------
 // (upSince and downWas are declared near the top: the USB test command uses them too)
 // ---------- test picture: every LED in each colour, then the panel in 4 labelled strips of 8 rows ----------
