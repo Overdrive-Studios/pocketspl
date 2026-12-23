@@ -41,7 +41,7 @@ jobs:
           arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core update-index
           arduino-cli core install esp32:esp32@3.3.13 || { echo "::error::Couldn't install the ESP32 core"; exit 1; }
-          arduino-cli lib install "Adafruit SSD1351 library" "Adafruit GFX Library" "Adafruit BusIO" "Adafruit Protomatter" || { echo "::error::Couldn't install the screen libraries"; exit 1; }
+          arduino-cli lib install "Adafruit SSD1351 library@1.3.4" "Adafruit GFX Library@2.0.1" "Adafruit BusIO@1.17.4" "Adafruit Protomatter@1.7.1" || { echo "::error::Couldn't install the screen libraries"; exit 1; }
 
       # Partition layout only sets the size limit for the update file, so set it directly:
       #   8MB Feather: default_8MB  (3MB app x2, 1.5MB logs)
@@ -112,12 +112,14 @@ jobs:
           NOTES=$(head -n 1 firmware/NOTES.txt)
           NOTES=${NOTES#"v$VER - "}
           jq -n --arg v "$VER" --arg n "$NOTES" \
-            --arg u "fw/PocketSPL-$VER.bin" --argjson s $(stat -c%s "site/fw/PocketSPL-$VER.bin") \
+            --arg u "fw/PocketSPL-$VER.bin" --argjson s "$(stat -c%s "site/fw/PocketSPL-$VER.bin")" \
             '{version:$v, notes:$n, url:$u, size:$s}' > site/latest.json
           cat site/latest.json
           sed "s/__VERSION__/$VER/g" web/index.html > site/index.html          # the help page
           # the firmware loader (USB repair), served from this site instead of a third-party CDN (pinned version)
-          (cd /tmp && npm pack esp-web-tools@10.1.1 >/dev/null && tar xzf esp-web-tools-10.1.1.tgz) && cp -r /tmp/package/dist/web site/ewt
+          (cd /tmp && npm pack esp-web-tools@10.1.1 >/dev/null \
+            && echo "703de724f6b28322821a11784775298d2797a9e0bf058bce6a51ded4b5c2388406d075bf405808ed3c56f2a688c3703677edccbdd8bcf833945df7b9d7cede49  esp-web-tools-10.1.1.tgz" | sha512sum -c - \
+            && tar xzf esp-web-tools-10.1.1.tgz) && cp -r /tmp/package/dist/web site/ewt
           test -f site/ewt/install-button.js
           # USB repair and the Workshop loader (ESP Web Tools): the four pieces at their own addresses, NOT a whole-flash
           # image, so the settings area (calibration, licences, WiFi) and the logs are left alone unless Erase is chosen.
@@ -171,8 +173,8 @@ jobs:
           cp "site/fw/PocketSPL-$VER.bin" "site/fw/arc/PocketSPL-$VER-8mb.bin"
           cp "site/fw/Sign-$SVER.bin" "site/fw/arc/Sign-$SVER.bin"
           MN="$NOTES"
-          NEW=$(echo "$OLD" | jq --arg v "$VER" --arg n "$MN" --argjson s8 $(stat -c%s "site/fw/arc/PocketSPL-$VER-8mb.bin") \
-               --arg sv "$SVER" --arg sn "$SNOTE" --argjson ss $(stat -c%s "site/fw/arc/Sign-$SVER.bin") \
+          NEW=$(echo "$OLD" | jq --arg v "$VER" --arg n "$MN" --argjson s8 "$(stat -c%s "site/fw/arc/PocketSPL-$VER-8mb.bin")" \
+               --arg sv "$SVER" --arg sn "$SNOTE" --argjson ss "$(stat -c%s "site/fw/arc/Sign-$SVER.bin")" \
             '.meter=([{v:$v,notes:$n,url8:("fw/arc/PocketSPL-"+$v+"-8mb.bin"),size8:$s8}]+[.meter[]|select(.v!=$v)])[:12]
              |.sign=([{v:$sv,notes:$sn,url:("fw/arc/Sign-"+$sv+".bin"),size:$ss}]+[.sign[]|select(.v!=$sv)])[:12]')
           # Only allow canonical archive paths before using remote metadata for file operations.

@@ -83,11 +83,11 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=undefined,address", "-x", "c++", "-", "-o", exe], input=code, text=True, check=True)
     subprocess.run([exe], check=True)
 
-# factory reset keeps revocations: check the production lines are there (the function touches too much hardware to run here)
+# factory reset: never a full erase, and what must survive is on the keep list (tests/guards.py runs the list itself)
 fr = fn("void factoryReset() {")
-assert 'rv[i] = licRevokes(PLUGINS[i].id)' in fr and 'prefs.putUChar((String("rv_") + PLUGINS[i].id).c_str(), rv[i])' in fr
-assert fr.index("prefs.clear()") > fr.index("rv[i] = licRevokes") and fr.index('putUChar((String("rv_")') > fr.index("prefs.clear()")
-print("Factory reset keeps licence revocations")
+assert "prefs.clear()" not in fr and "clearSettings();" in fr
+assert fr.index('prefs.putFloat("cal", factoryCal)') < fr.index("clearSettings();")
+print("Factory reset deletes only what has to go")
 
 # USB factory reset: Workshop-only (needs the signed unlock) and runs the same factoryReset() as the phone page
 na = fn("bool needsAdmin(const String& s) {")

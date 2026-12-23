@@ -1,3 +1,4 @@
+v2.1.17 - If an update doesn't start properly, the sign goes back to the previous version by itself.
 v2.1.16 - Takes updates only when they are Workshop-approved.
 v2.1.15 - Checks the display family before installing firmware.
 v2.1.13 - Adds support for guided Wi-Fi setup on PocketSPL PS-1S.

@@ -5,6 +5,7 @@
 #include <esp_ota_ops.h>
 bool signedBy(const String&,const String&);
 int verCmp(const String&,const String&);
+void updateTried(const String&);
 namespace Service {
 #ifdef PS_METER
 extern const char id[] = "PS1S-USB-M/" FW_VERSION ";";
@@ -124,6 +125,7 @@ static String handle(String q,bool locked){
   uint8_t digest[32];if(mbedtls_sha256_finish(&sha,digest))return fail();
   for(int i=0;i<32;i++)if(digest[i]!=16*digit(hash[2*i])+digit(hash[2*i+1]))return fail();
   if(!Update.end())return fail();
+  updateTried(version);
   mbedtls_sha256_free(&sha);active=false;return "INSTALLED";
  }
  return fail();

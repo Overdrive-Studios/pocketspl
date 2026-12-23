@@ -57,6 +57,7 @@ struct Port{
 #define SIGN_VERSION "2.1.14"
 bool signedBy(const String&,const String& proof){return proof==string(86,'X');}
 int verCmp(const String&a,const String&b){return a.compare(b);}
+void updateTried(const String&){}
 #ifdef PS_METER
 #define PS_CAL
 unsigned esp_random(){return ++nowMs;}

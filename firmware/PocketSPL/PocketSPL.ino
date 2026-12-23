@@ -168,7 +168,7 @@
 
 // ---------------- Settings ----------------
 #ifdef POCKETSPL_INTEGRATED
-#define FW_VERSION "2.2.1"                 // software (firmware) version: change this for every release
+#define FW_VERSION "2.2.2"                 // software (firmware) version: change this for every release
 #else
 #define FW_VERSION "2.1.14"                 // software (firmware) version: change this for every release
 #endif
@@ -6535,7 +6535,7 @@ void tryJoin(const String& ss, const String& pw, const String& ip, const String&
       uint8_t r = info.wifi_sta_disconnected.reason;
       if (netMode != NET_JOINING) return;
       uint32_t t = millis() - joinT0;
-      if (joinEvN < 8) { joinEv[joinEvN].ms100 = (uint16_t)min<uint32_t>(t / 100, 65535); joinEv[joinEvN].r = r; joinEvN++; }
+      if (joinEvN < 8) { joinEv[joinEvN].ms100 = (uint16_t)min<uint32_t>(t / 100, 65535); joinEv[joinEvN].r = r; joinEvN = joinEvN + 1; }
       if (r == 8 || r == 36) { if (!staReason && t >= 1500) staReason = r; return; }   // our own leaving: only if nothing better comes
       if (!staReason || staReason == 8 || staReason == 36) staReason = r; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     staEvtOn = true;
@@ -6807,8 +6807,33 @@ bool validPin(const String& p) {
   return true;
 }
 
+// Is this request coming from another website's page? Browsers only send Sec-Fetch-Site to https sites, so on the
+// meter (http) it's the Origin / Referer that give it away. Things that aren't browsers (signs, scripts) send neither.
+// The Host is checked too: a website can point its own name at the meter's address, but then the name isn't a local one.
+String urlHost(const String& u) {             // "http://192.168.4.1/x" -> "192.168.4.1"
+  int a = u.indexOf("://"); if (a < 0) return u; a += 3;
+  int b = u.indexOf('/', a); return b < 0 ? u.substring(a) : u.substring(a, b);
+}
+bool localHost(String h) {                    // an address, a plain name, or a name only a home / venue network uses
+  h.toLowerCase(); if (h.startsWith("[")) return true;
+  int c = h.indexOf(':'); if (c >= 0) h = h.substring(0, c);
+  if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+  if (h.indexOf('.') < 0) return true;
+  bool number = true;
+  for (unsigned i = 0; i < h.length(); i++) if (h[i] != '.' && (h[i] < '0' || h[i] > '9')) number = false;
+  if (number) return true;
+  static const char* const OK[] = {".local", ".lan", ".home", ".internal", ".localdomain", ".home.arpa", ".fritz.box"};
+  for (const char* e : OK) if (h.endsWith(e)) return true;
+  return false;
+}
+bool foreignPage(const String& site, const String& origin, const String& referer, const String& host) {
+  if (site == "cross-site") return true;
+  if (host.length() && !localHost(host)) return true;
+  if (origin.length()) return !urlHost(origin).equalsIgnoreCase(host);
+  return referer.length() && !urlHost(referer).equalsIgnoreCase(host);
+}
 bool rejectCrossSite() {
-  if (server.header("Sec-Fetch-Site") != "cross-site") return false;
+  if (!foreignPage(server.header("Sec-Fetch-Site"), server.header("Origin"), server.header("Referer"), server.hostHeader())) return false;
   server.send(403, "application/json", "{\"err\":\"Cross-site request denied\"}");
   return true;
 }
@@ -6870,7 +6895,7 @@ void handleSet() {
     if (server.hasArg("mtxmax")) { n.max = constrain(server.arg("mtxmax").toInt(), 3, 20); ch = true; }
     if (server.hasArg("mtxrec")) { n.rec = constrain(server.arg("mtxrec").toInt(), 1, 15); ch = true; }
     if (server.hasArg("mtxadr")) { String v = server.arg("mtxadr"); v.trim(); if (v.length() > 80 || hasCtrlOrSpace(v)) { server.send(400, "text/plain", "That address doesn't look right"); return; } n.adr = v; ch = true; }
-    if (ch) { mtxPend = n; mtxPendSet = true; mtxPendSeq++; mtxSaveCfg(n); }
+    if (ch) { mtxPend = n; mtxPendSet = true; mtxPendSeq = mtxPendSeq + 1; mtxSaveCfg(n); }
     if (server.hasArg("mtxtest")) mtxTestReq = true;
   }
   {                                          // mixer control plugins (one set of settings, whichever desk is chosen)
@@ -6888,7 +6913,7 @@ void handleSet() {
     if (server.hasArg("mixuser")) { String v = server.arg("mixuser"); v.trim(); if (v.length() > 32 || hasCtrlOrSpace(v)) { server.send(400, "text/plain", "No spaces in the user name"); return; } n.user = v; ch = true; }
     if (server.hasArg("mixpin")) { String v = server.arg("mixpin"); v.trim(); if (v.length() > 16 || hasCtrlOrSpace(v)) { server.send(400, "text/plain", "That PIN doesn't look right"); return; } n.pin = v; ch = true; }
     if (server.hasArg("mixadr")) { String v = server.arg("mixadr"); v.trim(); if (v.length() > 48 || (v.length() && v[0] != '/') || hasCtrlOrSpace(v)) { server.send(400, "text/plain", "OSC addresses start with / (like /main/st/mix/fader)"); return; } n.adr = v; ch = true; }
-    if (ch) { mixPend = n; mixPendSet = true; mixPendSeq++; mixSaveCfg(n); }
+    if (ch) { mixPend = n; mixPendSet = true; mixPendSeq = mixPendSeq + 1; mixSaveCfg(n); }
     if (server.hasArg("mixtest")) mixTestReq = true;
   }
   if (server.hasArg("tcok")) {               // terms of use accepted on the phone (first time the app is opened)
@@ -7970,7 +7995,12 @@ void handleTime() {
     String z = server.arg("tzp");
     if (validTz(z) && z != tzPosix) { tzPosix = z; prefs.putString("tzp", tzPosix); applyTz(); }
   }
-  if (t && clockSet && logStartEpochMs == 0) logStartEpochMs = clockNowMs() - (int64_t)logSecs * 1000;
+  if (t && clockSet) {
+    const int64_t nowMs = clockNowMs();
+    portENTER_CRITICAL(&audioLock);           // two halves of a 64-bit number: never let the audio side see just one
+    if (logStartEpochMs == 0) logStartEpochMs = nowMs - (int64_t)logSecs * 1000;
+    portEXIT_CRITICAL(&audioLock);
+  }
   server.send(200, "application/json", "{}");
 }
 
@@ -8894,29 +8924,35 @@ void handleTouchIcon() {
 
 // ---------------- Factory reset ----------------
 // Clears every setting, saved network, the WiFi name, the lock and saved logs.
-// Keeps this unit's factory calibration, serial number, model and plugin licences, then restarts.
-void factoryReset() {
-  String sn = prefs.getString("sn", "");
-  bool wired = wiredModel;
-  uint32_t lseq = prefs.getUInt("lseq", 0);
-  bool fsSeen = prefs.getBool("fsSeen", false) || fsOk;
-  String previousFirmware = prefs.getString("fwv", "");
-  String lic[NUM_PLUGINS];                  // paid plugin licences are kept: they belong to this meter
-  uint8_t rv[NUM_PLUGINS];                  // and so are revocations, so a reset can't bring an old code back
-  for (int i = 0; i < NUM_PLUGINS; i++) { lic[i] = prefs.getString((String("lic_") + PLUGINS[i].id).c_str(), ""); rv[i] = licRevokes(PLUGINS[i].id); }
-  prefs.clear();
-  for (int i = 0; i < NUM_PLUGINS; i++) {
-    if (lic[i].length()) prefs.putString((String("lic_") + PLUGINS[i].id).c_str(), lic[i]);
-    if (rv[i]) prefs.putUChar((String("rv_") + PLUGINS[i].id).c_str(), rv[i]);
+// Keeps this unit's factory calibration, serial number, model, plugin licences and restart record, then restarts.
+// Only what has to go is deleted: what's kept is never erased and written back, so losing power half way can't lose it.
+#include "nvs.h"
+bool keptByReset(const char* k) {
+  static const char* const KEEP[] = {"sn", "hwModel", "wired", "signMeter", "fcal", "fcalok", "lseq", "fsSeen", "fwv", "rstLog", "rstBad", "updTry", "updBad", "updBadN"};
+  for (const char* e : KEEP) if (!strcmp(k, e)) return true;
+  if (!strcmp(k, "cal")) return factoryCalSet;   // set back to the factory value first (below)
+  return !strncmp(k, "lic_", 4) || !strncmp(k, "rv_", 3);   // paid licences, and revocations so a reset can't bring an old code back
+}
+void clearSettings() {
+  for (int round = 0; round < 20; round++) {   // names are collected first: deleting while listing isn't allowed
+    char gone[24][16]; int n = 0;
+    nvs_iterator_t it = nullptr;
+    esp_err_t e = nvs_entry_find(NVS_DEFAULT_PART_NAME, "pocketspl", NVS_TYPE_ANY, &it);
+    while (e == ESP_OK && n < 24) {
+      nvs_entry_info_t info; nvs_entry_info(it, &info);
+      if (!keptByReset(info.key)) strlcpy(gone[n++], info.key, sizeof(gone[0]));
+      e = nvs_entry_next(&it);
+    }
+    nvs_release_iterator(it);
+    if (!n) return;
+    for (int i = 0; i < n; i++) prefs.remove(gone[i]);
   }
-  if (factoryCalSet) { prefs.putFloat("fcal", factoryCal); prefs.putBool("fcalok", true); prefs.putFloat("cal", factoryCal); }
-  if (sn.length()) prefs.putString("sn", sn);
-  if (wired) prefs.putBool("wired", true);
-  if (signMeter) prefs.putBool("signMeter", true);
-  prefs.putUChar("hwModel",signMeter?2:wired?1:0);
-  prefs.putUInt("lseq", lseq);
+}
+void factoryReset() {
+  bool fsSeen = prefs.getBool("fsSeen", false) || fsOk;
+  if (factoryCalSet) prefs.putFloat("cal", factoryCal);
+  clearSettings();
   if (fsSeen) prefs.putBool("fsSeen", true);
-  if (previousFirmware.length()) prefs.putString("fwv", previousFirmware);
   if (fsOk) {
     uint32_t ids[40]; int n = listLogs(ids, 40);
     char p[24];
@@ -9203,7 +9239,7 @@ void handleStage() { server.sendHeader("Cache-Control", "no-store"); server.send
 
 void startServer() {
   if (!serverStarted) {
-    static const char* hdrs[] = { "X-PSPL", "Sec-Fetch-Site" }; server.collectHeaders(hdrs, 2);
+    static const char* hdrs[] = { "X-PSPL", "Sec-Fetch-Site", "Origin", "Referer" }; server.collectHeaders(hdrs, 4);
     server.on("/", []() {
       String h = server.hostHeader(); h.toLowerCase();
       if (peerN > 0 && (h == "pocketspl.local" || h.startsWith("pocketspl.local:")) && !server.hasArg("meter")) {
@@ -11993,8 +12029,9 @@ void productionCheck() {
     if (digitalRead(PIN_BTN) == HIGH) pressed = true;
     delay(50);
   }
-  while (digitalRead(PIN_BTN) == HIGH) delay(20);
-  res[n++] = {"Button", pressed, pressed ? "" : "not pressed in 10 s"};
+  bool stuck = false;                       // a button that never lets go is a fault to report, not something to wait for
+  for (uint32_t t0 = millis(); digitalRead(PIN_BTN) == HIGH && !stuck; ) { delay(20); stuck = millis() - t0 > 5000; }
+  res[n++] = {"Button", pressed && !stuck, stuck ? "stuck down (check the button and its wires)" : pressed ? "" : "not pressed in 10 s"};
   }
   // 3. Mic: first it must not be clipping in a quiet room (garbage data), then a clap should read 75 dB or more
   bool quietClip = micClipping();
@@ -12087,6 +12124,7 @@ bool adminCmd(const String& s) {             // nonce / auth; true if it was one
   }
   return false;
 }
+#include "UpdateTrial.h"                       // an update that doesn't start undoes itself
 // ---- Restart log: why the meter last restarted, so a fault can be told apart (power dip, crash, freeze) ----
 // RTC memory survives a crash, a watchdog and (usually) a power dip, but not switching off: on each start we can tell how
 // long the meter had been running and what the battery read just before. The last 8 starts are kept in prefs ("rstLog").
@@ -12201,9 +12239,18 @@ void restartLogPrint() {
   Serial.println(crashFull);
 }
 
-void handleSerial() {
-  if (!Serial.available()) return;
-  String s = Serial.readStringUntil('\n'); s.trim();
+void handleSerial() {                        // one line at a time, never waiting for the rest and never longer than a real command
+  static String in; static bool tooLong = false;
+  bool line = false;
+  for (int left = 512; left > 0 && !line && Serial.available(); --left) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') { if (tooLong) { in = ""; tooLong = false; } else line = in.length() > 0; }
+    else if (in.length() >= 256) tooLong = true;
+    else in += c;
+  }
+  if (!line) return;
+  String s = in; in = ""; s.trim();
+  if (!s.length()) return;
   if (adminCmd(s)) return;
   if (needsAdmin(s) && !adminOk()) { Serial.println("Locked. Set up meters with the PocketSPL Workshop app."); return; }
   if (s == "help") {
@@ -12734,7 +12781,7 @@ void handleUpdateUpload() {
     else if(!imageRoute.accepts('M',signMeter)){Update.abort();closePhoneHash();updErr="Wrong meter family. Check the product model.";}
     else if(!finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";}
     else if (!Update.end()) updErr = String("The file didn't check out: ") + Update.errorString() + ". Nothing was changed.";
-    else updOk = true;
+    else { updOk = true; updateTried(server.arg("release")); }
     if (!updOk) drawUpdateScreen("Failed", "Nothing was changed", -1, C_RED);
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     if (updBusy) Update.abort();
@@ -12884,9 +12931,10 @@ void autoUpdTick(uint32_t now) {
   AutoRel r = autoParse(j);
   if (!r.v.length()) { autoSay("The approved update didn't check out (signature)"); return; }
   if (verCmp(r.v, FW_VERSION) <= 0) return;                // already up to date
+  if (updateGaveUp(r.v)) return;                            // tried and went back: wait for a newer one
   if (!otaReady()) { autoSay("This meter has no room for updates (load it once by USB)"); return; }
   if (!saveCurrentLog(true)) { autoSay("Log save failed"); return; }
-  if (autoInstall(r)) { server.stop(); delay(500); ESP.restart(); }
+  if (autoInstall(r)) { updateTried(r.v); server.stop(); delay(500); ESP.restart(); }
 }
 
 void handleUpdateDone() {
@@ -13005,6 +13053,7 @@ void setup() {
   autoUpd = prefs.getBool("autoUpd", wiredModel); autoLast = prefs.getString("autoLast", "");   // on by default for installed (wired) meters
   Serial.printf("%s %s  serial %s\n", FW_TAG, FLASH_TAG, serialNo.c_str());   // e.g. POCKETSPL-FW PS-1 1.0.0  serial PSPL-0007
   Serial.println("Restarts " + restartSummary());
+  if (updateTrialStart(FW_VERSION)) autoSay("v" + badUpdate + " didn't start properly, so the meter went back to v" FW_VERSION);
   // Provision only on a fresh installation; never erase existing logs on a mount error.
   fsOk = LittleFS.begin(false);
   if (!fsOk && !prefs.getBool("fsSeen", false) && prefs.getString("fwv", "").isEmpty() && storageIsErased()) {
@@ -13158,6 +13207,7 @@ void displayFeed(void* arg) {
 }
 void loop() {
   restartLogTick(millis());
+  updateTrialTick(millis());
   static bool feedStarted=false;
   static uint32_t retryFeed=0;
   if (signMeter && !feedStarted && (!retryFeed || millis()-retryFeed>=5000)) {

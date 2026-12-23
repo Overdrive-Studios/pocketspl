@@ -51,6 +51,7 @@ bool jTrue(String b,String k){return b.find("\""+k+"\":true")!=String::npos;}
 void paint(){}
 
 struct AutoRel{String v,file,sha;long size;};
+bool updateGaveUp(const String&){return false;}
 void installApproved(const AutoRel& r){assert(r.v=="2.2.0");updates++;}
 int verCmp(String a,String b){return a.compare(b);}
 bool autoGet(String,String&){return true;}

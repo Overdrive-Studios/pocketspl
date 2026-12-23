@@ -1,9 +1,11 @@
 {
   "_": "Release notes for the PS-1S feeds. Add a line here when you bump an integrated version in models.json; the release build makes and publishes that version itself.",
   "M": {
-    "2.2.1": "Calibrate the integrated microphone through the display USB port in Workshop and verify the saved factory offset."
+    "2.2.1": "Calibrate the integrated microphone through the display USB port in Workshop and verify the saved factory offset.",
+    "2.2.2": "If an update doesn't start properly, the meter goes back to the previous version by itself. Keeps a restart log and any saved crash."
   },
   "S": {
-    "2.2.0": "Improves firmware identification and checks that updates match the integrated model."
+    "2.2.0": "Improves firmware identification and checks that updates match the integrated model.",
+    "2.2.1": "If an update doesn't start properly, the display goes back to the previous version by itself."
   }
 }

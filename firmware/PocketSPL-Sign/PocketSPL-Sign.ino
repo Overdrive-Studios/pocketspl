@@ -15,9 +15,9 @@
 //   Started over USB (the Workshop's screen test), the buttons report 'BUTTON WIFI' / 'BUTTON BRIGHTNESS' instead
 //   and 'test off' ends it.
 #ifdef POCKETSPL_INTEGRATED
-#define SIGN_VERSION "2.2.0"
+#define SIGN_VERSION "2.2.1"
 #else
-#define SIGN_VERSION "2.1.16"
+#define SIGN_VERSION "2.1.17"
 #endif
 const char FW_ID[] = "POCKETSPL-FW SIGN " SIGN_VERSION ";";
 
@@ -691,7 +691,7 @@ void updUpload() {
     if (!updSawId) { updErr = "That isn't stage sign software."; Update.abort(); return; }
     if(!imageRoute.accepts('S',productLocked)){Update.abort();closePhoneHash();updErr="Wrong display family. Check the product model.";return;}
     if(!finishPhoneHash()){Update.abort();updErr="File does not match Workshop approval.";return;}
-    if (Update.end()) updOk = true; else updErr = String("Couldn't finish: ") + Update.errorString();
+    if (Update.end()) { updOk = true; updateTried(web.arg("release")); } else updErr = String("Couldn't finish: ") + Update.errorString();
   } else if (up.status == UPLOAD_FILE_ABORTED) { updating = updOk = false; Update.abort(); updErr = "The upload stopped part way. Nothing was changed."; }
 }
 void updDone() {
@@ -716,6 +716,8 @@ void startWeb() {                                 // normal running: details + u
   web.begin();
 }
 
+// ---------- a new version on trial ----------
+#include "UpdateTrial.h"                       // an update that doesn't start undoes itself
 // ---------- buttons ----------
 // (upSince and downWas are declared near the top: the USB test command uses them too)
 // ---------- test picture: every LED in each colour, then the panel in 4 labelled strips of 8 rows ----------
@@ -901,6 +903,7 @@ void setup() {
   else if (digitalRead(BTN_DOWN) == LOW) { testMode = true; testFrom = millis(); downWas = true; Serial.println("Test picture (press BRIGHTNESS to leave)"); }
   paint();
   Serial.println(FW_ID);
+  if (updateTrialStart(SIGN_VERSION)) Serial.println("v" + badUpdate + " didn't start properly, went back to v" SIGN_VERSION);
   bool wantSetup = prefs.getBool("setup", false) || (!productLocked && !wSsid.length()) || digitalRead(BTN_UP) == LOW;
   prefs.remove("setup");
   if (wantSetup) { startSetup(); return; }
@@ -998,6 +1001,7 @@ void autoUpdate() {                                // called when the meter says
   AutoRel r = autoParse(j);
   if (!r.v.length()) { autoLast = "approved update didn't check out"; return; }
   if (verCmp(r.v, SIGN_VERSION) <= 0) return;      // up to date
+  if (updateGaveUp(r.v)) return;                  // tried and went back: wait for a newer one
   installApproved(r);
 }
 void installApproved(const AutoRel& r) {
@@ -1026,6 +1030,7 @@ void installApproved(const AutoRel& r) {
   char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", d[i]);
   bool good = hashOk && (long)updGot == r.size && r.sha.equalsIgnoreCase(hex) && sawId && route.accepts('S',productLocked);
   if (!good || !Update.end()) { Update.abort(); updating = false; autoLast = "v" + r.v + " not installed"; Serial.println("Auto update: " + autoLast); return; }
+  updateTried(r.v);
   Serial.println("Auto update: installed v" + r.v + ", restarting");
   delay(100);
   ESP.restart();
@@ -1102,7 +1107,7 @@ void reportDisplay(uint32_t ip,const char* token,bool approved) {
      !strcmp(token,result.token) && !updating) {
     AutoRel rel;
     rel.v=result.version;rel.file=result.file;rel.sha=result.sha;rel.size=result.size;
-    if(rel.v.length() && rel.file.length() && rel.sha.length()==64)installApproved(rel);
+    if(rel.v.length() && rel.file.length() && rel.sha.length()==64 && !updateGaveUp(rel.v))installApproved(rel);
   }
 }
 // UART carries all readings. WiFi only reports this display for updates.
@@ -1207,6 +1212,7 @@ void displayLink() {
 void loop() {
   uint32_t now = millis();
   matrix.sampleRefresh(now);
+  updateTrialTick(now);
 #ifdef POCKETSPL_INTEGRATED
   if (!updating) { if(!Service::reserved())buttons();serialIn(); }
   static bool dark=false; if(Service::reserved()){if(!dark)matrix.darkForUpdate();dark=true;delay(1);return;}dark=false;

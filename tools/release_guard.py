@@ -1,5 +1,5 @@
 """Check each independent feed before the Pages artifact is uploaded."""
-import hashlib,json,re,sys,time
+import json,re,sys,time
 from pathlib import Path
 from urllib.request import urlopen
 FEEDS=('latest.json','sign-latest.json','ps1s/latest.json','ps1s/sign-latest.json')

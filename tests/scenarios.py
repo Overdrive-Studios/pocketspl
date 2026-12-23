@@ -35,6 +35,7 @@ using String=std::string;
 using std::min;
 using std::max;
 struct Console { void println(String){} } Serial;
+[[maybe_unused]] static void updateTried(const String&){}
 uint32_t nowMs;
 uint32_t millis(){return nowMs;}
 """
@@ -196,7 +197,7 @@ struct Server {
 } server;
 String lockPin="1234";
 """
-control += part("uint32_t pinBlockAt =", "bool rejectCrossSite() {")
+control += part("uint32_t pinBlockAt =", "// Is this request coming from another website")
 control += fn("bool validTopic(const String& t) {")
 control += part("struct MidiIn {","void mixLoad() {")
 control += r"""
