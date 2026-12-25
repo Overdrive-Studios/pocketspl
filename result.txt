@@ -1,9 +1,9 @@
-run 50810969671 sha 8e004ef84f66ab07b53b3158fddd2cdd599a0d65
+run 51692775894 sha d8d6d78ba00fcd27593dd90e9e7e12539b774bb4
 build success
 deploy success
 {
-  "version": "2.1.13",
-  "notes": "Factory reset from the Workshop over USB, keeping calibration, serial and licences. Battery meters on venue Wi-Fi let the radio rest between messages again.",
-  "url": "fw/PocketSPL-2.1.13.bin",
-  "size": 1947280
+  "version": "2.1.14",
+  "notes": "Keeps a restart log: why the meter last restarted (power dip, crash or freeze), how long it had run and the battery voltage. Also reads any crash the chip saved, including from older software. Shown in the Workshop when plugged in. If an update doesn't start properly, the meter goes back to the previous version by itself. Better protection from other websites. A factory reset can't lose calibration or licences if power is lost. More accurate treble (A and C weighting). Phone page opens faster, runs much lighter and no longer stalls. Calibration only accepts a steady 94 dB, 1 kHz calibrator tone. Installed meters rejoin the venue Wi-Fi by themselves after a power cut. Alerts no longer repeat when the level hovers at the limit. Update, battery-flat and logo messages light the screen if it's asleep.",
+  "url": "fw/PocketSPL-2.1.14.bin",
+  "size": 1959408
 }
