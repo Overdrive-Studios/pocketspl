@@ -3,6 +3,9 @@
 #   bash tests/sim/run.sh [random lives]     needs arduino-cli with the esp32 core, the Adafruit GFX library and g++
 # story: a battery meter's evening, readings and logs checked against what was "played". extras: venues, logo, signs, full storage,
 # updates, factory reset. cut: power lost at each storage step. fuzz: random phones, buttons, USB commands, faults and dropouts.
+# The sign: pair.cpp runs the real meter program and the real sign program side by side. ps1s = the two boards of a PS-1S on their
+# cable (readings, limit alarm, damaged cable, WiFi details, calibration and updates through the display), stage = a meter and a stage
+# sign on venue WiFi (finding, pairing codes, outages, uploads, removal, automatic update). Then random lives of both.
 # Longer ones, by hand: "sim soak" (60 h across the 49.7-day clock rollover) and "sim venue" (three nights at a venue).
 set -eu
 lives=${1:-60}; root=$(cd "$(dirname "$0")/../.." && pwd); here="$root/tests/sim"; w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
@@ -25,3 +28,13 @@ for i in $(seq 1 45); do ./fast cut $i st/c$i 0 >/dev/null; ./fast cut $i st/c$i
 export ASAN_OPTIONS=detect_leaks=0
 seq 1 "$lives" | xargs -P"$(nproc)" -I{} sh -c 'e=./san; [ $(({} % 3)) = 0 ] && e=./sanI; $e fuzz {} "" 60 > f{}.txt 2>&1 || { tail -15 f{}.txt; exit 255; }'
 echo "$lives random lives, both meter builds: passed"
+# ---------- meter + sign ----------
+mkdir -p inc/sgn sgn shots; for h in DNSServer.h Adafruit_Protomatter.h; do echo '#include "sim.h"' > inc/$h; done; cp "$here"/pair.* .
+for h in "$root"/firmware/PocketSPL-Sign/*.h "$root/ps1s/service.h"; do sed 's/#pragma once//; s/extern "C" bool/bool/' "$h" > "sgn/$(basename "$h")"; done
+if [ -n "${SIGN_CPP:-}" ]; then cp "$SIGN_CPP" sgn/sign.cpp; else arduino-cli compile --preprocess --fqbn esp32:esp32:adafruit_matrixportal_esp32s3 "$root/firmware/PocketSPL-Sign" > sgn/sign.cpp; fi
+python3 "$here/same.py" meter.cpp,UpdateTrial.h,ImageRoute.h sgn/sign.cpp,sgn/UpdateTrial.h,sgn/ImageRoute.h same.inc
+g++ $X -fpermissive $S -DPOCKETSPL_INTEGRATED=1 pair.cpp "$gfx/Adafruit_GFX.cpp" -o pairI & g++ $X -fpermissive $S pair.cpp "$gfx/Adafruit_GFX.cpp" -o pairS & wait
+export ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=0
+./pairI ps1s; ./pairS stage
+seq 1 "$((lives / 2))" | xargs -P"$(nproc)" -I{} sh -c 'e=./pairI; [ $(({} % 2)) = 0 ] && e=./pairS; $e fuzz {} 60 > p{}.txt 2>&1 || { tail -15 p{}.txt; exit 255; }'
+echo "$((lives / 2)) random lives of a meter and a sign together: passed"

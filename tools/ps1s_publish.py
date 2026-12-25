@@ -2,21 +2,37 @@
 A PS-1S version that's already in web/ps1s is published exactly as committed (the bytes customers' units have).
 A NEW version (models.json bumped, no committed file) is published from THIS cloud build, so every new PS-1S file can
 be rebuilt from the repo by anyone: no more files built on one person's computer.
+A version that's already live but was never committed keeps its live bytes: a rebuild of the same version is never
+byte-for-byte the same, and release_guard.py would (rightly) stop the release.
   python3 tools/ps1s_publish.py <integrated meter .bin> <integrated display .bin> <site folder>"""
-import hashlib, json, re, shutil, sys
+import hashlib, json, re, shutil, sys, time
 from pathlib import Path
+from urllib.request import urlopen
 root = Path(__file__).resolve().parents[1]
 models = json.loads((root / 'models.json').read_text())['targets']
 notes = json.loads((root / 'ps1s' / 'notes.json').read_text())
 built = {'M': Path(sys.argv[1]), 'S': Path(sys.argv[2])}
 site = Path(sys.argv[3]) / 'ps1s'
 shutil.copytree(root / 'web' / 'ps1s', site)
+def live(name):
+    with urlopen('https://overdrive-studios.github.io/pocketspl/ps1s/' + name + '?release=' + str(time.time_ns()), timeout=60) as r: return r.read()
+def keep_live(site, feed, name, v, live):
+    """True when this version is live already: its feed and file are copied as they are."""
+    was = json.loads(live(feed))
+    if was['version'] != v: return False
+    data = live(name)
+    if was['url'] != name or was['size'] != len(data): raise SystemExit('The live %s does not match its own details' % name)
+    (site / name).write_bytes(data); (site / feed).write_bytes(live(feed))
+    return True
 feeds = {'M': ('integrated-meter', 'latest.json'), 'S': ('integrated-display', 'sign-latest.json')}
 for k, (target, feed) in feeds.items():
     v = models[target]['version']
     name = 'PS1S-%s-%s.bin' % (k, v)
     if (site / name).exists():
         print(target, v, 'already released: publishing the committed file')
+        continue
+    if keep_live(site, feed, name, v, live):
+        print(target, v, 'already live: keeping the live file')
         continue
     note = notes.get(k, {}).get(v)
     if not note: raise SystemExit('ps1s/notes.json has no note for %s %s' % (k, v))

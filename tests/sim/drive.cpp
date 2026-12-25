@@ -10,15 +10,30 @@ namespace sim{uint64_t us=0;int crit=0;int pin[64]={};int resetReason=1;std::map
  float levelDb=70;int kind=0;bool micDead=false;uint64_t audioAt=0;bool inAudio=false,audioOn=false;long blocks=0;
  float noise[4096];int np=0;double ph=0;
  void tick(){ if(!audioOn||inAudio||crit)return; inAudio=true; while(audioAt<=us){ audioAt+=5333; blocks++; processAudio(); } inAudio=false; }
- void advance(uint64_t d){ uint64_t e=us+d; while(us<e){ uint64_t s=std::min<uint64_t>(e-us,5333); us+=s; tick(); } } }
+
+#ifdef PAIR
+ void advance(uint64_t d){ pairWait(d); }   // two devices at once (pair.cpp): waiting lets the other one run
+ void pass(uint64_t d){ uint64_t e=us+d;
+#else
+ void advance(uint64_t d){ uint64_t e=us+d;
+#endif
+  while(us<e){ uint64_t s=std::min<uint64_t>(e-us,5333); us+=s; tick(); } } }
 SimSerial Serial,Serial1;SimESP ESP;SimFS LittleFS;SimWiFi WiFi;SimMDNS MDNS;SimUpdate Update;SimWire Wire;SPIClass SPI;
 extern "C" size_t strlcpy(char*d,const char*s,size_t n){size_t l=strlen(s);if(n){size_t k=std::min(l,n-1);memmove(d,s,k);d[k]=0;}return l;}
 uint32_t esp_random(){return rng();}
 uint32_t esp_rom_crc32_le(uint32_t c,const uint8_t*b,uint32_t n){c=~c;while(n--){c^=*b++;for(int k=0;k<8;k++)c=c&1?c>>1^0xEDB88320:c>>1;}return ~c;}
 static esp_partition_t P0{1507328,0},P1{3342336,0x10000},P2{3342336,0x340000};
 const esp_partition_t*esp_partition_find_first(int,int s,const char*){return &P0;} const esp_partition_t*esp_ota_get_next_update_partition(void*){return &P2;} const esp_partition_t*esp_ota_get_running_partition(){return &P1;}
-SemaphoreHandle_t xSemaphoreCreateMutex(){return new int(0);} int xSemaphoreTake(SemaphoreHandle_t m,uint32_t){int&x=*(int*)m;if(x){fprintf(stderr,"deadlock\n");abort();}x=1;return 1;} int xSemaphoreGive(SemaphoreHandle_t m){*(int*)m=0;return 1;}
-int xTaskCreate(TaskFunction_t f,const char*n,int,void*a,int,TaskHandle_t*h){ if(!strcmp(n,"alert"))f(a); if(h)*h=(void*)1; return 1;}
+SemaphoreHandle_t xSemaphoreCreateMutex(){return new int(0);} int xSemaphoreTake(SemaphoreHandle_t m,uint32_t){int&x=*(int*)m;
+#ifdef PAIR
+ for(int i=0;x&&i<60000;i++)pairWait(1000);
+#endif
+ if(x){fprintf(stderr,"deadlock\n");abort();}x=1;return 1;} int xSemaphoreGive(SemaphoreHandle_t m){*(int*)m=0;return 1;}
+int xTaskCreate(TaskFunction_t f,const char*n,int,void*a,int,TaskHandle_t*h){
+#ifdef PAIR
+ if(!strcmp(n,"sign-feed")){pairTask(n,f,a);return 1;}
+#endif
+ if(!strcmp(n,"alert"))f(a); if(h)*h=(void*)1; return 1;}
 int xTaskCreatePinnedToCore(TaskFunction_t f,const char*n,int s,void*a,int p,TaskHandle_t*h,int){ if(!strcmp(n,"audio")){sim::audioOn=true;sim::audioAt=sim::us;return 1;} return xTaskCreate(f,n,s,a,p,h);}
 int i2s_read(i2s_port_t,void*b,size_t n,size_t*got,uint32_t){ int32_t*o=(int32_t*)b; int k=n/4; float g=pow(10,(sim::levelDb-123.01)/20)*8388608.f; if(sim::kind==1)g*=1.41421356f;
  for(int i=0;i<k;i++){ float v; if(sim::micDead)v=0; else if(sim::kind==1){v=sin(sim::ph)*g;sim::ph+=2*M_PI*1000/48000;if(sim::ph>2*M_PI)sim::ph-=2*M_PI;} else {v=sim::noise[sim::np++&4095]*g;} o[i]=(int32_t)std::max(-8388608.f,std::min(8388607.f,v))*256; } *got=n; return 0;}
@@ -48,7 +63,7 @@ long reqs=0;
 void WebServer::handleClient(){ if(q.empty()||!up)return; r=q.front();q.pop_front();res={};reqs++; H*h=nullptr;for(auto&x:hs)if(x.p==r.uri&&(x.m==HTTP_ANY||x.m==r.method)){h=&x;break;}
  if(h&&h->uf&&r.file.size()){ u.status=UPLOAD_FILE_START;u.currentSize=0;h->uf(); size_t n=r.abortUpload?r.file.size()/2:r.file.size(); for(size_t o=0;o<n;o+=1436){u.status=UPLOAD_FILE_WRITE;u.currentSize=std::min<size_t>(1436,n-o);memcpy(u.buf,&r.file[o],u.currentSize);h->uf();} u.status=r.abortUpload?UPLOAD_FILE_ABORTED:UPLOAD_FILE_END;h->uf(); if(r.abortUpload){last=res;return;} }
  if(h)h->f();else nf(); if(!res.sends){fprintf(stderr,"no reply to %s\n",r.uri.c_str());abort();} if(res.want!=0&&res.want!=(size_t)-1&&res.want!=res.body.size()){fprintf(stderr,"length wrong %s\n",r.uri.c_str());abort();} if(sim::crit){fprintf(stderr,"lock left\n");abort();}
- if(res.type=="application/json"){J j{res.body};if(!j.ok()){fprintf(stderr,"BAD JSON from %s at %zu: ...%s\n",r.uri.c_str(),j.i,res.body.substr(j.i>120?j.i-120:0,200).c_str());abort();}} last=res; }
+ if(res.type=="application/json"){J j{res.body};if(!j.ok()){fprintf(stderr,"BAD JSON from %s at %zu: ...%s\n",r.uri.c_str(),j.i,res.body.substr(j.i>120?j.i-120:0,200).c_str());abort();}} last=res; if(r.out)*r.out=res; }
 extern int bad,good;
 #define CHECK(c,...) do{if(!(c)){printf("WRONG %s: ",#c);printf(__VA_ARGS__);puts("");bad++;}else good++;}while(0)
 string get(const string&uri,std::map<string,string> a={},int m=HTTP_GET,string file=""){ sim::Req r;r.uri=uri;r.args=a;r.method=m;r.file=file;r.hdr["X-PSPL"]="1"; server.q.push_back(r); for(int i=0;i<50&&!server.q.empty();i++)loop(); if(!server.q.empty()){server.q.clear();CHECK(false,"no answer (WiFi off?) %s",uri.c_str());return "";} return server.last.body; }
@@ -63,9 +78,11 @@ int bad=0,good=0;
 void boot(){ std::normal_distribution<float> g; std::mt19937 r2(5); for(float&x:sim::noise)x=g(r2); double e=0;for(float x:sim::noise)e+=x*x; for(float&x:sim::noise)x/=sqrt(e/4096); setup(); }
 void invariants(const char*w){ CHECK(wMode>=0&&wMode<=2&&rMode>=0&&rMode<NUM_R&&rMode!=R_RTA,"%s w%d r%d",w,wMode,rMode); CHECK(fabsf(calOffset)<=20,"%s cal %f",w,calOffset); CHECK(amberFrom<redFrom&&amberFrom>=50&&redFrom<=125,"%s %d %d",w,amberFrom,redFrom); CHECK(limDb>=60&&limDb<=125&&limWin>=0&&limWin<=2&&limGap>=1&&limGap<=20,"%s lim",w); CHECK(venCount>=0&&venCount<=VEN_MAX&&venAct<venCount&&venAct>=-1,"%s ven",w); CHECK(markCount<=MARK_MAX,"%s",w); CHECK(ssSecs>=10&&ssSecs<=3600,"%s",w); CHECK(!lockPin.length()||validPin(lockPin),"%s",w); CHECK(validApName(apName)&&validApPass(apPass),"%s ap",w); CHECK(validTopic(alTopic),"%s",w); CHECK(schN<=SCH_MAX,"%s",w); }
 int fuzz(int seed,double secs); int screens(); int soak(); int cut(int); int story(); int venue(); int extras(int);
+#ifndef PAIR
 int main(int c,char**v){ string m=v[1]; int seed=c>2?atoi(v[2]):1; rng.seed(seed); if(c>3)stateFile=v[3]; if(stateFile.size())loadState(); int r=0;
  try{ if(m=="fuzz")r=fuzz(seed,c>4?atof(v[4]):600); if(m=="screens")r=screens(); if(m=="soak")r=soak(); if(m=="cut")r=cut(c>4?atoi(v[4]):-1); if(m=="story")r=story(); if(m=="venue")r=venue(); if(m=="extras")r=extras(c>4?atoi(v[4]):1); }
  catch(sim::Restart&x){ saveState(); printf("restarted (%s)\n",x.why); } printf("%s seed %d: %d checks ok, %d wrong, %ld requests, %.0f s simulated\n",m.c_str(),seed,good,bad,reqs,sim::us/1e6); return r||bad?1:0; }
+#endif
 // ---------- random everything ----------
 static const char* KEYS[]={
 #include "keys.inc"

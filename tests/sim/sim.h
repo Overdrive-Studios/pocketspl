@@ -41,6 +41,9 @@ static inline uint32_t millis(){sim::us+=1;return (uint32_t)(sim::us/1000);}
 static inline void delay(uint32_t ms){sim::advance((uint64_t)ms*1000);}
 static inline void yield(){}
 uint32_t esp_random();
+#ifdef PAIR
+void pairWait(uint64_t);void pairTask(const char*,void(*)(void*),void*);
+#endif
 // ---- print ----
 class Print{public: virtual ~Print(){} virtual size_t write(uint8_t)=0; virtual size_t write(const uint8_t*b,size_t n){size_t k=0;while(n--)k+=write(*b++);return k;}
  size_t write(const char*b,size_t n){return write((const uint8_t*)b,n);}
@@ -154,7 +157,7 @@ struct HTTPClient{std::string u;sim::Net r{-1,""};struct ST:NetworkClient{std::s
 // web server
 enum HTTPMethod{HTTP_ANY,HTTP_GET,HTTP_POST,HTTP_OPTIONS}; enum{UPLOAD_FILE_START,UPLOAD_FILE_WRITE,UPLOAD_FILE_END,UPLOAD_FILE_ABORTED}; struct HTTPUpload{int status;size_t currentSize,totalSize;uint8_t buf[1436];}; enum{HC_NONE,HC_WAIT_READ,HC_WAIT_CLOSE};
 #define CONTENT_LENGTH_UNKNOWN ((size_t)-1)
-namespace sim{struct Req{std::string uri;std::map<std::string,std::string> args,hdr;int method=HTTP_GET;std::string file;bool abortUpload=false;std::string host="192.168.4.1";};struct Res{int code=0;std::string type,body;std::map<std::string,std::string> hdr;int sends=0;size_t want=0;};}
+namespace sim{struct Req{std::string uri;std::map<std::string,std::string> args,hdr;int method=HTTP_GET;std::string file;bool abortUpload=false;std::string host="192.168.4.1";struct Res*out=nullptr;};struct Res{int code=0;std::string type,body;std::map<std::string,std::string> hdr;int sends=0;size_t want=0;};}
 struct WebServer{WebServer(int){} virtual ~WebServer(){} std::deque<sim::Req> q;sim::Req r;sim::Res res,last;bool up=false;HTTPUpload u;struct H{std::string p;int m;std::function<void()> f,uf;};std::vector<H> hs;std::function<void()> nf;int _currentStatus=0;uint32_t _statusChange=0;struct{bool hasClient(){return false;}}_server; void closeClient(){}
  template<class F> void on(const char*p,F f){hs.push_back({p,HTTP_ANY,f,nullptr});} template<class F> void on(const char*p,HTTPMethod m,F f){hs.push_back({p,m,f,nullptr});} template<class F,class G> void on(const char*p,HTTPMethod m,F f,G g){hs.push_back({p,m,f,g});} template<class F> void onNotFound(F f){nf=f;}
  void begin(){up=true;} void stop(){up=false;} void collectHeaders(const char**,int){} bool hasArg(const char*k){return r.args.count(k);} String arg(const char*k){auto i=r.args.find(k);return i==r.args.end()?String():String(i->second);} String header(const char*k){auto i=r.hdr.find(k);return i==r.hdr.end()?String():String(i->second);} String hostHeader(){return String(r.host);} String uri(){return String(r.uri);} int method(){return r.method;} NetworkClient client(){return {};} HTTPUpload&upload(){return u;}

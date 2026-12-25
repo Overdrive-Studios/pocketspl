@@ -11,4 +11,5 @@ for test in regression scenarios wired pairing code-pairing remove-screen licenc
  python3 "tests/$test.py"
 done
 python3 tests/release_guard.py
+python3 tests/ps1s_publish.py
 (cd ps1s && bash test.sh)

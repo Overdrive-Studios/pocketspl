@@ -42,6 +42,7 @@ class String {
   void trim() { size_t a = 0, b = s.size(); while (a < b && isspace((unsigned char)s[a])) a++; while (b > a && isspace((unsigned char)s[b - 1])) b--; s = s.substr(a, b - a); }
   long toInt() const { return atol(s.c_str()); }
   float toFloat() const { return (float)atof(s.c_str()); }
+  bool startsWith(const String& p, unsigned o) const { return o + p.s.size() <= s.size() && s.compare(o, p.s.size(), p.s) == 0; }
   bool startsWith(const String& p) const { return s.compare(0, p.s.size(), p.s) == 0 && s.size() >= p.s.size(); }
   bool equalsIgnoreCase(const String& o) const { if (s.size() != o.s.size()) return false; for (size_t i = 0; i < s.size(); i++) if (tolower((unsigned char)s[i]) != tolower((unsigned char)o.s[i])) return false; return true; }
   bool concat(const String& o){s+=o.s;return true;} bool concat(char c){s+=c;return true;} bool concat(const char*c){s+=c;return true;}
