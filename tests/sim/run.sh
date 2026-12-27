@@ -23,7 +23,7 @@ P
 cd "$w"; X="-std=gnu++2b -w -DARDUINO_ARCH_ESP32 -DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM -DARDUINO=10800 -Iinc -I$gfx -I."; S="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 g++ $X $S drive.cpp "$gfx/Adafruit_GFX.cpp" -o san & g++ $X $S -DPOCKETSPL_INTEGRATED=1 drive.cpp "$gfx/Adafruit_GFX.cpp" -o sanI & wait
 g++ $X -O2 drive.cpp "$gfx/Adafruit_GFX.cpp" -o fast
-./fast story; for l in 1 2 3; do ./san extras 1 st/x $l; done
+./fast story; ./san aod; for l in 1 2 3; do ./san extras 1 st/x $l; done
 for i in $(seq 1 45); do ./fast cut $i st/c$i 0 >/dev/null; ./fast cut $i st/c$i $i >> cut.log; ./fast cut $i st/c$i -1 >> cut.log || { tail -5 cut.log; exit 1; }; done; echo "power cut at 45 different storage steps: nothing lost"
 export ASAN_OPTIONS=detect_leaks=0
 seq 1 "$lives" | xargs -P"$(nproc)" -I{} sh -c 'e=./san; [ $(({} % 3)) = 0 ] && e=./sanI; $e fuzz {} "" 60 > f{}.txt 2>&1 || { tail -15 f{}.txt; exit 255; }'

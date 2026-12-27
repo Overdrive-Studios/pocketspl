@@ -77,10 +77,10 @@ void serial(const string&s){for(char c:s)Serial.in.push_back(c);Serial.in.push_b
 int bad=0,good=0;
 void boot(){ std::normal_distribution<float> g; std::mt19937 r2(5); for(float&x:sim::noise)x=g(r2); double e=0;for(float x:sim::noise)e+=x*x; for(float&x:sim::noise)x/=sqrt(e/4096); setup(); }
 void invariants(const char*w){ CHECK(wMode>=0&&wMode<=2&&rMode>=0&&rMode<NUM_R&&rMode!=R_RTA,"%s w%d r%d",w,wMode,rMode); CHECK(fabsf(calOffset)<=20,"%s cal %f",w,calOffset); CHECK(amberFrom<redFrom&&amberFrom>=50&&redFrom<=125,"%s %d %d",w,amberFrom,redFrom); CHECK(limDb>=60&&limDb<=125&&limWin>=0&&limWin<=2&&limGap>=1&&limGap<=20,"%s lim",w); CHECK(venCount>=0&&venCount<=VEN_MAX&&venAct<venCount&&venAct>=-1,"%s ven",w); CHECK(markCount<=MARK_MAX,"%s",w); CHECK(ssSecs>=10&&ssSecs<=3600,"%s",w); CHECK(!lockPin.length()||validPin(lockPin),"%s",w); CHECK(validApName(apName)&&validApPass(apPass),"%s ap",w); CHECK(validTopic(alTopic),"%s",w); CHECK(schN<=SCH_MAX,"%s",w); }
-int fuzz(int seed,double secs); int screens(); int soak(); int cut(int); int story(); int venue(); int extras(int);
+int fuzz(int seed,double secs); int screens(); int soak(); int cut(int); int story(); int venue(); int extras(int); int aod();
 #ifndef PAIR
 int main(int c,char**v){ string m=v[1]; int seed=c>2?atoi(v[2]):1; rng.seed(seed); if(c>3)stateFile=v[3]; if(stateFile.size())loadState(); int r=0;
- try{ if(m=="fuzz")r=fuzz(seed,c>4?atof(v[4]):600); if(m=="screens")r=screens(); if(m=="soak")r=soak(); if(m=="cut")r=cut(c>4?atoi(v[4]):-1); if(m=="story")r=story(); if(m=="venue")r=venue(); if(m=="extras")r=extras(c>4?atoi(v[4]):1); }
+ try{ if(m=="fuzz")r=fuzz(seed,c>4?atof(v[4]):600); if(m=="screens")r=screens(); if(m=="soak")r=soak(); if(m=="cut")r=cut(c>4?atoi(v[4]):-1); if(m=="story")r=story(); if(m=="aod")r=aod(); if(m=="venue")r=venue(); if(m=="extras")r=extras(c>4?atoi(v[4]):1); }
  catch(sim::Restart&x){ saveState(); printf("restarted (%s)\n",x.why); } printf("%s seed %d: %d checks ok, %d wrong, %ld requests, %.0f s simulated\n",m.c_str(),seed,good,bad,reqs,sim::us/1e6); return r||bad?1:0; }
 #endif
 // ---------- random everything ----------

@@ -62,6 +62,29 @@ int story(){ // a battery meter's evening, then an installed meter's
  sim::battPct=2; sim::battV=3.3; sim::battRate=-10; bool off=false; try{runFor(30);}catch(sim::Restart&r){off=!strcmp(r.why,"off");} CHECK(off,"flat battery switches off"); CHECK(sim::fs.count("/cur.bin"),"log kept");
  return 0; }
 
+int aod(){ // the always-on screen: right reading, wakes properly, and no pixel lit for long
+ auto lit=[&]{long n=0;for(uint16_t p:oled.px)n+=p!=0;return n;}; auto shot=[&](const char*n){system("mkdir -p shots");ppm(string("shots/aod_")+n+".ppm");}; auto has=[&](uint16_t c){for(uint16_t p:oled.px)if(p==c)return true;return false;};
+ sim::kind=1; WiFi.stations=1; boot(); get("/api/set",{{"wifiauto","0"},{"bright","15"},{"amber","85"},{"red","95"}}); sim::levelDb=78; runFor(6); long full=lit(); shot("0_normal"); int was=oled.master;
+ string j=get("/api/set",{{"ssmode","2"},{"sssecs","30"}}); j=get("/api/state"); CHECK(j.find("\"mode\":2")!=string::npos,"phone sees it"); CHECK(sim::nvs["ssMode"].b[0]==2,"saved");
+ runFor(33); CHECK(oled.on&&dimmed&&oled.master==4,"on and dim: on %d master %d",(int)oled.on,oled.master); shot("1_quiet"); long a=lit(); CHECK(a>200&&a<full/2,"lit %ld of %ld",a,full); CHECK(has(CL_TEXT)&&!has(CL_CAUTION)&&!has(CL_OVER),"white when quiet");
+ int p0=oled.pushes; runFor(10); printf("bands sent in 10 s: %d\n",oled.pushes-p0); CHECK(oled.pushes-p0<330,"redraws %d",oled.pushes-p0);
+ sim::levelDb=88; runFor(4); shot("2_amber"); CHECK(has(CL_CAUTION)&&dimmed,"amber"); sim::levelDb=103; runFor(4); shot("3_red"); CHECK(has(CL_OVER)&&dimmed,"red, still resting");
+ get("/api/set",{{"sswake","1"}}); runFor(1); CHECK(!dimmed&&oled.master==was,"wakes at red when asked: master %d",oled.master); get("/api/set",{{"sswake","0"}}); sim::levelDb=78; runFor(34); CHECK(dimmed,"rests again");
+ int w=wMode,r=rMode; tapBtn(0.1); CHECK(!dimmed&&oled.master==was&&wMode==w&&rMode==r,"a press only wakes"); runFor(.3); CHECK(lit()>full/2,"full screen back"); runFor(34);
+ get("/api/set",{{"mark","Support on"}}); runFor(.5); CHECK(lit()>a,"message shown"); runFor(40); CHECK(dimmed,"and back");
+ get("/api/set",{{"limOn","1"},{"limDb","90"},{"limWin","0"},{"r","4"}}); sim::levelDb=94; runFor(100); shot("4_over_limit"); CHECK(limState==2&&has(CL_OVER),"over limit st %d",limState); get("/api/set",{{"limOn","0"},{"r","0"}});
+ sim::micDead=true; runFor(40); shot("5_mic"); CHECK(has(CL_OVER),"mic fault shown"); sim::micDead=false; runFor(40);
+ get("/api/set",{{"bright","2"}}); runFor(35); CHECK(oled.master==2,"never brighter than the owner's setting: %d",oled.master);
+ get("/api/set",{{"bright","15"},{"r","2"},{"stgOn","1"}}); sim::levelDb=97; runFor(340); CHECK(dimmed,"rests once the stage check is done"); shot("6_stage"); get("/api/set",{{"stgOn","0"},{"r","0"}});
+ runFor(40); CHECK(dimmed,"resting"); { bool edge=false; for(int i=0;i<77;i++){ sim::levelDb=i%2?103.4:118.8; for(int q=0;q<30;q++){runFor(2); for(int y=0;y<128;y++){if(!edge&&(oled.px[y*128]||oled.px[y*128+127]||oled.px[y]||oled.px[127*128+y])){printf("edge at %d of place %d, dimmed %d toast %d\n",y,i,(int)dimmed,(int)(toastUntil!=0));ppm("shots/aod_edge.ppm");} edge|=oled.px[y*128]||oled.px[y*128+127]||oled.px[y]||oled.px[127*128+y];}} if(i==1)shot("7_three_digits"); } CHECK(!edge,"something runs off the screen"); }
+ // burn-in: how often each pixel is lit over 77 minutes, always on against the normal screen left on
+ auto wear=[&](int mins,double&mx,double&tot){ std::vector<double> n(16384); int k=0; for(int s=0;s<mins*12;s++){ sim::levelDb=75+R(25); runFor(5); k++; for(int i=0;i<16384;i++){uint16_t c=oled.px[i]; n[i]+=((c>>11)/31.+(c>>5&63)/63.+(c&31)/31.)/3*(oled.master+1)/16;} } mx=tot=0; for(double x:n){mx=std::max(mx,x/k);tot+=x/k;} tot/=16384; };
+ runFor(40); double m2,t2,m0,t0; wear(77,m2,t2); get("/api/set",{{"ss","0"}}); runFor(2); wear(20,m0,t0); printf("hardest-worked pixel: always on %.3f, normal %.3f. light given out: %.4f against %.4f\n",m2,m0,t2,t0); CHECK(m2<m0/6&&t2<t0/4,"wear");
+ get("/api/set",{{"ss","1"},{"ssmode","7"}}); CHECK(ssMode==0,"nonsense is off"); get("/api/set",{{"ssmode","2"}}); 
+ // every place it uses stays on the screen
+ for(uint32_t s=0;s<77;s++){int x,t;aodPlace(s,x,t);CHECK(x>=2&&x+AOD_W<=126&&t>=2&&t+52<=126,"place %u: %d %d",s,x,t);}
+ return 0; }
+
 int64_t wall(){return sim::realEpoch+(int64_t)(sim::us-sim::epochAt)/1000;}
 void until(int d,int h,int m){ // Brisbane time, December 2026
  int64_t t=(1798027200LL-22*3600+(d-23)*86400LL+h*3600+m*60)*1000; while(wall()<t)runFor(20); }

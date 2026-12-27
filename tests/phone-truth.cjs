@@ -10,7 +10,7 @@ const { chromium } = require('playwright-core'), fs = require('node:fs'), assert
   let stall = false, refuse = false, posted = '';
   const srv = http.createServer((q,r) => { const u = new URL(q.url,'http://x');
     if (u.pathname === '/') { r.setHeader('Content-Type','text/html; charset=utf-8'); return r.end(body); }
-    if (u.pathname === '/api/state' || u.pathname === '/api/set') { if (u.searchParams.has('sch') && !refuse) st.sch = u.searchParams.get('sch');
+    if (u.pathname === '/api/state' || u.pathname === '/api/set') { if (u.searchParams.has('sch') && !refuse) st.sch = u.searchParams.get('sch'); if (u.searchParams.has('ssmode')) st.ss.mode = +u.searchParams.get('ssmode');
       const j = JSON.stringify(st); r.setHeader('Content-Type','application/json'); r.setHeader('Content-Length',Buffer.byteLength(j));
       if (stall) { r.write(j.slice(0,300)); return; }                       // half the reply, then the WiFi drops
       return r.end(j); }
@@ -27,6 +27,15 @@ const { chromium } = require('playwright-core'), fs = require('node:fs'), assert
     await page.route(u=>!u.href.startsWith(base), r => /auto\.json/.test(r.request().url())
       ? r.fulfill({json:{v:'2.1.14',s8:size,h8:'a'.repeat(64),g8:'A'.repeat(86)}}) : r.abort());
     await page.goto(base); await page.waitForFunction(()=>document.getElementById('conn').textContent==='Live',null,{timeout:8000});
+    // always on: the third screen saver choice
+    await page.evaluate(()=>{showTab('settings');openPage('display');}); const aod = page.locator('#segSsMode button[data-v="2"]');
+    check('always on is offered', await aod.isVisible() && !(await page.locator('#ssAod').isVisible()));
+    await aod.click(); await page.waitForFunction(()=>document.querySelector('#segSsMode button[data-v="2"]').classList.contains('on'),null,{timeout:4000});
+    check('always on reaches the meter and shows as chosen', st.ss.mode===2 && await page.locator('#ssAod').isVisible());
+    if (process.env.SHOT) { await aod.evaluate(e=>e.closest('.card').scrollIntoView()); await page.waitForTimeout(400); await page.screenshot({path:process.env.SHOT}); }
+    check('the buttons fit the phone', await page.evaluate(()=>[...document.querySelectorAll('#segSsMode button')].every(b=>b.scrollWidth<=b.clientWidth+1) && document.documentElement.scrollWidth<=innerWidth));
+    await page.evaluate(()=>closePage()); await page.waitForTimeout(300);
+    check('the menu says so', (await page.evaluate(()=>document.body.innerText)).includes('Clean · always on'));
     // the schedule
     await page.evaluate(()=>{ schRows=[{d:5,date:0,on:1110,off:120,lim:255,name:cleanName('Café Übermäßig été')}]; schDirty=true; });
     check('event names always fit the meter (20 bytes)', await page.evaluate(()=>new TextEncoder().encode(schRows[0].name).length<=20));

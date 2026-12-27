@@ -47,7 +47,7 @@
     - Gig log: every minute LAeq, LCeq, LAFmax and LCpeak, up to 24 hours, with markers.
       It's saved in the meter every minute and kept after switching off. Download it from the phone as a spreadsheet (CSV).
     - Hearing dose: % of the Australian workplace daily limit (85 dB(A) over 8 hours).
-    - Screen saver: turns the screen off (or dims it) after a while with no button press. Any press
+    - Screen saver: turns the screen off, dims it, or shows just the reading (Always on) after a while with no button press. Any press
       brings it back (that press does nothing else). Phone: Settings > General > Screen saver.
     - GIG screen on the meter (hold 1 s to step to it).
 
@@ -3331,7 +3331,7 @@ int limGap = 3;              // amber this many dB below the limit (red is the l
 // screen saver (phone: Settings > General > Screen saver)
 bool ssOn = true;            // screen saver on
 int  ssSecs = 60;            // kicks in after this many seconds without a press
-int  ssMode = 0;             // 0 = turn the screen off, 1 = dim it
+int  ssMode = 0;             // 0 = turn the screen off, 1 = dim it, 2 = always on: just the reading, dim and moving
 int  ssWake = 0;             // also wakes by itself, any of these ticked: 1 = level reaches red, 2 = over the limit alarm, 4 = level reaches amber
 // screen orientation (phone: Settings > General > Screen). The V2 case has the screen turned a quarter-turn.
 const uint8_t scrRot = 3;    // screen rotation
@@ -3550,14 +3550,15 @@ uint32_t lastTapAt = 0;
 // ---- screen dimming ----
 bool dimmed = false;                       // screen saver active (screen off or dimmed)
 bool screenOff = false;                    // what the display is actually doing now
-bool screenDim = false;
+int  screenDim = 0;                        // 0 = normal, 1 = dim, 2 = always on
+const uint8_t AOD_BRIGHT = 4;              // always-on brightness (of 15), or the owner's own setting if that is lower
 uint32_t lastActivity = 0, ssAssertAt = 0;
 extern bool lastFrameOk;
 // puts the display in the state wanted; sends the commands again every few seconds so a missed one can't stick
 uint32_t screenOnAt = 0;                   // screen coming back: switched on once a fresh picture is in
 void showNow();                              // the picture just sent must be seen: wakes a sleeping screen
 void screenAfterPush() { if (!oledReady || signMeter) return; if (screenOnAt) { oled.sendCommand(0xAF); screenOnAt = 0; } }
-void applyScreen(bool off, bool dim, uint32_t now, bool force) { if (!oledReady || signMeter) return;
+void applyScreen(bool off, int dim, uint32_t now, bool force) { if (!oledReady || signMeter) return;
   bool resend = force || (int32_t)(now - ssAssertAt) > 3000;
   if (screenOnAt && (int32_t)(now - screenOnAt) > 200) screenAfterPush();   // no frame came: switch on anyway
   if (off) {
@@ -3566,18 +3567,18 @@ void applyScreen(bool off, bool dim, uint32_t now, bool force) { if (!oledReady 
   } else if (screenOff) {                    // coming back: draw the whole picture first, then switch on, so the old one never shows
     screenOff = false; lastFrameOk = false; screenOnAt = now | 1;
   } else if (resend && !screenOnAt) oled.sendCommand(0xAF);
-  if (dim != screenDim || resend) { setBrightness(dim ? 1 : brightness); screenDim = dim; }
+  if (dim != screenDim || resend) { setBrightness(dim == 1 ? 1 : dim == 2 ? min(brightness, AOD_BRIGHT) : brightness); screenDim = dim; }
   if (resend) ssAssertAt = now;
 }
 void wake(uint32_t now) {
   lastActivity = now;
   if (standby) standbyShowUntil = now + 8000;     // standby: show when it comes on next
-  if (dimmed || screenOff || screenDim) { dimmed = false; applyScreen(false, false, now, true); }
+  if (dimmed || screenOff || screenDim) { dimmed = false; applyScreen(false, 0, now, true); }
 }
 
 void showNow() {
   lastActivity = millis(); dimmed = false;
-  applyScreen(false, false, lastActivity, true); screenAfterPush();
+  applyScreen(false, 0, lastActivity, true); screenAfterPush();
 }
 
 int pollButton(Button& b) {
@@ -4561,16 +4562,17 @@ const char PAGE[] PROGMEM =
   "<div class=\"card oledonly\" data-tab=\"settings\" data-sub=\"general\" data-page=\"display\">\n"
     "<h2>Screen saver</h2>\n"
     "<div data-lock>\n"
-    "<label class=\"check\"><input type=\"checkbox\" id=\"ssOn\"> Turn the screen off when it's not being used</label>\n"
+    "<label class=\"check\"><input type=\"checkbox\" id=\"ssOn\"> Rest the screen when it's not being used</label>\n"
     "<div id=\"ssOpts\">\n"
-    "<div class=\"ctl stack\"><span>Turns off after</span><div class=\"seg\" id=\"segSsSecs\"><button type=\"button\" data-v=\"30\">30 s</button><button type=\"button\" data-v=\"60\">1 min</button><button type=\"button\" data-v=\"300\">5 min</button><button type=\"button\" data-v=\"600\">10 min</button><button type=\"button\" data-v=\"1800\">30 min</button></div></div>\n"
-    "<div class=\"ctl stack\"><span>What the screen does</span><div class=\"seg\" id=\"segSsMode\"><button type=\"button\" data-v=\"0\">Off</button><button type=\"button\" data-v=\"1\">Dim</button></div></div>\n"
-    "<p class=\"note\" style=\"margin:14px 0 2px\">Also comes back on by itself when:</p>\n"
+    "<div class=\"ctl stack\"><span>Rests after</span><div class=\"seg\" id=\"segSsSecs\"><button type=\"button\" data-v=\"30\">30 s</button><button type=\"button\" data-v=\"60\">1 min</button><button type=\"button\" data-v=\"300\">5 min</button><button type=\"button\" data-v=\"600\">10 min</button><button type=\"button\" data-v=\"1800\">30 min</button></div></div>\n"
+    "<div class=\"ctl stack\"><span>What the screen does</span><div class=\"seg\" id=\"segSsMode\"><button type=\"button\" data-v=\"0\">Off</button><button type=\"button\" data-v=\"1\">Dim</button><button type=\"button\" data-v=\"2\">Always on</button></div></div>\n"
+    "<p class=\"note\" id=\"ssAod\" hidden>Shows just the reading, dimmed, and moves it every minute so it doesn't mark the screen. Uses more battery than Off.</p>\n"
+    "<p class=\"note\" style=\"margin:14px 0 2px\">Also goes back to the full screen by itself when:</p>\n"
     "<label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"4\"> The level reaches amber</label>\n"
     "<label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"1\"> The level reaches red</label>\n"
     "<label class=\"check\"><input type=\"checkbox\" class=\"ssWk\" data-b=\"2\"> It's over the limit</label>\n"
     "</div>\n"
-    "<p class=\"note\">A press always brings the screen back, and that press does nothing else.</p>\n"
+    "<p class=\"note\">A press always brings the full screen back, and that press does nothing else.</p>\n"
     "</div>\n"
   "</div>\n"
 "\n"
@@ -5035,7 +5037,7 @@ const char PAGE[] PROGMEM =
     "document.querySelectorAll(\"#segLimW button\").forEach(b=>b.classList.toggle(\"on\",(+b.dataset.v===1)===(L.w===1)));\n"
     "renderVen(L);\n"
     "const who=L.on&&L.db===100&&L.win===2&&L.w!==1; $(\"whoStd\").textContent=who?\"✓ Venue standard, 100 dB(A) over 15 min\":\"Use the venue standard (100 dB(A), 15 min)\"; $(\"whoStd\").classList.toggle(\"on\",who); }\n"
-  "if(st.ss){ if(document.activeElement!==$(\"ssOn\")) $(\"ssOn\").checked=st.ss.on; $(\"ssOpts\").hidden=!st.ss.on;\n"
+  "if(st.ss){ if(document.activeElement!==$(\"ssOn\")) $(\"ssOn\").checked=st.ss.on; $(\"ssOpts\").hidden=!st.ss.on; $(\"ssAod\").hidden=st.ss.mode!==2;\n"
     "document.querySelectorAll(\".ssWk\").forEach(c=>{ if(document.activeElement!==c) c.checked=!!(st.ss.wake & +c.dataset.b); });\n"
     "[[\"segSsSecs\",st.ss.secs],[\"segSsMode\",st.ss.mode]].forEach(([id,v])=>document.querySelectorAll(\"#\"+id+\" button\").forEach(b=>b.classList.toggle(\"on\",+b.dataset.v===v))); }\n"
 "}\n"
@@ -5127,7 +5129,7 @@ const char PAGE[] PROGMEM =
 "document.querySelectorAll(\"#segLimW button\").forEach(b=>b.onclick=()=>set(\"limW=\"+b.dataset.v,b.dataset.v===\"1\"?\"Limit in dB C\":\"Limit in dB A\"));\n"
 "$(\"ssOn\").onchange=()=>set(\"ss=\"+($(\"ssOn\").checked?1:0),$(\"ssOn\").checked?\"Screen saver on\":\"Screen stays on\");\n"
 "document.querySelectorAll(\"#segSsSecs button\").forEach(b=>b.onclick=()=>set(\"sssecs=\"+b.dataset.v,\"After \"+b.textContent));\n"
-"document.querySelectorAll(\"#segSsMode button\").forEach(b=>b.onclick=()=>set(\"ssmode=\"+b.dataset.v,b.dataset.v===\"1\"?\"Dims the screen\":\"Turns the screen off\"));\n"
+"document.querySelectorAll(\"#segSsMode button\").forEach(b=>b.onclick=()=>set(\"ssmode=\"+b.dataset.v,[\"Turns the screen off\",\"Dims the screen\",\"Always on: just the reading\"][+b.dataset.v]));\n"
 "document.querySelectorAll(\".ssWk\").forEach(c=>c.onchange=()=>{ let m=0; document.querySelectorAll(\".ssWk\").forEach(x=>{ if(x.checked) m|=+x.dataset.b; }); set(\"sswake=\"+m, m?\"Wakes by itself too\":\"Wakes with the button only\"); });\n"
 "\n"
 "\n"
@@ -6249,7 +6251,7 @@ const char PAGE[] PROGMEM =
   "if(!st) return;\n"
   "const W=[\"1 min\",\"5 min\",\"15 min\"], S=v=>v<60?v+\" s\":(v/60)+\" min\";\n"
   "const sum={\n"
-    "display:([\"Clean\",\"Studio\"][st.theme]||\"\")+(st.ss?(st.ss.on?\" · saver \"+S(st.ss.secs):\" · always on\"):\"\"),\n"
+    "display:([\"Clean\",\"Studio\"][st.theme]||\"\")+(st.ss?(!st.ss.on?\" · never rests\":st.ss.mode===2?\" · always on\":\" · saver \"+S(st.ss.secs)):\"\"),\n"
     "alarm:st.lim&&st.lim.on?st.lim.db+\" dB · \"+W[st.lim.win]:\"Off\",\n"
     "alerts:st.alon?\"On\":\"Off\",\n"
     "cal:typeof st.cal===\"number\"?(st.cal>=0?\"+\":\"\")+st.cal.toFixed(1)+\" dB\":\"\",\n"
@@ -7036,7 +7038,7 @@ void handleSet() {
       if (venAct == i) venAct = -1; else if (venAct > i) venAct--; venuesSave(); } }
   if (server.hasArg("ss"))     { ssOn = server.arg("ss").toInt() != 0; savePrefs(); }
   if (server.hasArg("sssecs")) { ssSecs = constrain(server.arg("sssecs").toInt(), 10, 3600); savePrefs(); }
-  if (server.hasArg("ssmode")) { ssMode = server.arg("ssmode").toInt() == 1 ? 1 : 0; savePrefs(); }
+  if (server.hasArg("ssmode")) { int m = server.arg("ssmode").toInt(); ssMode = m == 1 || m == 2 ? m : 0; savePrefs(); }
   if (server.hasArg("wifiauto")) { wifiAutoMin = constrain(server.arg("wifiauto").toInt(), 0, 60); lastAppAt = millis(); savePrefs(); }
   if (server.hasArg("sswake")) { ssWake = constrain(server.arg("sswake").toInt(), 0, 7); savePrefs(); }
   if (server.hasArg("apname") || server.hasArg("apdefault")) {   // the meter's own WiFi name / password
@@ -11824,6 +11826,61 @@ void clStage(uint32_t now) {
   clToast(now);
 }
 
+// ---- ALWAYS ON: only the reading, dim, in a new place every minute so it can't mark the screen ----
+const uint32_t AOD_STAY_MS = 60000, AOD_FADE_MS = 400;
+const int AOD_W = 104;                      // the block it draws is this wide and 52 high
+uint32_t aodSince = 0, aodDrawn = 0, aodSlot = 0; bool aodShown = false;
+bool aodWanted(uint32_t now) {              // a message or a calibration still gets the normal screen
+  return dimmed && ssMode == 2 && !standby && calState == CAL_IDLE && !(toastUntil && (int32_t)(now - toastUntil) < 0);
+}
+void aodPlace(uint32_t slot, int& x, int& top) {   // 7 across and 11 down: 77 places before it repeats, the middle first
+  x = 4 + (int)((slot % 77 * 3 + 3) % 7) * 16 / 6;
+  top = 4 + (int)((slot % 77 * 4 + 5) % 11) * 68 / 10;
+}
+// true = drawn, so send it. Twice a second is plenty here; only the fades need more
+bool drawAlwaysOn(uint32_t now) {
+  if (!aodShown) { aodShown = true; aodSince = now; aodDrawn = 0; }
+  if (now - aodSince >= AOD_STAY_MS) { aodSince = now; aodSlot++; }   // carries on from here next time, so no place gets more than its share
+  uint32_t in = now - aodSince;
+  float a = easeIO(min(in, AOD_STAY_MS - in) / (float)AOD_FADE_MS);
+  if (a >= 1 && aodDrawn && lastFrameOk && now - aodDrawn < 500) return false;
+  aodDrawn = a >= 1 ? now | 1 : 0;
+  int x, top; aodPlace(aodSlot, x, top);
+
+  bool warm = warmup > 0, have = !warm;
+  float v = snapDb(); int w = wMode;
+  char num[12], label[24];
+  upperCopy(num, R_NAME[rMode], sizeof(num)); snprintf(label, sizeof(label), "%s  %s", W_NAME[wMode], num);
+  bool limited = limOn && limState > 0;
+  uint16_t col = v >= redFrom ? CL_OVER : v >= amberFrom ? CL_CAUTION : CL_TEXT;
+  if (rMode == R_GIG) {                     // the same average the Gig screen shows
+    int k = limOn ? limWin : 2; if (limOn) w = limW;
+    have = !warm && rollDb(k, w, v);
+    snprintf(label, sizeof(label), "%s  %s", W_NAME[w], LIM_WIN_NAME[k]);
+    col = limOn ? (limState == 2 ? CL_OVER : limState == 1 ? CL_CAUTION : CL_TEXT) : v >= redFrom ? CL_OVER : v >= amberFrom ? CL_CAUTION : CL_TEXT;
+  } else if (stageOn && rMode == R_LEQ) {   // stage check finished: its locked result
+    portENTER_CRITICAL(&audioLock); bool done = stageDone; double ma = stageMsA; portEXIT_CRITICAL(&audioLock);
+    if (done) { v = toDb(ma); have = true; strcpy(label, "LAeq  5 MIN"); col = CL_TEXT; }
+  }
+  bool over = rMode != R_GIG && !warm && snapFastDb() > OVERLOAD_DB;
+  int f = FT46;
+  if (micFaulty()) { strcpy(num, "Mic fault"); f = FT17; col = CL_OVER; }
+  else if (over) { strcpy(num, "OVER"); f = FT30; col = CL_OVER; }
+  else if (have) snprintf(num, sizeof(num), "%.1f", v);
+  else { strcpy(num, "---"); col = CL_TEXT3; }
+
+  canvas.fillScreen(C_BG);
+  int nw = textW(f, num), nx = constrain(x + (AOD_W - nw) / 2, 3, 125 - nw);   // 100 dB and up is wider than the block
+  textAA(f, num, nx, top + 34, fadeIn(col, a));
+  if (limited) textAA(FT9, limState == 2 ? "OVER LIMIT" : "NEAR LIMIT", x + 2, top + 49, fadeIn(limState == 2 ? CL_OVER : CL_CAUTION, a));
+  else textAA(FT9, label, x + 2, top + 49, fadeIn(CL_TEXT2, a));
+  if (!wiredModel && gauge != G_NONE) {
+    char b[8]; snprintf(b, sizeof(b), "%d%%", battPct);
+    textAAr(FT9, b, x + AOD_W - 2, top + 49, fadeIn(battLow() ? CL_OVER : CL_TEXT2, a));
+  }
+  return true;
+}
+
 // ---- other screens ----
 void clStandby(uint32_t now) {
   char b[32], nb[40];
@@ -12546,12 +12603,16 @@ void drawFrame(uint32_t now) {             // draw whichever screen is showing a
   takeSnapshot();
   evalLimit(now);
   bool clean = theme == TH_CLEAN;
+  if (aodWanted(now)) { if (!drawAlwaysOn(now)) return; }
+  else {
+  if (aodShown) { aodShown = false; aodSlot++; }
   // calibrating shows even in standby (the screen would look dead otherwise)
   if (calState != CAL_IDLE) { if (clean) clCalibration(now); else drawCalibration(now); }
   else if (standby) { if (clean) clStandby(now); else drawStandby(now); }
   else if (rMode == R_GIG) { if (clean) clGig(now); else drawGig(now); }
   else if (stageOn && rMode == R_LEQ) clStage(now);
   else { if (clean) clMeter(now, snapDb(), snapFastDb()); else drawMeter(now, snapDb(), snapFastDb()); }
+  }
   if (pushServe) pushCanvasServed(); else pushCanvas();
   screenAfterPush();                         // screen was waking: the fresh picture is in, switch it on
 }
@@ -13126,7 +13187,7 @@ void setup() {
     if (wired && old > 0 && old < 600) old = 600;   // wired model: it used to go off after 10 min
     ssOn = old > 0; ssSecs = old > 0 ? old : (wired ? 600 : 60); ssMode = 0; ssWake = wired ? 2 : 0;
   }
-  ssSecs = constrain(ssSecs, 10, 3600); if (ssMode > 1) ssMode = 0; ssWake &= 7;
+  ssSecs = constrain(ssSecs, 10, 3600); if (ssMode > 2) ssMode = 0; ssWake &= 7;
   theme = prefs.getUChar("theme", DEFAULT_THEME); applyTheme();
   if (!prefs.getBool("ui2", false)) {      // first start on this version: switch to the new look once
     theme = TH_CLEAN; prefs.putUChar("theme", theme); prefs.putBool("ui2", true); applyTheme();
@@ -13445,8 +13506,8 @@ void loop() {
     bool idle = ssOn && quiet > (int32_t)ssSecs * 1000;
     if (idle && !dimmed) dimmed = true;
     else if (!idle && dimmed) dimmed = false;
-    bool off = dimmed && ssMode == 0, dim = dimmed && ssMode == 1;
-    if (standby) { off = calState == CAL_IDLE && !(standbyShowUntil && (int32_t)(now - standbyShowUntil) < 0); dim = false; }
+    bool off = dimmed && ssMode == 0; int dim = dimmed ? ssMode : 0;
+    if (standby) { off = calState == CAL_IDLE && !(standbyShowUntil && (int32_t)(now - standbyShowUntil) < 0); dim = 0; }
     applyScreen(off, dim, tNow, false);
   }
 
