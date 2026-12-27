@@ -33,6 +33,7 @@ const { chromium } = require('playwright-core'), fs = require('node:fs'), assert
     await aod.click(); await page.waitForFunction(()=>document.querySelector('#segSsMode button[data-v="2"]').classList.contains('on'),null,{timeout:4000});
     check('always on reaches the meter and shows as chosen', st.ss.mode===2 && await page.locator('#ssAod').isVisible());
     if (process.env.SHOT) { await aod.evaluate(e=>e.closest('.card').scrollIntoView()); await page.waitForTimeout(400); await page.screenshot({path:process.env.SHOT}); }
+    await page.waitForFunction(()=>!document.getAnimations().some(a=>a.playState==='running'),null,{timeout:4000}).catch(()=>{});   // the page slides in
     check('the buttons fit the phone', await page.evaluate(()=>[...document.querySelectorAll('#segSsMode button')].every(b=>b.scrollWidth<=b.clientWidth+1) && document.documentElement.scrollWidth<=innerWidth));
     await page.evaluate(()=>closePage()); await page.waitForTimeout(300);
     check('the menu says so', (await page.evaluate(()=>document.body.innerText)).includes('Clean · always on'));
