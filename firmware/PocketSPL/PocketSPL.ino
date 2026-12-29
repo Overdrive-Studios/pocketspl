@@ -61,7 +61,8 @@
     Double-click, then tap : dB A -> dB C -> dB Z   (locks again 3 s after the last tap)
     Hold 1 s, let go       : FAST -> SLOW -> LEQ -> GIG   (LEQ restarts LEQ and MAX)
     Hold 3 s               : WiFi on / off
-    A single tap on its own does nothing, so a knock can't change anything.
+    Stage check finished   : one tap starts the next 5 minutes (the finished one is already in the log)
+    Otherwise a single tap on its own does nothing, so a knock can't change anything.
 
   MODEL, SOFTWARE VERSION, SERIAL NUMBER
     MODEL_NO   (below) is the model number, "PS-1". It stays the same for every meter of this design.
@@ -3397,7 +3398,7 @@ float h1Max = 0, h1Min = 0; int h1K = 0;
 double leqSum[3] = {0};
 uint64_t leqN = 0;
 // STAGE CHECK (festival walk-arounds): LAeq and LCeq over exactly 5 minutes of sound, locked when the 5 minutes are up.
-// Starts at switch-on and whenever the Leq is reset. Phone: Meter > Stage check. Each finished check goes in the log.
+// Starts at switch-on, whenever the Leq is reset, and with one tap once a check is finished. Phone: Meter > Stage check. Each finished check goes in the log.
 bool stageOn = false;
 const uint64_t STAGE_SAMPLES = (uint64_t)FS * 300;
 volatile bool stageDone = false, stageNew = false;   // set in the audio code; the loop logs it
@@ -3544,6 +3545,7 @@ const uint32_t HOLD_RESPONSE_MS = 1000, HOLD_WIFI_MS = 3000;
 const uint32_t DOUBLE_CLICK_MS = 800, EDIT_TIMEOUT_MS = 3000;
 uint32_t editUntil = 0;
 bool tapPending = false;
+bool stageAgain = false;                    // a tap on a finished stage check: start the next 5 minutes
 uint32_t lastTapAt = 0;
 
 // 0 nothing, 1 tap, 2 released after 1-3 s, 3 reached 3 s (fires once while held)
@@ -4422,7 +4424,7 @@ const char PAGE[] PROGMEM =
         "<div class=\"stat\"><b id=\"stgC\">--</b><span>LCeq 5 min</span></div>\n"
         "<div class=\"stat\"><b id=\"stgT\">--</b><span>Time</span></div>\n"
       "</div>\n"
-      "<p class=\"note\" id=\"stgNote\">Locks at 5:00. Switch the meter off and on (or Reset Max and Leq) to start the next stage. Each finished check goes in the log.</p>\n"
+      "<p class=\"note\" id=\"stgNote\">Locks at 5:00. Press the meter's button once (or Reset Max and Leq here) to start the next 5 minutes. Each finished check goes in the log.</p>\n"
     "</div>\n"
     "<div class=\"stats\">\n"
       "<div class=\"stat\"><b id=\"max\">--</b><span>Max</span></div>\n"
@@ -11820,7 +11822,8 @@ void clStage(uint32_t now) {
   }
   snprintf(buf, sizeof(buf), "%lu:%02lu", secs / 60, secs % 60);
   uint16_t rc; const char* right = clRightWord(rb, sizeof(rb), rc);
-  clFooter("TIME", buf, done ? CL_SAFE : CL_TEXT, right, rc);
+  if (done) clFooter("TAP", "New check", CL_SAFE, right, rc);
+  else clFooter("TIME", buf, CL_TEXT, right, rc);
   clToast(now);
 }
 
@@ -13379,6 +13382,8 @@ void loop() {
       tapPending = false;
       editUntil = now + EDIT_TIMEOUT_MS;
       toast(W_NAME[wMode], "Tap to change", EDIT_TIMEOUT_MS);
+    } else if (stageOn && rMode == R_LEQ && stageDone) {            // stage check finished: a tap starts the next one
+      stageAgain = true;
     } else {
       tapPending = true; lastTapAt = now;
     }
@@ -13396,6 +13401,10 @@ void loop() {
       else toast("WiFi on", ("Joining " + joinSsid).substring(0, 23).c_str(), 4000);
     }
     wifiKeep = wifiOn; savePrefs();
+  }
+  if (stageAgain && !stageNew) {                                   // not before the finished check is in the log
+    stageAgain = false; resetRequested = true;
+    toast("New check", "5 min LAeq / LCeq", 900);
   }
   if (btn.down && !btn.longDone) {                                 // show what letting go will do
     int32_t held = (int32_t)(millis() - btn.downAt);   // millis(), not the loop's 'now': the press can be stamped after 'now'

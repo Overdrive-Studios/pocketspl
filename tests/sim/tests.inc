@@ -62,6 +62,27 @@ int story(){ // a battery meter's evening, then an installed meter's
  sim::battPct=2; sim::battV=3.3; sim::battRate=-10; bool off=false; try{runFor(30);}catch(sim::Restart&r){off=!strcmp(r.why,"off");} CHECK(off,"flat battery switches off"); CHECK(sim::fs.count("/cur.bin"),"log kept");
  return 0; }
 
+int again(){ // stage check: a tap starts the next 5 minutes, but only once this one is finished
+ auto shot=[&](const char*n){system("mkdir -p shots");ppm(string("shots/again_")+n+".ppm");}; auto has=[&](const char*k){return get("/api/log.json").find(k)!=string::npos;};
+ sim::kind=1; WiFi.stations=1; boot(); get("/api/set",{{"wifiauto","0"},{"ss","0"},{"stgOn","1"}}); sim::levelDb=90; runFor(6);
+ for(int th=1;th>=0;th--){ get("/api/set",{{"theme",std::to_string(th)},{"reset","1"}}); runFor(100); int w=wMode; uint64_t n0=leqN; shot("running");
+  tapBtn(.1); runFor(3); CHECK(leqN>n0&&!stageDone&&wMode==w,"a tap part way does nothing"); 
+  uint32_t c0=stageCount; sim::levelDb=th?90:94; runFor(202); CHECK(stageDone&&stageCount==c0+1,"finished"); runFor(3); shot("done"); double r1=toDb(stageMsA);
+  runFor(30); CHECK(stageDone&&fabs(toDb(stageMsA)-r1)<1e-6,"stays locked"); 
+  sim::levelDb=101; runFor(2); tapBtn(.1); runFor(.4); shot("tapped"); CHECK(!stageDone&&leqN<FS*2,"one tap restarts: %llu",(unsigned long long)leqN); CHECK(wMode==w&&rMode==R_LEQ,"nothing else changes"); 
+  char k[32]; snprintf(k,sizeof k,"Check %u A",(unsigned)stageCount); CHECK(has(k),"the finished one is in the log"); runFor(5); shot("new");
+  tapBtn(.1); runFor(2); CHECK(leqN>FS*5,"a second tap doesn't restart it again");
+  runFor(300); CHECK(stageDone&&stageCount==c0+2&&fabs(toDb(stageMsA)-101)<.3,"next check is its own: %.2f",toDb(stageMsA)); sim::levelDb=90; }
+ // double-click on a finished check: starts one, opens nothing
+ int w=wMode; tapBtn(.1); runFor(.15); tapBtn(.1); runFor(4); CHECK(!stageDone&&wMode==w&&stageOn,"double-click"); runFor(300); CHECK(stageDone,"done");
+ // resting screen: the first press only wakes it
+ get("/api/set",{{"ss","1"},{"ssmode","0"},{"sssecs","30"}}); runFor(40); CHECK(!oled.on,"screen off"); tapBtn(.1); runFor(1); CHECK(oled.on&&stageDone,"wakes, result still there"); tapBtn(.1); runFor(1); CHECK(!stageDone,"second press restarts");
+ // tapped in the very instant it finishes: never loses the log entry
+ get("/api/set",{{"ss","0"},{"reset","1"}}); uint32_t c=stageCount; for(int i=0;i<400&&stageCount==c;i++){ runFor(leqN>STAGE_SAMPLES-FS?.05:1); if(leqN>STAGE_SAMPLES-FS*2) tapBtn(.06);} runFor(3); { char k[32]; snprintf(k,sizeof k,"Check %u A",(unsigned)(c+1)); CHECK(stageCount==c+1&&has(k),"logged: %u",(unsigned)stageCount); }
+ // held button still changes the mode; other screens still ignore a tap
+ get("/api/set",{{"stgOn","0"},{"r","2"}}); runFor(310); uint64_t n=leqN; tapBtn(.1); runFor(3); CHECK(leqN>n,"plain LEQ isn't reset by a tap");
+ return 0; }
+
 int64_t wall(){return sim::realEpoch+(int64_t)(sim::us-sim::epochAt)/1000;}
 void until(int d,int h,int m){ // Brisbane time, December 2026
  int64_t t=(1798027200LL-22*3600+(d-23)*86400LL+h*3600+m*60)*1000; while(wall()<t)runFor(20); }
